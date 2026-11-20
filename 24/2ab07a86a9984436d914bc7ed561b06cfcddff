@@ -1,0 +1,30 @@
+integrations/codex-hook.cjs
+  s_886a95fe775a38::t_e51d96a5917afe 1-30
+README.md
+  s_886a95fe775a38::t_0f46896826da29 22-27
+integrations/install-codex.py
+  s_886a95fe775a38::t_f4ccca57a6bd4c 1-27,30-40
+  h_f7f0ea5d4240cc 28-29
+  s_886a95fe775a38::t_1588027a9c5d9d 41-42
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "242ab07a86a9984436d914bc7ed561b06cfcddff",
+  "prompts": {},
+  "humans": {
+    "h_f7f0ea5d4240cc": {
+      "author": "dxandtom <x7730716@gmail.com>"
+    }
+  },
+  "sessions": {
+    "s_886a95fe775a38": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1e9b9-6be5-7322-b7b4-04baa56fe669",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "dxandtom <x7730716@gmail.com>"
+    }
+  }
+}
