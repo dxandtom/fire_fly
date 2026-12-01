@@ -69,9 +69,9 @@ $prog.GetField('TestHour', $S).SetValue($null, 19)
 $pw.GetMethod('OpenReport', $I).Invoke($w, @('day')); $rw = $pw.GetField('report', $I).GetValue($w)
 foreach ($p in 'day', 'week', 'year') { $rw.ShowPeriod($p)
   $q = New-Object System.Collections.Queue; $q.Enqueue($rw.Body); $hits = @()
-  while ($q.Count) { $e = $q.Dequeue(); if ($e -is [System.Windows.Controls.TextBlock] -and $e.Text -like '*Claude*') { $hits += $e.Text }
+  while ($q.Count) { $e = $q.Dequeue(); if ($e -is [System.Windows.Controls.TextBlock] -and $e.Text -like '*一起工作了*') { $hits += $e.Text }
     foreach ($c in [System.Windows.LogicalTreeHelper]::GetChildren($e)) { if ($c -is [System.Windows.DependencyObject]) { $q.Enqueue($c) } } }
-  "  [$p] " + (($hits | Where-Object { $_ -like '*Claude*' -and $_ -notlike '*v1.4.0*' } | ForEach-Object { $_.Substring(0, [Math]::Min(90, $_.Length)) }) -join ' | ') }
+  "  [$p] " + (($hits | Where-Object { $_ -like '*一起工作了*' -and $_ -notlike '*v1.4.0*' } | ForEach-Object { $_.Substring(0, [Math]::Min(90, $_.Length)) }) -join ' | ') }
 $rw.Close()
 "8) roll day"
 $st.Today = (Get-Date).AddDays(-1).ToString('yyyy-MM-dd'); $pw.GetMethod('RollDay', $I).Invoke($w, $null)

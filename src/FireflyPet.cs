@@ -1127,13 +1127,13 @@ namespace FireflyPet
                     sp.Children.Add(Text("最忙的一天：" + bd.ToString("M月d日") + " 周" + Wk[(int)bd.DayOfWeek] + "，完成了 " + best.Completes + " 个任务", 12.5, FontWeights.Normal, Ink, 4));
                 }
                 long secs = days.Sum(x => (long)x.ClaudeSeconds);
-                sp.Children.Add(Text("和 Claude 一起待了 " + Growth.Duration(secs) + "（" + prevName + " " + Growth.Duration(prev.Sum(x => (long)x.ClaudeSeconds)) + "）", 12.5, FontWeights.Normal, Ink, 4));
+                sp.Children.Add(Text("一起工作了 " + Growth.Duration(secs) + "（" + prevName + " " + Growth.Duration(prev.Sum(x => (long)x.ClaudeSeconds)) + "）", 12.5, FontWeights.Normal, Ink, 4));
                 int act = days.Count(Active);
                 if (act > 0) sp.Children.Add(Text("一起工作的日子里，平均每天完成 " + (done / (double)act).ToString("0.#") + " 个任务", 12.5, FontWeights.Normal, Ink, 4));
             }
             else
             {
-                sp.Children.Add(Text("和 Claude 一起待了 " + Growth.Duration(stats.TodayClaudeSeconds) + "（昨天 " + Growth.Duration(prev.Sum(x => x.ClaudeSeconds)) + "）", 12.5, FontWeights.Normal, Ink, 4));
+                sp.Children.Add(Text("一起工作了 " + Growth.Duration(stats.TodayClaudeSeconds) + "（昨天 " + Growth.Duration(prev.Sum(x => x.ClaudeSeconds)) + "）", 12.5, FontWeights.Normal, Ink, 4));
                 sp.Children.Add(Text("今天摸了她 " + stats.TodayPats + " 次 · 最长连续陪伴 " + stats.BestStreak + " 天", 12.5, FontWeights.Normal, Ink, 4));
                 sp.Children.Add(Text(done == 0 ? "今天还没有完成的任务，慢慢来～" : done >= 10 ? "今天超级努力！记得早点休息～" : "今天也辛苦啦～", 12.5, FontWeights.SemiBold, Accent, 6));
             }
@@ -1163,14 +1163,14 @@ namespace FireflyPet
                 Body.Children.Add(Heading("每月完成的任务"));
                 Body.Children.Add(Card(Bars(months, true)));
                 var tot = new StackPanel();
-                tot.Children.Add(Text("从 " + (stats.FirstMet ?? "") + " 认识到现在：一共完成 " + stats.Completes + " 个任务、发出 " + stats.Prompts + " 条消息、调用 " + stats.Tools + " 次工具、摸头 " + stats.Pats + " 次，和 Claude 一起待了 " + Growth.Duration(stats.ClaudeSeconds), 12.5, FontWeights.Normal, Ink));
+                tot.Children.Add(Text("从 " + (stats.FirstMet ?? "") + " 认识到现在：一共完成 " + stats.Completes + " 个任务、发出 " + stats.Prompts + " 条消息、调用 " + stats.Tools + " 次工具、摸头 " + stats.Pats + " 次，一起工作了 " + Growth.Duration(stats.ClaudeSeconds), 12.5, FontWeights.Normal, Ink));
                 Body.Children.Add(Heading("认识以来"));
                 Body.Children.Add(Card(tot));
             }
 
             string first = (stats.History ?? new List<DayStat>()).Select(x => x.Day).Where(x => x != null).OrderBy(x => x).FirstOrDefault() ?? stats.Today;
             Body.Children.Add(Text("按天的记录从 " + first + " 开始（v1.4.0 起才按天保存，更早的日子在这里记为 0）。" +
-                "「一起待了」是你在用电脑、并且 Claude 桌面端在前台（聊天和 Code 都算），或终端/编辑器在前台且 Claude Code 3 分钟内有动静的时间；不读任何聊天内容。v1.4.2 起统计桌面端，v1.4.3 起计入终端。", 11, FontWeights.Normal, Muted, 14));
+                "「一起工作了」是你在用电脑、并且桌面端在前台，或终端/编辑器在前台且助手 3 分钟内有动静的时间；不读任何聊天内容。v1.4.2 起统计桌面端，v1.4.3 起计入终端。", 11, FontWeights.Normal, Muted, 14));
         }
 
         // value 为 -1 表示还没到的日子，只画标签
@@ -1371,10 +1371,10 @@ namespace FireflyPet
             new Perk(WanderLevel, "散步模式", "空闲时在屏幕底部左右溜达，有任务时自动停下。需在右键菜单勾选「散步模式」开启。", false),
             new Perk(WanderLevel, "青绿色徽章", "脚下的等级徽章变成青绿色。", false),
             new Perk(6, "更多悄悄话", "又多了一组台词。", false),
-            new Perk(FirefliesLevel, "萤火特效", "每次 Claude 完成任务时，身边飘起萤火。自动生效。", false),
+            new Perk(FirefliesLevel, "萤火特效", "每次完成任务时，身边飘起萤火。自动生效。", false),
             new Perk(10, "更多悄悄话", "最后一组台词。", false),
             new Perk(10, "金色徽章", "等级徽章变成金色。", false),
-            new Perk(TreasureLevel, "收藏品", "Claude 完成任务时有机会送你一件小礼物（任务越久机会越大），在成长手册里收集。自动生效。", false),
+            new Perk(TreasureLevel, "收藏品", "完成任务时有机会送你一件小礼物（任务越久机会越大），在成长手册里收集。自动生效。", false),
             new Perk(PerchLevel, "坐在窗口上", "跳到你正在用的窗口顶边坐着，窗口移动她也跟着；把她拖开就不再坐那个窗口。需在右键菜单勾选「坐在窗口上」开启。", false),
             new Perk(GlowLevel, "夜光", "晚上 7 点到早上 6 点，她身后会亮起柔和的萤光。自动生效。", false),
             new Perk(20, "粉色徽章", "等级徽章变成粉色。", false),
@@ -1500,7 +1500,7 @@ namespace FireflyPet
             var tr = new StackPanel();
             var have = stats.Treasures ?? new Dictionary<string, int>();
             if (lv < Growth.TreasureLevel)
-                tr.Children.Add(Text("Lv." + Growth.TreasureLevel + " 解锁：之后 Claude 每完成一个任务，都有机会收到一件小礼物（任务越久机会越大）。", 12, FontWeights.Normal, Muted));
+                tr.Children.Add(Text("Lv." + Growth.TreasureLevel + " 解锁：之后每完成一个任务，都有机会收到一件小礼物（任务越久机会越大）。", 12, FontWeights.Normal, Muted));
             tr.Children.Add(Text("已收集 " + Treasures.All.Count(x => have.ContainsKey(x.Id)) + " / " + Treasures.All.Count + " 件", 12, FontWeights.SemiBold, Accent, 4));
             foreach (var t in Treasures.All)
             {
@@ -1514,13 +1514,13 @@ namespace FireflyPet
             // 经验来源
             Body.Children.Add(Heading("怎么获得经验"));
             var xp = new StackPanel();
-            xp.Children.Add(XpRow("Claude 完成一次回复", "+" + Growth.XpComplete));
+            xp.Children.Add(XpRow("完成一次回复", "+" + Growth.XpComplete));
             xp.Children.Add(XpRow("你发一条消息", "+" + Growth.XpPrompt));
             xp.Children.Add(XpRow("子代理（subagent）完成一次", "+" + Growth.XpSubagent));
             xp.Children.Add(XpRow("工具调用成功一次", "+" + Growth.XpTool));
             xp.Children.Add(XpRow("摸头（点她一下）", "+" + Growth.XpPat + "，每天最多 " + Growth.PatsPerDay + " 次"));
             xp.Children.Add(XpRow("玩耍（接光球、接萤火小游戏）", "接住光球 +1，小游戏每 3 分 +1，每天最多 " + Growth.PlayXpPerDay));
-            xp.Children.Add(XpRow("和 Claude 一起待 " + Growth.ClaudeXpMinutes + " 分钟（桌面端或终端里的 Claude Code）", "+" + Growth.XpClaudeTime + "，每天最多 " + Growth.ClaudeXpMinutes * Growth.ClaudeXpPerDay / 60 + " 小时"));
+            xp.Children.Add(XpRow("一起工作 " + Growth.ClaudeXpMinutes + " 分钟（桌面端或终端/编辑器活动时）", "+" + Growth.XpClaudeTime + "，每天最多 " + Growth.ClaudeXpMinutes * Growth.ClaudeXpPerDay / 60 + " 小时"));
             xp.Children.Add(Text("出错、等你授权、开会话不加经验。桌宠没开时发生的事件会在下次启动时补算。", 11.5, FontWeights.Normal, Muted, 6));
             Body.Children.Add(CardOf(xp));
 
@@ -2218,7 +2218,7 @@ namespace FireflyPet
                     }
                     icon = SD.Icon.FromHandle(face.GetHicon());
                 }
-                tray = new WF.NotifyIcon { Icon = icon, Text = cfg.PetName + " · Claude Code", Visible = true };
+                tray = new WF.NotifyIcon { Icon = icon, Text = cfg.PetName + " · 桌宠", Visible = true };
                 var menu = new WF.ContextMenuStrip();
                 menu.Items.Add("显示 / 隐藏", null, (s, e) => ToggleVisible());
                 menu.Items.Add("回到右下角", null, (s, e) => { Show(); ResetPosition(); });
@@ -2347,7 +2347,7 @@ namespace FireflyPet
             care.Items.Add(bday);
             m.Items.Add(care);
 
-            var auto = new MenuItem { Header = "随 Claude Code 自动出现", IsCheckable = true, IsChecked = cfg.AutoStart };
+            var auto = new MenuItem { Header = "收到会话事件时自动出现", IsCheckable = true, IsChecked = cfg.AutoStart };
             auto.Click += (s, e) => { cfg.AutoStart = !cfg.AutoStart; SaveConfig(); };
             m.Items.Add(auto);
 
@@ -2634,7 +2634,7 @@ namespace FireflyPet
             if ((Program.TestHour >= 0 ? Program.TestHour : DateTime.Now.Hour) < 18 || stats.SummaryDay == today || (stats.TodayCompletes < 1 && stats.TodayClaudeSeconds < 600)) return false;
             stats.SummaryDay = today; statsDirty = true;
             int streak = stats.CurrentStreak();
-            string with = stats.TodayClaudeSeconds >= 60 ? "和 Claude 一起待了 " + Growth.Duration(stats.TodayClaudeSeconds) : "";
+            string with = stats.TodayClaudeSeconds >= 60 ? "一起工作了 " + Growth.Duration(stats.TodayClaudeSeconds) : "";
             Say((stats.TodayCompletes > 0
                     ? "今天一起完成了 " + stats.TodayCompletes + " 个任务、调用了 " + stats.TodayTools + " 次工具" + (with != "" ? "，" + with : "")
                     : "今天" + with) +
@@ -2687,7 +2687,7 @@ namespace FireflyPet
             breakNagAt = t;
             Overlay("waving", 1);
             string m = "已经连续忙了 " + (int)mins + " 分钟啦，";
-            Say(busy != null ? m + "Claude 正在干活，正好起来走走、喝口水吧～" : m + "起来活动一下、看看远处吧～", 1, 12000, true);
+            Say(busy != null ? m + "这边正在干活，正好起来走走、喝口水吧～" : m + "起来活动一下、看看远处吧～", 1, 12000, true);
         }
 
         static readonly int[] Milestones = { 7, 30, 100, 200, 365, 500, 730, 1000, 1095 };
@@ -2855,14 +2855,14 @@ namespace FireflyPet
                 bubbleSticky = false; // 你已经点过来了，"需要你确认"的常驻气泡可以收起
                 if (r == Desk.FocusFlashed) Say("任务栏里闪的那个就是 Claude，点它过去吧～", 1, 4000, true);
                 else if (b == "review") Say(jumped ? "带你回去看看～" : "嗯，交给你检查啦～", 1, 2500, true);
-                else Say(jumped ? "就在这里，等你确认～" : "Claude 那边在等你确认哦～", 1, 2500, true);
+                else Say(jumped ? "就在这里，等你确认～" : "那边在等你确认哦～", 1, 2500, true);
                 return;
             }
             if ((DateTime.Now - breakNagAt).TotalSeconds < 60) // 刚提醒过休息，点她表示"知道啦"
             {
                 breakNagAt = DateTime.MinValue; activeSince = DateTime.Now;
                 Overlay("waving", 1);
-                Say("去吧～Claude 这边有我盯着。", 1, 3000, true);
+                Say("去吧～这边有我盯着。", 1, 3000, true);
                 return;
             }
             if (CheckPoke()) return;
@@ -3381,7 +3381,7 @@ namespace FireflyPet
             if (!IsVisible || bubbleSticky) return; // 正在等你确认的那条更要紧
             long sec = (long)(now - awaySince).TotalSeconds, done = stats.Completes - awayCompletes;
             Overlay("waving", 2);
-            Say("回来啦～你离开了 " + Growth.Duration(sec) + (done > 0 ? "，这段时间 Claude 完成了 " + done + " 个任务" : "") + "。", 1, 5000, true);
+            Say("回来啦～你离开了 " + Growth.Duration(sec) + (done > 0 ? "，这段时间一共完成了 " + done + " 个任务" : "") + "。", 1, 5000, true);
         }
 
         string festDay, festKind, festGreet;
@@ -3511,7 +3511,7 @@ namespace FireflyPet
             "# 今天也辛苦啦～\r\n" +
             "\r\n" +
             "[完成]\r\n" +
-            "# Claude 完成一轮任务时说（前面自动加项目名，后面加耗时），例如：\r\n" +
+            "# 完成一轮任务时说（前面自动加项目名，后面加耗时），例如：\r\n" +
             "# 搞定！奖励自己一杯奶茶吧～\r\n" +
             "\r\n" +
             "[连戳]\r\n" +
