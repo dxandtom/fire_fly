@@ -1,0 +1,29 @@
+src/FireflyPet.cs
+  s_1d1407e19a261b::t_1d3d5148467204 1130,1136,1166,1173,1374,1377,1503,1517,1523,2221,2350,2637,2690,2858,2865,3384,3514
+tests/t_time.ps1
+  s_198449b1fdbae5::t_46cdefa3201fd2 72,74
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "1d07b39915bed25e3baf52a9d4c8b629d8b43e6b",
+  "prompts": {},
+  "sessions": {
+    "s_198449b1fdbae5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "543e9973-4fac-44c1-bd40-81a10edecc65",
+        "model": "unknown"
+      },
+      "human_author": "dxandtom <x7730716@gmail.com>"
+    },
+    "s_1d1407e19a261b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "36660e15-10a6-4884-892d-dc36c8251434",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "dxandtom <x7730716@gmail.com>"
+    }
+  }
+}
