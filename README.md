@@ -25,6 +25,12 @@ Windows 上安装并启动一次流萤后，在本仓库根目录运行 `python 
 
 消息、工具调用、子代理和任务完成事件共用现有桌宠与成长数据，会话一览以 `[Codex]` 标识项目。桌面窗口跳转、前台时长和上下文提醒目前仍针对 Claude。
 
+## 在 Antigravity 中使用
+
+Windows 上安装并启动一次流萤后，在本仓库根目录运行 `python integrations/install-antigravity.py`（卸载加 `--uninstall`）。需要 Node.js 执行桥接脚本，请保留仓库目录。安装器会备份 `~/.gemini/config/hooks.json` 并写入 `firefly-pet` 生命周期钩子，新开一个 Antigravity 会话即可生效。
+
+会话开始、发送消息、工具调用（含测试/编译命令识别、文件修改与命令计数、出错反馈）和任务完成/失败事件共用现有桌宠与成长数据，会话一览以 `[Antigravity]` 标识项目。为避免干预 Antigravity 的权限审批流程，不拦截 `PreToolUse`。桌面窗口跳转、前台时长和上下文提醒目前仍针对 Claude。
+
 ## 小功能
 
 - **点她跳回 Claude**：她在招手等你确认、或者任务完成等你验收时，点一下流萤就把 Claude 桌面端窗口切到最前面。
