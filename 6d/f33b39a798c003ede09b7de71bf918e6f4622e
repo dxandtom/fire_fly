@@ -1,0 +1,18 @@
+README.md
+  h_f7f0ea5d4240cc 28-33
+integrations/antigravity-hook.cjs
+  h_f7f0ea5d4240cc 1-201
+integrations/install-antigravity.py
+  h_f7f0ea5d4240cc 1-56
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "6df33b39a798c003ede09b7de71bf918e6f4622e",
+  "prompts": {},
+  "humans": {
+    "h_f7f0ea5d4240cc": {
+      "author": "dxandtom <x7730716@gmail.com>"
+    }
+  }
+}
