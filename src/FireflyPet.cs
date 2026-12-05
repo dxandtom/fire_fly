@@ -19,7 +19,6 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Threading;
@@ -597,6 +596,19 @@ namespace FireflyPet
             return 1;
         }
 
+        // 轻量查询已知目标窗口的当前外框（物理像素），供 30fps 丝滑粘滞跟随；窗口关闭/隐藏/最小化/最大化返回 false
+        public static bool TryWindowRect(IntPtr hwnd, out Rect rect)
+        {
+            rect = Rect.Empty;
+            if (hwnd == IntPtr.Zero || !IsWindowVisible(hwnd) || IsIconic(hwnd) || IsZoomed(hwnd)) return false;
+            RECT r;
+            if (DwmGetWindowAttribute(hwnd, 9 /* DWMWA_EXTENDED_FRAME_BOUNDS */, out r, Marshal.SizeOf(typeof(RECT))) != 0 && !GetWindowRect(hwnd, out r))
+                return false;
+            if (r.Right - r.Left < 320 || r.Bottom - r.Top < 160) return false;
+            rect = new Rect(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
+            return true;
+        }
+
         [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int attr, out RECT r, int size);
         [DllImport("dwmapi.dll", EntryPoint = "DwmGetWindowAttribute")] static extern int DwmGetCloaked(IntPtr h, int attr, out int v, int size);
         [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
@@ -1153,10 +1165,11 @@ namespace FireflyPet
 
     public class ReportWindow : Window
     {
-        static readonly Brush Ink = new SolidColorBrush(Color.FromRgb(0x2B, 0x33, 0x3A));
-        static readonly Brush Muted = new SolidColorBrush(Color.FromRgb(0x7A, 0x86, 0x8C));
-        static readonly Brush Accent = new SolidColorBrush(Color.FromRgb(0x3F, 0xB8, 0x9C));
-        static readonly Brush Line = new SolidColorBrush(Color.FromRgb(0xE3, 0xEA, 0xE8));
+        static readonly Brush Ink = Growth.Frozen(Color.FromRgb(0x2B, 0x33, 0x3A));
+        static readonly Brush Muted = Growth.Frozen(Color.FromRgb(0x7A, 0x86, 0x8C));
+        static readonly Brush Accent = Growth.Frozen(Color.FromRgb(0x3F, 0xB8, 0x9C));
+        static readonly Brush Line = Growth.Frozen(Color.FromRgb(0xE3, 0xEA, 0xE8));
+        static readonly Brush PageBg = Growth.Frozen(Color.FromRgb(0xF4, 0xF8, 0xF7));
         static readonly string[] Wk = { "日", "一", "二", "三", "四", "五", "六" };
 
         readonly Stats stats;
@@ -1170,7 +1183,7 @@ namespace FireflyPet
             Title = name + "陪伴报告";
             Width = 470; Height = 600;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
-            Background = new SolidColorBrush(Color.FromRgb(0xF4, 0xF8, 0xF7));
+            Background = PageBg;
             FontFamily = new FontFamily("Microsoft YaHei UI");
             Foreground = Ink;
             var root = new DockPanel { Margin = new Thickness(22, 16, 22, 20) };
@@ -1554,12 +1567,32 @@ namespace FireflyPet
             return f.Length == 0 ? null : "解锁：" + string.Join("、", f);
         }
 
+        public static SolidColorBrush Frozen(Color c)
+        {
+            var b = new SolidColorBrush(c);
+            b.Freeze();
+            return b;
+        }
+
+        static readonly Brush TierBrush1 = Frozen(Color.FromRgb(0xDD, 0xE6, 0xE4));
+        static readonly Brush TierBrush5 = Frozen(Color.FromRgb(0x7F, 0xE6, 0xC8));
+        static readonly Brush TierBrush10 = Frozen(Color.FromRgb(0xFF, 0xD5, 0x6A));
+        static readonly Brush TierBrush20 = Frozen(Color.FromRgb(0xFF, 0x9E, 0xD8));
+
         public static Color TierColor(int lv)
         {
             if (lv >= 20) return Color.FromRgb(0xFF, 0x9E, 0xD8);
             if (lv >= 10) return Color.FromRgb(0xFF, 0xD5, 0x6A);
             if (lv >= 5) return Color.FromRgb(0x7F, 0xE6, 0xC8);
             return Color.FromRgb(0xDD, 0xE6, 0xE4);
+        }
+
+        public static Brush TierBrush(int lv)
+        {
+            if (lv >= 20) return TierBrush20;
+            if (lv >= 10) return TierBrush10;
+            if (lv >= 5) return TierBrush5;
+            return TierBrush1;
         }
 
         static readonly string[][] Lines =
@@ -1584,11 +1617,15 @@ namespace FireflyPet
     // 等级、解锁内容、经验来源的说明窗口。右键菜单 / 托盘菜单 / 点击脚下徽章打开
     public class HandbookWindow : Window
     {
-        static readonly Brush Ink = new SolidColorBrush(Color.FromRgb(0x2B, 0x33, 0x3A));
-        static readonly Brush Muted = new SolidColorBrush(Color.FromRgb(0x7A, 0x86, 0x8C));
-        static readonly Brush Accent = new SolidColorBrush(Color.FromRgb(0x3F, 0xB8, 0x9C));
+        static readonly Brush Ink = Growth.Frozen(Color.FromRgb(0x2B, 0x33, 0x3A));
+        static readonly Brush Muted = Growth.Frozen(Color.FromRgb(0x7A, 0x86, 0x8C));
+        static readonly Brush Accent = Growth.Frozen(Color.FromRgb(0x3F, 0xB8, 0x9C));
         static readonly Brush Card = Brushes.White;
-        static readonly Brush Line = new SolidColorBrush(Color.FromRgb(0xE3, 0xEA, 0xE8));
+        static readonly Brush Line = Growth.Frozen(Color.FromRgb(0xE3, 0xEA, 0xE8));
+        static readonly Brush PageBg = Growth.Frozen(Color.FromRgb(0xF4, 0xF8, 0xF7));
+        static readonly Brush ChipOpenBg = Growth.Frozen(Color.FromRgb(0xDD, 0xF5, 0xEE));
+        static readonly Brush ChipLockedBg = Growth.Frozen(Color.FromRgb(0xEE, 0xF1, 0xF2));
+        static readonly Brush BadgeBg = Growth.Frozen(Color.FromArgb(0xE0, 0x1E, 0x26, 0x2C));
 
         readonly Stats stats;
         readonly string petName;
@@ -1601,7 +1638,7 @@ namespace FireflyPet
             Title = name + "成长手册";
             Width = 500; Height = 680;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
-            Background = new SolidColorBrush(Color.FromRgb(0xF4, 0xF8, 0xF7));
+            Background = PageBg;
             FontFamily = new FontFamily("Microsoft YaHei UI");
             Foreground = Ink;
             Body = new StackPanel { Margin = new Thickness(22, 18, 22, 22) };
@@ -1744,7 +1781,7 @@ namespace FireflyPet
             var chip = new Border
             {
                 CornerRadius = new CornerRadius(9), Padding = new Thickness(8, 1, 8, 2),
-                Background = open ? new SolidColorBrush(Color.FromRgb(0xDD, 0xF5, 0xEE)) : new SolidColorBrush(Color.FromRgb(0xEE, 0xF1, 0xF2)),
+                Background = open ? ChipOpenBg : ChipLockedBg,
                 Child = Text(open ? "✓ 已解锁" : "还差 " + (Growth.TotalXp(level) - stats.Xp) + " 经验", 11.5, FontWeights.SemiBold, open ? Accent : Muted),
             };
             DockPanel.SetDock(chip, Dock.Right);
@@ -1798,11 +1835,11 @@ namespace FireflyPet
         // 和桌宠脚下一样的徽章样式
         static UIElement Badge(int lv, string label)
         {
-            var col = new SolidColorBrush(Growth.TierColor(lv));
+            var col = Growth.TierBrush(lv);
             var sp = new StackPanel();
             sp.Children.Add(new TextBlock { Text = label, FontSize = 11, FontWeight = FontWeights.Bold, Foreground = col, HorizontalAlignment = HorizontalAlignment.Center });
             sp.Children.Add(new Border { Height = 2.5, Width = 44, Background = col, Margin = new Thickness(0, 1, 0, 1) });
-            return new Border { Child = sp, Background = new SolidColorBrush(Color.FromArgb(0xE0, 0x1E, 0x26, 0x2C)), CornerRadius = new CornerRadius(7), Padding = new Thickness(8, 1, 8, 2), Margin = new Thickness(0, 0, 8, 0) };
+            return new Border { Child = sp, Background = BadgeBg, CornerRadius = new CornerRadius(7), Padding = new Thickness(8, 1, 8, 2), Margin = new Thickness(0, 0, 8, 0) };
         }
     }
 
@@ -1810,8 +1847,14 @@ namespace FireflyPet
 
     public class SessionsWindow : Window
     {
-        static readonly Brush Ink = new SolidColorBrush(Color.FromRgb(0x2B, 0x33, 0x3A));
-        static readonly Brush Muted = new SolidColorBrush(Color.FromRgb(0x7A, 0x86, 0x8C));
+        static readonly Brush Ink = Growth.Frozen(Color.FromRgb(0x2B, 0x33, 0x3A));
+        static readonly Brush Muted = Growth.Frozen(Color.FromRgb(0x7A, 0x86, 0x8C));
+        static readonly Brush PageBg = Growth.Frozen(Color.FromRgb(0xF4, 0xF8, 0xF7));
+        static readonly Brush DotWait = Growth.Frozen(Color.FromRgb(0xF0, 0x9A, 0x3E));
+        static readonly Brush DotFail = Growth.Frozen(Color.FromRgb(0xE5, 0x73, 0x73));
+        static readonly Brush DotReview = Growth.Frozen(Color.FromRgb(0x3F, 0xB8, 0x9C));
+        static readonly Brush DotRun = Growth.Frozen(Color.FromRgb(0x64, 0xB5, 0xF6));
+        static readonly Brush DotIdle = Growth.Frozen(Color.FromRgb(0xB0, 0xBE, 0xC5));
         readonly Func<List<string[]>> rows;
         readonly StackPanel list = new StackPanel();
         readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -1827,7 +1870,7 @@ namespace FireflyPet
             WindowStartupLocation = WindowStartupLocation.Manual;
             Topmost = true;
             ShowInTaskbar = false;
-            Background = new SolidColorBrush(Color.FromRgb(0xF4, 0xF8, 0xF7));
+            Background = PageBg;
             FontFamily = new FontFamily("Microsoft YaHei UI");
             Foreground = Ink;
             Content = new Border { Padding = new Thickness(14, 10, 14, 12), MinWidth = 280, Child = list };
@@ -1850,7 +1893,7 @@ namespace FireflyPet
             foreach (var r in data)
             {
                 var row = new DockPanel { Margin = new Thickness(0, 4, 0, 4), Background = Brushes.Transparent, Cursor = Cursors.Hand };
-                var dot = new Ellipse { Width = 9, Height = 9, Fill = new SolidColorBrush(StateColor(r[3])), Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
+                var dot = new Ellipse { Width = 9, Height = 9, Fill = StateBrush(r[3]), Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
                 var time = new TextBlock { Text = r[2], Foreground = Muted, FontSize = 12, Margin = new Thickness(14, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
                 DockPanel.SetDock(dot, Dock.Left);
                 DockPanel.SetDock(time, Dock.Right);
@@ -1869,15 +1912,15 @@ namespace FireflyPet
             list.Children.Add(new TextBlock { Text = "点一行切回对应窗口", Foreground = Muted, FontSize = 11, Margin = new Thickness(0, 6, 0, 0) });
         }
 
-        static Color StateColor(string st)
+        static Brush StateBrush(string st)
         {
             switch (st)
             {
-                case "waiting": return Color.FromRgb(0xF0, 0x9A, 0x3E);
-                case "failed": return Color.FromRgb(0xE5, 0x73, 0x73);
-                case "review": return Color.FromRgb(0x3F, 0xB8, 0x9C);
-                case "running": return Color.FromRgb(0x64, 0xB5, 0xF6);
-                default: return Color.FromRgb(0xB0, 0xBE, 0xC5);
+                case "waiting": return DotWait;
+                case "failed": return DotFail;
+                case "review": return DotReview;
+                case "running": return DotRun;
+                default: return DotIdle;
             }
         }
     }
@@ -1958,13 +2001,18 @@ namespace FireflyPet
         // 动画状态
         string curAnim = "";
         int frameIdx;
-        double frameElapsed;
+        double frameElapsed, curFrameDur;
         readonly Queue<KeyValuePair<string, int>> overlays = new Queue<KeyValuePair<string, int>>();
         KeyValuePair<string, int>? overlay;
+        string lastOverlayKey;
+        const int MaxOverlayQueue = 3;
         int lookIdx = -1;
         bool looking;
         Point lastCursor;
         DateTime lastCursorMove = DateTime.MinValue;
+        bool squashOn;
+        double squashStart, squashDur, squashSx, squashSy;
+        ScaleTransform squashTx;
 
         // 交互
         bool pressed, dragging;
@@ -1988,20 +2036,28 @@ namespace FireflyPet
         double lastTickMs;
         bool statsDirty;
         bool demoMode;
+        int curLevel = 1;
+        double cachedDipScaleX, cachedDipScaleY;
 
         // 甩出去 / 坐窗口 / 子代理萤火 / 夜光 / 会话一览
-        bool throwing;
+        bool throwing, throwGrounded;
         double throwVx, throwVy;
         DateTime throwStart;
         readonly Queue<KeyValuePair<double, Point>> dragTrail = new Queue<KeyValuePair<double, Point>>();
-        bool perched;
+        bool perched, perchReturning;
         IntPtr perchWnd, perchSkip;
         DateTime lastPerchCheck;
+        double perchRetStart, perchRetDur, perchRetX0, perchRetY0, perchRetX1, perchRetY1;
         readonly List<Ellipse> orbiters = new List<Ellipse>();
         Ellipse nightGlow;
         Border chip;
         TextBlock chipText;
         SessionsWindow sessionsWin;
+
+        static readonly Brush BadgeBg = Growth.Frozen(Color.FromArgb(0xB0, 0x1E, 0x26, 0x2C));
+        static readonly Brush BadgeBarBg = Growth.Frozen(Color.FromArgb(0x55, 0xFF, 0xFF, 0xFF));
+        static readonly Brush ChipWaitBg = Growth.Frozen(Color.FromArgb(0xE0, 0xF0, 0x9A, 0x3E));
+        static readonly Brush ChipNormalBg = Growth.Frozen(Color.FromArgb(0xB0, 0x1E, 0x26, 0x2C));
 
         public PetWindow(bool demo)
         {
@@ -2013,6 +2069,7 @@ namespace FireflyPet
             cfg = Json.Load<Config>(configFile);
             Desk.SetExtraApps(cfg.ExtraApps);
             stats = Json.Load<Stats>(statsFile);
+            curLevel = Growth.Level(stats.Xp);
             if (!File.Exists(configFile)) Json.Save(configFile, cfg);
 
             Title = cfg.PetName;
@@ -2036,9 +2093,13 @@ namespace FireflyPet
                 var h = new WindowInteropHelper(this).Handle;
                 int ex = GetWindowLong(h, GWL_EXSTYLE);
                 SetWindowLong(h, GWL_EXSTYLE, ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
+                RefreshDipScale();
+                var hs = HwndSource.FromHwnd(h);
+                if (hs != null) hs.AddHook(WndProc);
             };
             Loaded += (s, e) =>
             {
+                RefreshDipScale();
                 PollEvents(); // 先吃掉积压事件（只记经验，不演出）
                 Overlay("waving", 2);
                 if (!cfg.AutorunHintShown)
@@ -2061,13 +2122,13 @@ namespace FireflyPet
                     }
                 }
             };
-            Closed += (s, e) => { SaveStats(); if (tray != null) { tray.Visible = false; tray.Dispose(); } };
+            Closed += (s, e) => { SaveStats(); if (tray != null) { var ic = tray.Icon; tray.Visible = false; tray.Dispose(); if (ic != null) ic.Dispose(); } };
 
             // 画面每 33ms 一帧；藏起来时停掉，人离开 5 分钟以上（多半锁屏了）降到每秒 4 帧
             var tick = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(33) };
             tick.Tick += (s, e) => Tick();
             tick.Start();
-            IsVisibleChanged += (s, e) => { tick.IsEnabled = IsVisible; if (!IsVisible) { EndBall(); EndGame(false); } };
+            IsVisibleChanged += (s, e) => { tick.IsEnabled = IsVisible; if (!IsVisible) { EndBall(); EndGame(false); ReleaseGamePools(); } };
             Closed += (s, e) => CloseFloats();
             // 换日、计时、会话超时这些不看画面，每秒一次，藏起来也照常
             var stale = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -2125,7 +2186,8 @@ namespace FireflyPet
 
         bool QuietNow()
         {
-            return BaseState() == "idle" && !dragging && !throwing && featQueue.Count == 0 && announce.Count == 0 &&
+            return BaseState() == "idle" && !dragging && !throwing && !ballOn && !gameOn && !walking && !perchReturning &&
+                featQueue.Count == 0 && announce.Count == 0 &&
                 !bubbleSticky && DateTime.Now >= bubbleUntil &&
                 (handbook == null || !handbook.IsVisible) && report == null && (sessionsWin == null || !sessionsWin.IsVisible);
         }
@@ -2142,16 +2204,38 @@ namespace FireflyPet
 
         // ------------------------------------------------------------ 构建
 
+        static BitmapImage TryLoadValidSheet(string path)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(path) || !File.Exists(path)) return null;
+                var bmp = new BitmapImage();
+                bmp.BeginInit();
+                bmp.CacheOption = BitmapCacheOption.OnLoad;
+                bmp.UriSource = new Uri(path);
+                bmp.EndInit();
+                bmp.Freeze();
+                if (bmp.PixelWidth / CellW < 8 || bmp.PixelHeight / CellH < 11) return null;
+                return bmp;
+            }
+            catch (Exception e) { Program.Log("加载精灵表失败 " + path + ": " + e.Message); return null; }
+        }
+
         void LoadSprites()
         {
             string sheet = cfg.Spritesheet;
             if (!System.IO.Path.IsPathRooted(sheet)) sheet = System.IO.Path.Combine(Program.AppDir, "assets", sheet);
-            var bmp = new BitmapImage();
-            bmp.BeginInit();
-            bmp.CacheOption = BitmapCacheOption.OnLoad;
-            bmp.UriSource = new Uri(sheet);
-            bmp.EndInit();
-            bmp.Freeze();
+            BitmapImage bmp = TryLoadValidSheet(sheet);
+            if (bmp == null)
+            {
+                string fallback = System.IO.Path.Combine(Program.AppDir, "assets", "firefly-spritesheet.png");
+                if (!string.Equals(sheet, fallback, StringComparison.OrdinalIgnoreCase))
+                {
+                    Program.Log("精灵表无效（至少需要 8×11 格）：" + sheet + "，已回退默认皮肤");
+                    bmp = TryLoadValidSheet(fallback);
+                }
+            }
+            if (bmp == null) throw new InvalidDataException("精灵表缺失或尺寸不足（需要至少 " + (CellW * 8) + "×" + (CellH * 11) + "）：" + sheet);
             int rows = bmp.PixelHeight / CellH, cols = bmp.PixelWidth / CellW;
             frames = new BitmapSource[rows, cols];
             // 每帧复制成独立位图：CroppedBitmap 每次绘制都要重新裁剪（显卡渲染下还会漏内存，实测每分钟约 5MB），
@@ -2185,14 +2269,14 @@ namespace FireflyPet
                 MaxHeight = 52,
                 FontFamily = new FontFamily("Microsoft YaHei UI"),
                 FontSize = 12,
-                Foreground = new SolidColorBrush(Color.FromRgb(0x2B, 0x33, 0x3A)),
+                Foreground = BubbleInk[AlphaSteps],
                 TextAlignment = TextAlignment.Center,
             };
             bubble = new Border
             {
                 Child = bubbleText,
-                Background = new SolidColorBrush(Color.FromArgb(0xF2, 0xFF, 0xFF, 0xFF)),
-                BorderBrush = new SolidColorBrush(Color.FromRgb(0x6C, 0xCF, 0xB8)),
+                Background = BubbleBg[AlphaSteps],
+                BorderBrush = BubbleLine[AlphaSteps],
                 BorderThickness = new Thickness(1.5),
                 CornerRadius = new CornerRadius(10),
                 Padding = new Thickness(9, 4, 9, 5),
@@ -2236,7 +2320,7 @@ namespace FireflyPet
 
             // 等级徽章
             badgeText = new TextBlock { FontFamily = new FontFamily("Microsoft YaHei UI"), FontSize = 10, FontWeight = FontWeights.Bold, HorizontalAlignment = HorizontalAlignment.Center };
-            var barBg = new Grid { Width = 40, Height = 2.5, Background = new SolidColorBrush(Color.FromArgb(0x55, 0xFF, 0xFF, 0xFF)), Margin = new Thickness(0, 1, 0, 1) };
+            var barBg = new Grid { Width = 40, Height = 2.5, Background = BadgeBarBg, Margin = new Thickness(0, 1, 0, 1) };
             badgeBar = new Rectangle { HorizontalAlignment = HorizontalAlignment.Left, Width = 0 };
             barBg.Children.Add(badgeBar);
             var badgeStack = new StackPanel();
@@ -2245,7 +2329,7 @@ namespace FireflyPet
             badge = new Border
             {
                 Child = badgeStack,
-                Background = new SolidColorBrush(Color.FromArgb(0xB0, 0x1E, 0x26, 0x2C)),
+                Background = BadgeBg,
                 CornerRadius = new CornerRadius(7),
                 Padding = new Thickness(6, 0, 6, 1),
                 HorizontalAlignment = HorizontalAlignment.Center,
@@ -2328,17 +2412,31 @@ namespace FireflyPet
 
         void PlaceInitially()
         {
-            bool ok = cfg.HasPos
-                && cfg.Left > SystemParameters.VirtualScreenLeft - 50
-                && cfg.Top > SystemParameters.VirtualScreenTop - 50
-                && cfg.Left < SystemParameters.VirtualScreenLeft + SystemParameters.VirtualScreenWidth - 60
-                && cfg.Top < SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight - 60;
+            bool ok = false;
+            if (cfg.HasPos && !double.IsNaN(cfg.Left) && !double.IsNaN(cfg.Top))
+            {
+                double cx = cfg.Left + Width / 2, cy = cfg.Top + Height / 2;
+                double kSys = DipScale();
+                foreach (var scr in WF.Screen.AllScreens)
+                {
+                    var wa = scr.WorkingArea;
+                    double k = DipScaleAt(wa.Left + wa.Width / 2, wa.Top + wa.Height / 2);
+                    var dipWa = new Rect(wa.Left * k, wa.Top * k, wa.Width * k, wa.Height * k);
+                    if (dipWa.Contains(cx, cy)) { ok = true; break; }
+                    if (Math.Abs(k - kSys) > 0.001)
+                    {
+                        var sysWa = new Rect(wa.Left * kSys, wa.Top * kSys, wa.Width * kSys, wa.Height * kSys);
+                        if (sysWa.Contains(cx, cy)) { ok = true; break; }
+                    }
+                }
+            }
             if (ok) { Left = cfg.Left; Top = cfg.Top; }
             else ResetPosition();
         }
 
         void ResetPosition()
         {
+            perched = false; perchReturning = false;
             var wa = SystemParameters.WorkArea;
             Left = wa.Right - Width - 24;
             Top = wa.Bottom - Height + 4;
@@ -2347,6 +2445,7 @@ namespace FireflyPet
 
         void SavePos()
         {
+            RefreshDipScale();
             cfg.HasPos = true; cfg.Left = Left; cfg.Top = Top;
             Json.Save(configFile, cfg);
         }
@@ -2357,18 +2456,29 @@ namespace FireflyPet
         {
             try
             {
-                string sheet = cfg.Spritesheet;
-                if (!System.IO.Path.IsPathRooted(sheet)) sheet = System.IO.Path.Combine(Program.AppDir, "assets", sheet);
                 SD.Icon icon;
-                using (var src = new SD.Bitmap(sheet))
-                using (var face = new SD.Bitmap(32, 32))
+                var f0 = frames[0, 0];
+                const int cropX = 40, cropY = 12, cropW = 112, cropH = 112;
+                using (var cropBmp = new SD.Bitmap(cropW, cropH, SD.Imaging.PixelFormat.Format32bppPArgb))
                 {
-                    using (var g = SD.Graphics.FromImage(face))
+                    var bd = cropBmp.LockBits(new SD.Rectangle(0, 0, cropW, cropH), SD.Imaging.ImageLockMode.WriteOnly, SD.Imaging.PixelFormat.Format32bppPArgb);
+                    try { f0.CopyPixels(new Int32Rect(cropX, cropY, cropW, cropH), bd.Scan0, bd.Stride * cropH, bd.Stride); }
+                    finally { cropBmp.UnlockBits(bd); }
+                    using (var face = new SD.Bitmap(32, 32))
                     {
-                        g.InterpolationMode = SD.Drawing2D.InterpolationMode.HighQualityBicubic;
-                        g.DrawImage(src, new SD.Rectangle(0, 0, 32, 32), new SD.Rectangle(40, 12, 112, 112), SD.GraphicsUnit.Pixel);
+                        using (var g = SD.Graphics.FromImage(face))
+                        {
+                            g.InterpolationMode = SD.Drawing2D.InterpolationMode.HighQualityBicubic;
+                            g.DrawImage(cropBmp, new SD.Rectangle(0, 0, 32, 32), new SD.Rectangle(0, 0, cropW, cropH), SD.GraphicsUnit.Pixel);
+                        }
+                        IntPtr hIcon = face.GetHicon();
+                        try
+                        {
+                            using (var tmp = SD.Icon.FromHandle(hIcon))
+                                icon = (SD.Icon)tmp.Clone();
+                        }
+                        finally { DestroyIcon(hIcon); }
                     }
-                    icon = SD.Icon.FromHandle(face.GetHicon());
                 }
                 tray = new WF.NotifyIcon { Icon = icon, Text = cfg.PetName + " · 桌宠", Visible = true };
                 var menu = new WF.ContextMenuStrip();
@@ -2559,8 +2669,10 @@ namespace FireflyPet
             UpdatePerch(t);
             UpdateOrbit();
             UpdateSparks();
-            UpdateGlow(t);
+            UpdateGlow(t, dt);
+            UpdateSquash();
             UpdateAmbient(baseState);
+            if (gamePoolReleaseAt > 0 && !gameOn && now >= gamePoolReleaseAt) ReleaseGamePools();
 
             string want;
             if (dragging) want = dragDir > 0 ? "running-right" : dragDir < 0 ? "running-left" : "idle";
@@ -2572,7 +2684,13 @@ namespace FireflyPet
 
             if (dragging && (t - dragDirAt).TotalMilliseconds > 250) dragDir = 0;
 
-            if (want != curAnim) { curAnim = want; frameIdx = 0; frameElapsed = 0; }
+            if (want != curAnim)
+            {
+                curAnim = want;
+                frameIdx = 0;
+                frameElapsed = 0;
+                curFrameDur = Anims.ContainsKey(curAnim) ? FrameDur(curAnim, 0) : 0;
+            }
             Advance(dt);
 
             // 气泡
@@ -2614,35 +2732,99 @@ namespace FireflyPet
             bubbleWrap.Visibility = a > 0 ? Visibility.Visible : Visibility.Hidden;
         }
 
+        double FrameDur(string animName, int idx)
+        {
+            Anim a = Anims[animName];
+            int d = a.Dur[idx];
+            if (animName == "idle" && (idx == 0 || idx == 5))
+                return 700 + rnd.Next(1101); // 700~1800ms 随机停留，使眨眼节奏更自然
+            return d;
+        }
+
+        void TriggerSquash(double sx, double sy, double durMs)
+        {
+            squashOn = true;
+            squashStart = clock.Elapsed.TotalMilliseconds;
+            squashDur = durMs;
+            squashSx = sx;
+            squashSy = sy;
+            if (squashTx == null) squashTx = new ScaleTransform(1, 1);
+            sprite.RenderTransformOrigin = new Point(0.5, 1.0);
+            if (sprite.RenderTransform != squashTx) sprite.RenderTransform = squashTx;
+        }
+
+        void UpdateSquash()
+        {
+            if (!squashOn) return;
+            double p = (clock.Elapsed.TotalMilliseconds - squashStart) / squashDur;
+            if (p >= 1)
+            {
+                squashOn = false;
+                sprite.RenderTransform = null; // 结束立即置回 null，保持软件渲染零额外开销
+                return;
+            }
+            double env = Math.Exp(-4.5 * p) * Math.Cos(p * Math.PI * 1.5);
+            squashTx.ScaleX = 1.0 + (squashSx - 1.0) * env;
+            squashTx.ScaleY = 1.0 + (squashSy - 1.0) * env;
+        }
+
         void Advance(double dt)
         {
             if (curAnim == "look")
             {
-                int r = lookIdx < 8 ? 9 : 10, c = lookIdx % 8;
+                int li = lookIdx < 0 ? 0 : lookIdx;
+                int r = li < 8 ? 9 : 10, c = li % 8;
                 SetFrame(r, c);
                 return;
             }
             Anim a = Anims[curAnim];
+            if (curFrameDur <= 0) curFrameDur = FrameDur(curAnim, frameIdx);
             frameElapsed += dt;
-            while (frameElapsed >= a.Dur[frameIdx])
+            while (frameElapsed >= curFrameDur)
             {
-                frameElapsed -= a.Dur[frameIdx];
+                frameElapsed -= curFrameDur;
                 frameIdx++;
                 if (frameIdx >= a.Dur.Length)
                 {
                     if (overlay.HasValue && overlay.Value.Key == curAnim && !dragging && !walking)
                     {
                         int left = overlay.Value.Value - 1;
-                        if (left > 0) overlay = new KeyValuePair<string, int>(curAnim, left);
+                        if (left > 0)
+                        {
+                            overlay = new KeyValuePair<string, int>(curAnim, left);
+                        }
                         else
                         {
-                            overlay = overlays.Count > 0 ? overlays.Dequeue() : (KeyValuePair<string, int>?)null;
-                            frameIdx = a.Dur.Length - 1; frameElapsed = 0;
+                            if (overlays.Count > 0)
+                            {
+                                overlay = overlays.Dequeue();
+                                if (overlays.Count == 0) lastOverlayKey = null;
+                                curAnim = overlay.Value.Key;
+                            }
+                            else
+                            {
+                                overlay = null;
+                                lastOverlayKey = null;
+                                string next = BaseState();
+                                if (next == "idle" && looking)
+                                {
+                                    curAnim = "look";
+                                    frameIdx = 0; frameElapsed = 0; curFrameDur = 0;
+                                    int li = lookIdx < 0 ? 0 : lookIdx;
+                                    SetFrame(li < 8 ? 9 : 10, li % 8);
+                                    return;
+                                }
+                                curAnim = next;
+                            }
+                            a = Anims[curAnim];
+                            frameIdx = 0; frameElapsed = 0;
+                            curFrameDur = FrameDur(curAnim, 0);
                             break;
                         }
                     }
                     frameIdx = 0;
                 }
+                curFrameDur = FrameDur(curAnim, frameIdx);
             }
             SetFrame(a.Row, frameIdx);
         }
@@ -2656,8 +2838,21 @@ namespace FireflyPet
 
         void Overlay(string name, int loops)
         {
-            var o = new KeyValuePair<string, int>(name, loops);
-            if (!overlay.HasValue) overlay = o; else overlays.Enqueue(o);
+            if (!Anims.ContainsKey(name) || loops <= 0) return;
+            if (!overlay.HasValue)
+            {
+                overlay = new KeyValuePair<string, int>(name, loops);
+                return;
+            }
+            if (overlays.Count == 0 && overlay.Value.Key == name)
+            {
+                overlay = new KeyValuePair<string, int>(name, Math.Min(Math.Max(overlay.Value.Value, loops), 3));
+                return;
+            }
+            if (overlays.Count > 0 && lastOverlayKey == name) return;
+            while (overlays.Count >= MaxOverlayQueue) overlays.Dequeue();
+            overlays.Enqueue(new KeyValuePair<string, int>(name, loops));
+            lastOverlayKey = name;
         }
 
         string BaseState()
@@ -2908,6 +3103,8 @@ namespace FireflyPet
             AnnounceFeats();
             CheckCare(t);
             UpdateChip();
+            curLevel = Growth.Level(stats.Xp);
+            if (gamePoolReleaseAt > 0 && !gameOn && clock.Elapsed.TotalMilliseconds >= gamePoolReleaseAt) ReleaseGamePools();
             foreach (var s in sessions.Values) if (s.Subagents > 0 && (t - s.Last).TotalMinutes > 10) s.Subagents = 0;
             foreach (var kv in sessions)
             {
@@ -2922,33 +3119,72 @@ namespace FireflyPet
             if (statsDirty) SaveStats();
         }
 
+        void RefreshDipScale()
+        {
+            var src = PresentationSource.FromVisual(this);
+            if (src != null && src.CompositionTarget != null)
+            {
+                var m = src.CompositionTarget.TransformFromDevice;
+                if (m.M11 > 0) cachedDipScaleX = m.M11;
+                if (m.M22 > 0) cachedDipScaleY = m.M22;
+            }
+        }
+
         Point CursorDip()
         {
             POINT p;
             GetCursorPos(out p);
-            var src = PresentationSource.FromVisual(this);
-            if (src != null && src.CompositionTarget != null) return src.CompositionTarget.TransformFromDevice.Transform(new Point(p.X, p.Y));
-            return new Point(p.X, p.Y);
+            if (cachedDipScaleX <= 0) RefreshDipScale();
+            double kx = cachedDipScaleX > 0 ? cachedDipScaleX : 1;
+            double ky = cachedDipScaleY > 0 ? cachedDipScaleY : kx;
+            return new Point(p.X * kx, p.Y * ky);
+        }
+
+        static int StepLook(int cur, int target, int maxStep)
+        {
+            int diff = (target - cur + 16) % 16;
+            if (diff > 8) diff -= 16;
+            if (Math.Abs(diff) <= maxStep) return target;
+            return (cur + Math.Sign(diff) * maxStep + 16) % 16;
         }
 
         void UpdateLook(DateTime t, string baseState)
         {
-            looking = false;
-            if (!cfg.LookAtCursor || dragging || walking || baseState != "idle") return;
+            if (!cfg.LookAtCursor || dragging || walking || baseState != "idle")
+            {
+                looking = false; lookIdx = -1;
+                return;
+            }
             Point c = CursorDip();
             if ((c - lastCursor).Length > 2) { lastCursor = c; lastCursorMove = t; }
             double fx0 = Left + Width / 2, fy0 = Top + BubbleArea + spriteH * 0.32;
             double dx = c.X - fx0, dy = c.Y - fy0, dist = Math.Sqrt(dx * dx + dy * dy);
-            if ((t - lastCursorMove).TotalSeconds > 3 || dist < spriteW * 0.4 || dist > 1100 || sprite.IsMouseOver) return;
+            if ((t - lastCursorMove).TotalSeconds > 3 || dist < spriteW * 0.4 || dist > 1100 || sprite.IsMouseOver)
+            {
+                // 鼠标移出或静止超时：先快速沿圆周最短路径步进回正（0），再切回 idle
+                if (looking && lookIdx > 0)
+                {
+                    lookIdx = StepLook(lookIdx, 0, 2);
+                    looking = true;
+                }
+                else { looking = false; lookIdx = -1; }
+                return;
+            }
             double ang = (Math.Atan2(dx, -dy) * 180 / Math.PI + 360) % 360;   // 0=上，90=右，顺时针
-            int idx = (int)Math.Round(ang / 22.5) % 16;
+            int targetIdx = (int)Math.Round(ang / 22.5) % 16;
             // 轻微滞回，避免在两个方向之间抖动
-            if (lookIdx >= 0 && lookIdx != idx)
+            if (lookIdx >= 0 && lookIdx != targetIdx)
             {
                 double center = lookIdx * 22.5, diff = Math.Abs(((ang - center) + 540) % 360 - 180);
-                if (diff < 14) idx = lookIdx;
+                if (diff < 14) targetIdx = lookIdx;
             }
-            lookIdx = idx;
+            if (lookIdx < 0) lookIdx = StepLook(0, targetIdx, 2);
+            else
+            {
+                int ringDiff = (targetIdx - lookIdx + 16) % 16;
+                if (ringDiff > 8) ringDiff -= 16;
+                lookIdx = StepLook(lookIdx, targetIdx, Math.Abs(ringDiff) >= 4 ? 2 : 1);
+            }
             looking = true;
         }
 
@@ -2956,7 +3192,7 @@ namespace FireflyPet
         {
             bool free = dodging || ballOn;
             bool allowed = free ? !dragging && !throwing && !perched
-                : cfg.Wander && Growth.Level(stats.Xp) >= Growth.WanderLevel && !dragging && !throwing && !perched && baseState == "idle" && !overlay.HasValue && !gameOn;
+                : cfg.Wander && curLevel >= Growth.WanderLevel && !dragging && !throwing && !perched && baseState == "idle" && !overlay.HasValue && !gameOn;
             if (walking)
             {
                 if (!allowed) { walking = false; dodging = false; SavePos(); return; }
@@ -2967,10 +3203,8 @@ namespace FireflyPet
                 return;
             }
             if (!allowed || looking || t < nextWander) return;
-            var scr = WF.Screen.FromPoint(new SD.Point((int)(Left + Width / 2), (int)(Top + Height / 2))).WorkingArea;
-            var src = PresentationSource.FromVisual(this);
-            double k = (src != null && src.CompositionTarget != null) ? src.CompositionTarget.TransformFromDevice.M11 : 1;
-            double minX = scr.Left * k - (Width - spriteW) / 2, maxX = scr.Right * k - Width + (Width - spriteW) / 2;
+            var wa = MyWorkArea();
+            double minX = wa.Left - (Width - spriteW) / 2, maxX = wa.Right - Width + (Width - spriteW) / 2;
             double dist = (120 + rnd.Next(220)) * (rnd.Next(2) == 0 ? -1 : 1);
             walkTarget = Math.Max(minX, Math.Min(maxX, Left + dist));
             if (Math.Abs(walkTarget - Left) < 30) { nextWander = t.AddSeconds(20); return; }
@@ -2982,7 +3216,7 @@ namespace FireflyPet
         void OnDown(object sender, MouseButtonEventArgs e)
         {
             pressed = true; dragging = false;
-            dragTrail.Clear(); throwing = false;
+            dragTrail.Clear(); throwing = false; throwGrounded = false; perchReturning = false;
             pressCursor = CursorDip();
             pressWin = new Point(Left, Top);
             dragPrevX = pressCursor.X;
@@ -3060,8 +3294,9 @@ namespace FireflyPet
             stats.Pats++;
             if (stats.TodayPats < Growth.PatsPerDay) { stats.TodayPats++; GainXp(Growth.XpPat, true); }
             statsDirty = true;
+            TriggerSquash(1.12, 0.88, 200);
             Overlay("jumping", 1);
-            if (!MaybeSummary()) Say(MyLine("摸头", Growth.RandomLine(Growth.Level(stats.Xp), rnd)), 1, 3000, true);
+            if (!MaybeSummary()) Say(MyLine("摸头", Growth.RandomLine(curLevel, rnd)), 1, 3000, true);
             CheckFeats(true);
         }
 
@@ -3367,9 +3602,10 @@ namespace FireflyPet
 
         void GainXp(int amount, bool live)
         {
-            int before = Growth.Level(stats.Xp);
+            int before = curLevel;
             stats.Xp += amount;
             int after = Growth.Level(stats.Xp);
+            curLevel = after;
             statsDirty = true;
             UpdateBadge();
             if (after > before && live)
@@ -3386,10 +3622,11 @@ namespace FireflyPet
         {
             long into, need;
             int lv = Growth.Level(stats.Xp, out into, out need);
-            var col = Growth.TierColor(lv);
+            curLevel = lv;
+            var br = Growth.TierBrush(lv);
             badgeText.Text = "Lv." + lv;
-            badgeText.Foreground = new SolidColorBrush(col);
-            badgeBar.Fill = new SolidColorBrush(col);
+            if (badgeText.Foreground != br) badgeText.Foreground = br;
+            if (badgeBar.Fill != br) badgeBar.Fill = br;
             badgeBar.Width = 40.0 * into / need;
         }
 
@@ -3412,43 +3649,73 @@ namespace FireflyPet
             return b;
         }
 
-        // 飞出去的萤火：位置用动画，亮度每帧按进度换档位画刷（不用 Opacity 动画，见 AlphaSteps）
-        class Spark { public FrameworkElement E; public Brush[] Steps; public double Start, Dur; }
+        // 飞出去的萤火与特效粒子：完全由 30fps Tick 纯数学插值驱动（无 DoubleAnimation 时钟，不用 Opacity 动画）
+        class Spark
+        {
+            public FrameworkElement E;
+            public Brush[] Steps;
+            public double Start, Dur;
+            public double X0, Y0, X1, Y1;
+            public bool EaseOutX, EaseOutY;
+            public double SwayAmp, SwayFreq, SwayPhase;
+            public double Gravity;
+        }
         readonly List<Spark> sparks = new List<Spark>();
 
         void UpdateSparks()
         {
+            if (sparks.Count == 0) return;
             double now = clock.Elapsed.TotalMilliseconds;
             for (int i = sparks.Count - 1; i >= 0; i--)
             {
                 var sp = sparks[i];
                 double p = (now - sp.Start) / sp.Dur;
                 if (p >= 1) { fx.Children.Remove(sp.E); sparks.RemoveAt(i); continue; }
-                double a = p <= 0 ? 0 : p < 0.25 ? p / 0.25 : p < 0.55 ? 1 - 0.3 * (p - 0.25) / 0.3 : 0.7 * (1 - (p - 0.55) / 0.45);
+                if (p <= 0)
+                {
+                    if (sp.E.Visibility != Visibility.Hidden) sp.E.Visibility = Visibility.Hidden;
+                    continue;
+                }
+                double tx = sp.EaseOutX ? 1.0 - (1.0 - p) * (1.0 - p) : p;
+                double ty = sp.EaseOutY ? 1.0 - (1.0 - p) * (1.0 - p) : p;
+                double x = sp.X0 + (sp.X1 - sp.X0) * tx;
+                if (sp.SwayAmp != 0) x += Math.Sin(p * sp.SwayFreq + sp.SwayPhase) * sp.SwayAmp;
+                double y = sp.Y0 + (sp.Y1 - sp.Y0) * ty + sp.Gravity * p * p;
+                Canvas.SetLeft(sp.E, x);
+                Canvas.SetTop(sp.E, y);
+
+                double a = p < 0.25 ? p / 0.25 : p < 0.55 ? 1 - 0.3 * (p - 0.25) / 0.3 : 0.7 * (1 - (p - 0.55) / 0.45);
                 Brush b = Step(sp.Steps ?? GlowSteps, a);
                 var sh = sp.E as Shape;
                 if (sh != null) { if (sh.Fill != b) sh.Fill = b; }
                 else { var tb = (TextBlock)sp.E; if (tb.Foreground != b) tb.Foreground = b; }
-                sp.E.Visibility = a > 0 ? Visibility.Visible : Visibility.Hidden;
+                var vis = a > 0 ? Visibility.Visible : Visibility.Hidden;
+                if (sp.E.Visibility != vis) sp.E.Visibility = vis;
             }
         }
 
         void Fireflies(int n)
         {
+            double now = clock.Elapsed.TotalMilliseconds;
+            double k = Math.Max(scale, 0.6);
             for (int i = 0; i < n; i++)
             {
-                double size = 9 * Math.Max(scale, 0.6);
-                var e = new Ellipse { Width = size, Height = size, Fill = GlowSteps[0], Visibility = Visibility.Hidden };
+                double size = 9 * k;
+                var e = new Ellipse { Width = size, Height = size, Fill = GlowSteps[0], Visibility = Visibility.Hidden, IsHitTestVisible = false };
                 double x0 = spriteW * (0.15 + 0.7 * rnd.NextDouble()), y0 = spriteH * (0.45 + 0.45 * rnd.NextDouble());
+                double x1 = x0 + (rnd.NextDouble() - 0.5) * 50 * scale;
+                double y1 = y0 - spriteH * (0.45 + 0.35 * rnd.NextDouble());
                 Canvas.SetLeft(e, x0); Canvas.SetTop(e, y0);
                 fx.Children.Add(e);
-                var dur = TimeSpan.FromMilliseconds(1500 + rnd.Next(900));
-                var begin = TimeSpan.FromMilliseconds(i * 110);
-                var ay = new DoubleAnimation(y0, y0 - spriteH * (0.45 + 0.35 * rnd.NextDouble()), dur) { BeginTime = begin, EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut } };
-                var ax = new DoubleAnimation(x0, x0 + (rnd.NextDouble() - 0.5) * 50 * scale, dur) { BeginTime = begin };
-                sparks.Add(new Spark { E = e, Start = clock.Elapsed.TotalMilliseconds + begin.TotalMilliseconds, Dur = dur.TotalMilliseconds });
-                e.BeginAnimation(Canvas.TopProperty, ay);
-                e.BeginAnimation(Canvas.LeftProperty, ax);
+                sparks.Add(new Spark
+                {
+                    E = e,
+                    Start = now + i * 110,
+                    Dur = 1500 + rnd.Next(900),
+                    X0 = x0, Y0 = y0, X1 = x1, Y1 = y1,
+                    EaseOutX = false, EaseOutY = true,
+                    SwayAmp = 4 * k, SwayFreq = 2 * Math.PI, SwayPhase = rnd.NextDouble() * 2 * Math.PI,
+                });
             }
         }
 
@@ -3477,25 +3744,24 @@ namespace FireflyPet
         static Ellipse Dot(double size) { return new Ellipse { Width = size, Height = size }; }
         static TextBlock Glyph(string text, double size) { return new TextBlock { Text = text, FontSize = size, FontWeight = FontWeights.Bold, FontFamily = SymbolFont }; }
 
-        // 一个从 (x0,y0) 飘到 (x1,y1) 的小东西；亮度按进度换档位画刷（同 Fireflies，不用 Opacity）
-        void Particle(FrameworkElement e, Brush[] steps, double x0, double y0, double x1, double y1, double dur, double delay, bool easeOut)
+        // 一个从 (x0,y0) 飘到 (x1,y1) 的小东西；完全由 30fps UpdateSparks 驱动（无 DoubleAnimation，不用 Opacity）
+        void Particle(FrameworkElement e, Brush[] steps, double x0, double y0, double x1, double y1, double dur, double delay, bool easeOut, double swayAmp = 0, double gravity = 0)
         {
             e.IsHitTestVisible = false;
             e.Visibility = Visibility.Hidden;
             Canvas.SetLeft(e, x0); Canvas.SetTop(e, y0);
             fx.Children.Add(e);
-            var d = new Duration(TimeSpan.FromMilliseconds(dur));
-            var b = TimeSpan.FromMilliseconds(delay);
-            var ay = new DoubleAnimation(y0, y1, d) { BeginTime = b };
-            var ax = new DoubleAnimation(x0, x1, d) { BeginTime = b };
-            if (easeOut)
+            sparks.Add(new Spark
             {
-                ay.EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut };
-                ax.EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut };
-            }
-            sparks.Add(new Spark { E = e, Steps = steps, Start = clock.Elapsed.TotalMilliseconds + delay, Dur = dur });
-            e.BeginAnimation(Canvas.TopProperty, ay);
-            e.BeginAnimation(Canvas.LeftProperty, ax);
+                E = e,
+                Steps = steps,
+                Start = clock.Elapsed.TotalMilliseconds + delay,
+                Dur = dur,
+                X0 = x0, Y0 = y0, X1 = x1, Y1 = y1,
+                EaseOutX = easeOut, EaseOutY = easeOut,
+                SwayAmp = swayAmp, SwayFreq = 2.5 * Math.PI, SwayPhase = rnd.NextDouble() * 2 * Math.PI,
+                Gravity = gravity,
+            });
         }
 
         void Firework(double x, double y, Brush[] steps, int n, double delay)
@@ -3504,7 +3770,7 @@ namespace FireflyPet
             for (int i = 0; i < n; i++)
             {
                 double ang = 2 * Math.PI * i / n + rnd.NextDouble() * 0.3, r = (36 + rnd.Next(16)) * k;
-                Particle(Dot(7 * k), steps, x, y, x + Math.Cos(ang) * r, y + Math.Sin(ang) * r, 900 + rnd.Next(300), delay, true);
+                Particle(Dot(7 * k), steps, x, y, x + Math.Cos(ang) * r, y + Math.Sin(ang) * r, 900 + rnd.Next(300), delay, true, 0, 16 * k);
             }
         }
 
@@ -3518,7 +3784,7 @@ namespace FireflyPet
         {
             double k = Math.Max(scale, 0.6), x0 = spriteW * 0.5, y0 = spriteH * 0.5;
             for (int i = 0; i < n; i++)
-                Particle(Dot(7 * k), Colorful[i % Colorful.Length], x0, y0, x0 + (rnd.NextDouble() - 0.5) * spriteW * 0.9, y0 - spriteH * (0.3 + 0.4 * rnd.NextDouble()), 1000 + rnd.Next(400), i * 30, true);
+                Particle(Dot(7 * k), Colorful[i % Colorful.Length], x0, y0, x0 + (rnd.NextDouble() - 0.5) * spriteW * 0.9, y0 - spriteH * (0.3 + 0.4 * rnd.NextDouble()), 1000 + rnd.Next(400), i * 30, true, 6 * k, 24 * k);
         }
 
         // 跟着工具调用打节拍：工作动作立刻换到下一帧，手边蹦出一颗小光点
@@ -3530,7 +3796,7 @@ namespace FireflyPet
             lastBeat = now;
             Anim a;
             if (!overlay.HasValue && !dragging && !walking && Anims.TryGetValue(curAnim, out a) && frameIdx < a.Dur.Length)
-                frameElapsed = Math.Max(frameElapsed, a.Dur[frameIdx]);
+                frameElapsed = Math.Max(frameElapsed, curFrameDur > 0 ? curFrameDur : a.Dur[frameIdx]);
             double k = Math.Max(scale, 0.6), x = spriteW * (0.35 + 0.3 * rnd.NextDouble()), y = spriteH * 0.58;
             Particle(Dot(6 * k), GlowGold, x, y, x + (rnd.NextDouble() - 0.5) * 24 * k, y - 26 * k, 600, 0, true);
         }
@@ -3616,17 +3882,17 @@ namespace FireflyPet
             switch (festKind)
             {
                 case "snow":
-                    Particle(Glyph("❄", (9 + rnd.Next(6)) * k), SnowInk, x, -0.2 * H, x + (rnd.NextDouble() - 0.5) * 30 * k, 0.95 * H, 4000 + rnd.Next(1500), 0, false);
+                    Particle(Glyph("❄", (9 + rnd.Next(6)) * k), SnowInk, x, -0.2 * H, x + (rnd.NextDouble() - 0.5) * 30 * k, 0.95 * H, 4000 + rnd.Next(1500), 0, false, 12 * k);
                     nextAmbient = now + 700;
                     break;
                 case "hearts":
                     x = W * (0.3 + 0.4 * rnd.NextDouble());
-                    Particle(Glyph("♥", (12 + rnd.Next(6)) * k), HeartInk, x, 0.45 * H, x + (rnd.NextDouble() - 0.5) * 40 * k, -0.2 * H, 2400, 0, true);
+                    Particle(Glyph("♥", (12 + rnd.Next(6)) * k), HeartInk, x, 0.45 * H, x + (rnd.NextDouble() - 0.5) * 40 * k, -0.2 * H, 2400, 0, true, 5 * k);
                     nextAmbient = now + 2500;
                     break;
                 case "lanterns":
                 case "moon":
-                    Particle(Dot((10 + rnd.Next(5)) * k), festKind == "moon" ? GlowGold : (rnd.Next(2) == 0 ? GlowOrange : GlowRed), x, 0.85 * H, x + (rnd.NextDouble() - 0.5) * 30 * k, -0.2 * H, 4200, 0, false);
+                    Particle(Dot((10 + rnd.Next(5)) * k), festKind == "moon" ? GlowGold : (rnd.Next(2) == 0 ? GlowOrange : GlowRed), x, 0.85 * H, x + (rnd.NextDouble() - 0.5) * 30 * k, -0.2 * H, 4200, 0, false, 4 * k);
                     nextAmbient = now + 2200;
                     break;
                 case "spooky":
@@ -3634,7 +3900,7 @@ namespace FireflyPet
                     nextAmbient = now + 1800;
                     break;
                 case "leaves":
-                    Particle(Dot(8 * k), GlowGreen, x, 0.8 * H, x + (rnd.NextDouble() - 0.5) * 50 * k, 0.05 * H, 3000, 0, true);
+                    Particle(Dot(8 * k), GlowGreen, x, 0.8 * H, x + (rnd.NextDouble() - 0.5) * 50 * k, 0.05 * H, 3000, 0, true, 8 * k);
                     nextAmbient = now + 2000;
                     break;
                 case "fireworks":
@@ -3898,6 +4164,8 @@ namespace FireflyPet
         FloatWin ball;
         bool ballOn, ballHeld;
         double bx, by, bvx, bvy, ballFloor, ballAge; // ballAge：这一扔过了多少毫秒
+        int ballChaseDir;
+        double ballDirFlipAt;
         readonly Queue<KeyValuePair<double, Point>> ballTrail = new Queue<KeyValuePair<double, Point>>();
         const double BallSize = 22;
 
@@ -3925,7 +4193,7 @@ namespace FireflyPet
             if (bx - wa.Left < 320) dir = 1; else if (wa.Right - bx < 320) dir = -1; // 往宽敞的一边扔
             bvx = dir * (0.25 + rnd.NextDouble() * 0.2); bvy = -(0.75 + rnd.NextDouble() * 0.3);
             ballFloor = Math.Min(FeetY, wa.Bottom) - BallSize / 2;
-            ballOn = true; ballHeld = false; ballAge = 0;
+            ballOn = true; ballHeld = false; ballAge = 0; ballChaseDir = 0; ballDirFlipAt = 0;
             PlaceBall();
             if (!ball.IsVisible) ball.Show();
             Overlay("jumping", 1);
@@ -3956,6 +4224,7 @@ namespace FireflyPet
             if (!ballOn) return;
             ballAge += dt;
             var wa = MyWorkArea();
+            ballFloor = Math.Min(FeetY, wa.Bottom) - BallSize / 2; // 随当前位置与屏幕动态更新地面高度
             double minX = wa.Left + spriteW * 0.5, maxX = wa.Right - spriteW * 0.5; // 光球不滚到她够不着的屏幕边
             if (!ballHeld)
             {
@@ -3974,8 +4243,24 @@ namespace FireflyPet
             }
             if (!dragging && !throwing)
             {
-                double target = bx - Width / 2;
-                if (Math.Abs(target - Left) > 6) { walkTarget = target; walking = true; }
+                double dx = bx - PetCenterX;
+                double dead = spriteW * 0.18; // 水平死区 + 方向切换防抖，避免在球下左右抽搐
+                if (Math.Abs(dx) > dead)
+                {
+                    int dir = dx > 0 ? 1 : -1;
+                    double nowMs = clock.Elapsed.TotalMilliseconds;
+                    if (ballChaseDir == 0 || dir == ballChaseDir || nowMs - ballDirFlipAt >= 160)
+                    {
+                        if (dir != ballChaseDir) { ballChaseDir = dir; ballDirFlipAt = nowMs; }
+                        walkTarget = bx - Width / 2;
+                        walking = true;
+                    }
+                }
+                else if (walking)
+                {
+                    walking = false;
+                    ballChaseDir = 0;
+                }
             }
             bool low = by > Top + BubbleArea + spriteH * 0.3 && by < FeetY + BallSize;
             if (!ballHeld && !dragging && Math.Abs(PetCenterX - bx) < spriteW * 0.22 && low && ballAge > 400) { CatchBall(); return; }
@@ -3989,6 +4274,7 @@ namespace FireflyPet
             statsDirty = true;
             string[] got = { "接到啦！", "好球～", "嘿嘿，再来一个？", "稳稳接住！" };
             int xp = PlayXp(1);
+            TriggerSquash(1.15, 0.86, 200);
             Overlay("jumping", 1);
             Firework(spriteW / 2, spriteH * 0.45, GlowGold, 8, 0);
             Say(got[rnd.Next(got.Length)] + (xp > 0 ? "  +" + xp + " XP" : ""), 1, 2500, true);
@@ -3997,7 +4283,7 @@ namespace FireflyPet
         void EndBall()
         {
             if (!ballOn) return;
-            ballOn = false; ballHeld = false; walking = false;
+            ballOn = false; ballHeld = false; walking = false; ballChaseDir = 0;
             if (ball != null) { ball.ReleaseMouseCapture(); ball.Hide(); }
             SavePos();
         }
@@ -4018,15 +4304,16 @@ namespace FireflyPet
         readonly List<Mote> motes = new List<Mote>();
         readonly Stack<FloatWin> motePool = new Stack<FloatWin>(), bugPool = new Stack<FloatWin>();
         bool gameOn;
-        double gameStart, nextMote;
-        int gameScore;
+        double gameStart, nextMote, gamePoolReleaseAt;
+        int gameScore, lastGameSec = -1;
         const double GameMs = 30000, MoteSize = 18;
 
         void StartGame()
         {
             if (gameOn || !IsVisible || perched) return;
             EndBall();
-            gameOn = true; gameScore = 0; walking = false;
+            gamePoolReleaseAt = 0;
+            gameOn = true; gameScore = 0; lastGameSec = -1; walking = false;
             gameStart = clock.Elapsed.TotalMilliseconds + 2500; nextMote = gameStart;
             Overlay("waving", 1);
             Say("接萤火！按住我左右拖：金色 +1，红色是 bug，-2。准备…", 2, 2500, true);
@@ -4039,11 +4326,31 @@ namespace FireflyPet
             if (now < gameStart) return;
             double el = now - gameStart;
             if (el >= GameMs) { EndGame(true); return; }
+            int secs = (int)Math.Ceiling((GameMs - el) / 1000.0);
+            if (secs != lastGameSec)
+            {
+                lastGameSec = secs;
+                if (DateTime.Now >= bubbleUntil.AddMilliseconds(-400) || (bubbleText.Text ?? "").IndexOf("bug") < 0)
+                    Say(gameScore + " 分 · 还剩 " + secs + " 秒", 1, 1500, true);
+            }
             var wa = MyWorkArea();
             if (now >= nextMote && motes.Count < 10)
             {
                 bool bug = el > 4000 && rnd.NextDouble() < 0.2;
                 double x = Math.Max(wa.Left + 20, Math.Min(wa.Right - 20, PetCenterX + (rnd.NextDouble() * 2 - 1) * 380));
+                if (bug)
+                {
+                    Mote lastGold = null;
+                    for (int k = motes.Count - 1; k >= 0; k--)
+                        if (!motes[k].Bug) { lastGold = motes[k]; break; }
+                    if (lastGold != null && Math.Abs(x - lastGold.X) < 40)
+                    {
+                        double alt = x >= lastGold.X ? lastGold.X + 52 : lastGold.X - 52;
+                        if (alt < wa.Left + 20 || alt > wa.Right - 20)
+                            alt = x >= lastGold.X ? lastGold.X - 52 : lastGold.X + 52;
+                        x = Math.Max(wa.Left + 20, Math.Min(wa.Right - 20, alt));
+                    }
+                }
                 var m = new Mote { X = x, Y = wa.Top + MoteSize, Vy = 0.15 + el / GameMs * 0.17 + rnd.NextDouble() * 0.08, Bug = bug };
                 var pool = bug ? bugPool : motePool;
                 m.W = pool.Count > 0 ? pool.Pop() : new FloatWin(new Ellipse { Width = MoteSize, Height = MoteSize, Fill = bug ? BugInk : BallInk }, MoteSize, true);
@@ -4052,8 +4359,8 @@ namespace FireflyPet
                 motes.Add(m);
                 nextMote = now + Math.Max(380, 850 - el / GameMs * 450) * (0.7 + rnd.NextDouble() * 0.6);
             }
-            double l = Left + (Width - spriteW) / 2, top = Top + BubbleArea;
-            var box = new Rect(l + spriteW * 0.15, top + spriteH * 0.1, spriteW * 0.7, spriteH * 0.75);
+            double l = Left + (Width - spriteW) / 2, top = Top + BubbleArea, pad = MoteSize / 2;
+            var box = new Rect(l + spriteW * 0.15 - pad, top + spriteH * 0.1 - pad, spriteW * 0.7 + MoteSize, spriteH * 0.75 + MoteSize);
             for (int i = motes.Count - 1; i >= 0; i--)
             {
                 var m = motes[i];
@@ -4061,7 +4368,6 @@ namespace FireflyPet
                 if (box.Contains(m.X, m.Y))
                 {
                     gameScore = Math.Max(0, gameScore + (m.Bug ? -2 : 1));
-                    int secs = (int)Math.Ceiling((GameMs - el) / 1000);
                     if (m.Bug) { Overlay("failed", 1); Say("呀，是 bug！" + gameScore + " 分 · 还剩 " + secs + " 秒", 1, 1500, true); }
                     else
                     {
@@ -4088,8 +4394,9 @@ namespace FireflyPet
         void EndGame(bool finished)
         {
             if (!gameOn) return;
-            gameOn = false;
+            gameOn = false; lastGameSec = -1;
             for (int i = motes.Count - 1; i >= 0; i--) RecycleMote(i);
+            gamePoolReleaseAt = clock.Elapsed.TotalMilliseconds + 5000; // 5 秒内未开新局则释放隐藏透明窗体
             SavePos();
             if (!finished) return;
             bool record = gameScore > stats.GameBest;
@@ -4101,8 +4408,17 @@ namespace FireflyPet
             Say("时间到！得了 " + gameScore + " 分" + (record ? "，新纪录！" : "（最高 " + stats.GameBest + " 分）") + (xp > 0 ? "  +" + xp + " XP" : ""), 1, 5000, true);
         }
 
+        void ReleaseGamePools()
+        {
+            gamePoolReleaseAt = 0;
+            if (gameOn) return;
+            while (motePool.Count > 0) motePool.Pop().Close();
+            while (bugPool.Count > 0) bugPool.Pop().Close();
+        }
+
         void CloseFloats()
         {
+            gamePoolReleaseAt = 0;
             foreach (var m in motes) m.W.Close();
             motes.Clear();
             foreach (var w in motePool.Concat(bugPool)) w.Close();
@@ -4114,19 +4430,49 @@ namespace FireflyPet
 
         double DipScale()
         {
-            var src = PresentationSource.FromVisual(this);
-            return (src != null && src.CompositionTarget != null) ? src.CompositionTarget.TransformFromDevice.M11 : 1;
+            if (cachedDipScaleX <= 0) RefreshDipScale();
+            return cachedDipScaleX > 0 ? cachedDipScaleX : 1;
         }
 
-        // 某个物理像素点所在显示器的工作区（换算成 DIP）
+        // 按物理像素点获取该点所在显示器的 DIP 换算因子（96 / DPI），兼容混合 DPI 多屏；旧系统异常时回退 DipScale()
+        double DipScaleAt(int px, int py)
+        {
+            try
+            {
+                IntPtr mon = MonitorFromPoint(new POINT { X = px, Y = py }, 2 /* MONITOR_DEFAULTTONEAREST */);
+                if (mon != IntPtr.Zero)
+                {
+                    uint dx, dy;
+                    if (GetDpiForMonitor(mon, 0 /* MDT_EFFECTIVE_DPI */, out dx, out dy) == 0 && dx > 0)
+                        return 96.0 / dx;
+                }
+            }
+            catch { }
+            return DipScale();
+        }
+
+        // 某个物理像素点所在显示器的工作区（按该显示器自身 DPI 换算成 DIP）
         Rect WorkAreaAt(double px, double py)
         {
-            double k = DipScale();
-            var wa = WF.Screen.FromPoint(new SD.Point((int)px, (int)py)).WorkingArea;
+            int ix = (int)Math.Round(px), iy = (int)Math.Round(py);
+            double k = DipScaleAt(ix, iy);
+            var wa = WF.Screen.FromPoint(new SD.Point(ix, iy)).WorkingArea;
             return new Rect(wa.Left * k, wa.Top * k, wa.Width * k, wa.Height * k);
         }
 
         Rect MyWorkArea() { double k = DipScale(); return WorkAreaAt((Left + Width / 2) / k, (Top + Height / 2) / k); }
+
+        bool HasAdjacentScreen(double dipCx, double dipCy, int dir)
+        {
+            double k = DipScale();
+            int px = (int)Math.Round(dipCx / k), py = (int)Math.Round(dipCy / k);
+            var cur = WF.Screen.FromPoint(new SD.Point(px, py)).Bounds;
+            int probeX = dir > 0 ? cur.Right + 10 : cur.Left - 10;
+            int probeY = Math.Max(cur.Top + 10, Math.Min(cur.Bottom - 10, py));
+            foreach (var s in WF.Screen.AllScreens)
+                if (s.Bounds.Contains(probeX, probeY)) return true;
+            return false;
+        }
 
         bool TryThrow()
         {
@@ -4142,7 +4488,7 @@ namespace FireflyPet
             if (sp < 1.2) return false; // 每毫秒不到 1.2 DIP：算轻轻放下，原地不动
             double cap = Math.Min(1, 3 / sp);
             throwVx = vx * cap; throwVy = vy * cap;
-            throwing = true; throwStart = DateTime.Now; walking = false;
+            throwing = true; throwGrounded = false; throwStart = DateTime.Now; walking = false;
             return true;
         }
 
@@ -4150,36 +4496,124 @@ namespace FireflyPet
         {
             if (!throwing) return;
             var wa = MyWorkArea();
-            double minX = wa.Left - (Width - spriteW) / 2, maxX = wa.Right - Width + (Width - spriteW) / 2;
+            double side = (Width - spriteW) / 2;
+            double minX = wa.Left - side, maxX = wa.Right - Width + side;
             double floor = wa.Bottom - Height + 4, ceil = wa.Top - BubbleArea;
-            throwVy += 0.0025 * dt; // 重力
+            if (!throwGrounded) throwVy += 0.0025 * dt; // 重力
             double x = Left + throwVx * dt, y = Top + throwVy * dt;
-            if (x < minX) { x = minX; throwVx = -throwVx * 0.5; }
-            if (x > maxX) { x = maxX; throwVx = -throwVx * 0.5; }
+            double cx = Left + Width / 2, cy = Top + Height / 2;
+            if (x < minX && !HasAdjacentScreen(cx, cy, -1)) { x = minX; throwVx = -throwVx * 0.5; }
+            if (x > maxX && !HasAdjacentScreen(cx, cy, 1)) { x = maxX; throwVx = -throwVx * 0.5; }
             if (y < ceil) { y = ceil; throwVy = 0; }
-            bool landed = false;
+            if (throwGrounded && y < floor - 2) throwGrounded = false; // 滑入更低邻屏时继续下落
+            bool stopped = false;
             if (y >= floor)
             {
                 y = floor;
-                if (throwVy > 0.35) { throwVy = -throwVy * 0.35; throwVx *= 0.7; } // 落地弹一下
-                else landed = true;
+                if (!throwGrounded && throwVy > 0.35)
+                {
+                    throwVy = -throwVy * 0.35;
+                    throwVx *= 0.7; // 落地弹一下
+                    TriggerSquash(1.16, 0.84, 180);
+                }
+                else
+                {
+                    if (!throwGrounded)
+                    {
+                        throwGrounded = true;
+                        TriggerSquash(1.14, 0.86, 200);
+                    }
+                    throwVy = 0;
+                    throwVx *= Math.Pow(0.985, dt); // 地面滑行指数摩擦
+                    if (Math.Abs(throwVx) <= 0.05) { throwVx = 0; stopped = true; }
+                }
             }
             Left = x; Top = y;
-            if (landed || (DateTime.Now - throwStart).TotalSeconds > 5)
+            bool timedOut = (DateTime.Now - throwStart).TotalSeconds > 5;
+            if (stopped || timedOut)
             {
-                throwing = false;
-                if (landed) Overlay("jumping", 1);
+                if (timedOut && Top < floor) Top = floor; // 超时兜底直接落地，防浮空
+                throwing = false; throwGrounded = false;
+                if (stopped) Overlay("jumping", 1);
                 SavePos();
             }
         }
 
         // ------------------------------------------------------------ 坐在窗口上（Lv.15）
 
+        bool TryComputePerchPos(Rect r, out double left, out double top)
+        {
+            int px = (int)Math.Round(r.Left + r.Width / 2), py = (int)Math.Round(r.Top + 10);
+            double k = DipScaleAt(px, py);
+            var wa = WorkAreaAt(px, py);
+            double side = (Width - spriteW) / 2;
+            top = r.Top * k - (BubbleArea + spriteH * 0.96);
+            left = r.Right * k - Width - 160; // 让开右上角的最小化 / 关闭按钮
+            left = Math.Max(Math.Max(r.Left * k - side, wa.Left - side), Math.Min(left, wa.Right - Width + side));
+            return top >= wa.Top - BubbleArea * 0.6;
+        }
+
+        void StartPerchReturn()
+        {
+            perched = false; perchWnd = IntPtr.Zero;
+            if (!cfg.HasPos) return;
+            double dx = cfg.Left - Left, dy = cfg.Top - Top;
+            if (dx * dx + dy * dy < 4) { Left = cfg.Left; Top = cfg.Top; return; }
+            perchReturning = true;
+            perchRetStart = clock.Elapsed.TotalMilliseconds;
+            perchRetDur = 260;
+            perchRetX0 = Left; perchRetY0 = Top;
+            perchRetX1 = cfg.Left; perchRetY1 = cfg.Top;
+            Overlay("jumping", 1);
+        }
+
         void UpdatePerch(DateTime t)
         {
-            if ((t - lastPerchCheck).TotalMilliseconds < 200) return;
+            if (perchReturning)
+            {
+                if (pressed || dragging || throwing || ballOn || gameOn) { perchReturning = false; return; }
+                double p = (clock.Elapsed.TotalMilliseconds - perchRetStart) / perchRetDur;
+                if (p >= 1)
+                {
+                    Left = perchRetX1; Top = perchRetY1;
+                    perchReturning = false;
+                    TriggerSquash(1.10, 0.90, 180);
+                }
+                else
+                {
+                    double e = 1.0 - Math.Pow(1.0 - p, 3);
+                    double arc = Math.Sin(p * Math.PI) * Math.Min(48, Math.Max(18, Math.Abs(perchRetX1 - perchRetX0) * 0.08));
+                    Left = perchRetX0 + (perchRetX1 - perchRetX0) * e;
+                    Top = perchRetY0 + (perchRetY1 - perchRetY0) * e - arc;
+                }
+                return;
+            }
+
+            bool allowed = cfg.Perch && curLevel >= Growth.PerchLevel && IsVisible && !pressed && !dragging && !throwing && !ballOn && !gameOn && !dodging;
+            bool due = (t - lastPerchCheck).TotalMilliseconds >= 200;
+
+            // 已停靠在有效窗口上：在 33ms Tick 中轻量同步窗口移动，实现 30fps 丝滑粘滞跟随
+            if (!due)
+            {
+                if (allowed && perched && perchWnd != IntPtr.Zero)
+                {
+                    Rect tr;
+                    if (Desk.TryWindowRect(perchWnd, out tr))
+                    {
+                        double tl, tt;
+                        if (TryComputePerchPos(tr, out tl, out tt))
+                        {
+                            if (Math.Abs(Left - tl) > 0.5) Left = tl;
+                            if (Math.Abs(Top - tt) > 0.5) Top = tt;
+                            return;
+                        }
+                    }
+                    // 目标窗口已最小化/关闭/移出可见顶边，不等 200ms 立即走完整检测
+                }
+                else return;
+            }
+
             lastPerchCheck = t;
-            bool allowed = cfg.Perch && Growth.Level(stats.Xp) >= Growth.PerchLevel && IsVisible && !pressed && !dragging && !throwing && !ballOn && !gameOn && !dodging;
             IntPtr fg = IntPtr.Zero;
             Rect r = Rect.Empty;
             int kind = 0;
@@ -4191,15 +4625,10 @@ namespace FireflyPet
             if (kind == 2) return; // 前台是成长手册之类自己的窗口，原地不动
             if (kind == 1)
             {
-                if (fg == perchSkip) { perched = false; return; } // 你把她从这个窗口上拖开了
+                if (fg == perchSkip) { perched = false; perchWnd = IntPtr.Zero; return; } // 你把她从这个窗口上拖开了
                 perchSkip = IntPtr.Zero;
-                double k = DipScale();
-                var wa = WorkAreaAt(r.Left + r.Width / 2, r.Top + 10);
-                double side = (Width - spriteW) / 2;
-                double top = r.Top * k - (BubbleArea + spriteH * 0.96);
-                double left = r.Right * k - Width - 160; // 让开右上角的最小化 / 关闭按钮
-                left = Math.Max(Math.Max(r.Left * k - side, wa.Left - side), Math.Min(left, wa.Right - Width + side));
-                if (top >= wa.Top - BubbleArea * 0.6)
+                double left, top;
+                if (TryComputePerchPos(r, out left, out top))
                 {
                     if (!perched || fg != perchWnd) { walking = false; Overlay("jumping", 1); }
                     perched = true; perchWnd = fg;
@@ -4208,7 +4637,7 @@ namespace FireflyPet
                     return;
                 }
             }
-            if (perched) { perched = false; Left = cfg.Left; Top = cfg.Top; } // 没地方坐了，回到原来的位置
+            if (perched) StartPerchReturn(); // 没地方坐了，平滑跳回原位
         }
 
         // ------------------------------------------------------------ 子代理萤火、夜光
@@ -4216,7 +4645,10 @@ namespace FireflyPet
         // 有子代理在跑时，身边绕着几颗小萤火（最多 6 颗）
         void UpdateOrbit()
         {
-            int n = Math.Min(6, sessions.Values.Sum(x => x.Subagents));
+            int n = 0;
+            foreach (var s in sessions.Values) n += s.Subagents;
+            if (n > 6) n = 6;
+            if (n == 0 && orbiters.Count == 0) return;
             while (orbiters.Count < n)
             {
                 double size = 7 * Math.Max(scale, 0.6);
@@ -4225,6 +4657,7 @@ namespace FireflyPet
                 fx.Children.Add(e);
             }
             while (orbiters.Count > n) { fx.Children.Remove(orbiters[orbiters.Count - 1]); orbiters.RemoveAt(orbiters.Count - 1); }
+            if (n == 0) return;
             double sec = clock.Elapsed.TotalSeconds;
             for (int i = 0; i < n; i++)
             {
@@ -4237,14 +4670,15 @@ namespace FireflyPet
             }
         }
 
-        // Lv.20 夜光：晚上 7 点到早上 6 点，身后亮起柔和的萤光
-        void UpdateGlow(DateTime t)
+        // Lv.20 夜光：晚上 7 点到早上 6 点，身后亮起柔和的萤光（帧率无关指数平滑）
+        void UpdateGlow(DateTime t, double dt)
         {
             int h = Program.TestHour >= 0 ? Program.TestHour : t.Hour;
-            bool on = (h >= 19 || h < 6) && Growth.Level(stats.Xp) >= Growth.GlowLevel;
+            bool on = (h >= 19 || h < 6) && curLevel >= Growth.GlowLevel;
             double target = on ? 0.7 + 0.3 * Math.Sin(clock.Elapsed.TotalSeconds * 1.3) : 0;
             if (Math.Abs(nightAlpha - target) <= 0.003) return;
-            nightAlpha = target == 0 && nightAlpha < 0.02 ? 0 : nightAlpha + (target - nightAlpha) * 0.06;
+            double k = 1.0 - Math.Exp(-Math.Max(dt, 0) / 500.0);
+            nightAlpha = target == 0 && nightAlpha < 0.02 ? 0 : nightAlpha + (target - nightAlpha) * k;
             Brush b = Step(NightSteps, nightAlpha);
             if (nightGlow.Fill != b) nightGlow.Fill = b;
             nightGlow.Visibility = nightAlpha > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -4320,7 +4754,8 @@ namespace FireflyPet
             if (!show) return;
             chipText.Text = rows.Count + " 个会话";
             bool wait = rows.Any(r => r[3] == "waiting");
-            chip.Background = new SolidColorBrush(wait ? Color.FromArgb(0xE0, 0xF0, 0x9A, 0x3E) : Color.FromArgb(0xB0, 0x1E, 0x26, 0x2C));
+            var bg = wait ? ChipWaitBg : ChipNormalBg;
+            if (chip.Background != bg) chip.Background = bg;
         }
 
         // ------------------------------------------------------------ 演示
@@ -4388,12 +4823,22 @@ namespace FireflyPet
 
         // ------------------------------------------------------------ Win32
 
+        const int WM_DISPLAYCHANGE = 0x007E, WM_DPICHANGED = 0x02E0;
+        IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            if (msg == WM_DPICHANGED || msg == WM_DISPLAYCHANGE) RefreshDipScale();
+            return IntPtr.Zero;
+        }
+
         [StructLayout(LayoutKind.Sequential)]
         struct POINT { public int X, Y; }
 
         [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
         [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
         [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr h, int i, int v);
+        [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr hIcon);
+        [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(POINT pt, int flags);
+        [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
         const int GWL_EXSTYLE = -20, WS_EX_TOOLWINDOW = 0x80, WS_EX_NOACTIVATE = 0x08000000;
     }
 }
