@@ -102,7 +102,7 @@ Windows 上安装并启动一次流萤后，在本仓库根目录运行 `python 
 ## 修改与发布
 
 ```
-node build.js        # 编译 src/FireflyPet.cs → plugins/firefly-pet/bin/FireflyPet.exe
+node build.js        # 编译 src/**/*.cs → plugins/firefly-pet/bin/FireflyPet.exe
 ```
 
 改完后提交新的 exe，并升级 `plugins/firefly-pet/.claude-plugin/plugin.json` 里的 `version`，其他电脑在 `/plugin` 里更新即可。

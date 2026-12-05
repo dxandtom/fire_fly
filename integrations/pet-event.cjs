@@ -1,6 +1,6 @@
 // Shared fast event writer for FireflyPet integrations (Antigravity / Codex).
 // Writes compact JSONL records directly into <dataDir>/events.jsonl (<5ms)
-// matching the exact protocol in src/FireflyPet.cs (Hook.Handle).
+// matching the exact protocol in src/Hook/HookRunner.cs (Hook.Handle).
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');

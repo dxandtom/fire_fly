@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 流萤桌宠构建脚本（只有改源码的人需要；使用插件的人不需要 Node）
-//   node build.js   把 src/FireflyPet.cs 编译到 plugins/firefly-pet/bin/FireflyPet.exe
+//   node build.js   把 src/**/*.cs 编译到 plugins/firefly-pet/bin/FireflyPet.exe
 // 用 Windows 自带的 .NET Framework 4 编译器，无需额外依赖。改完源码记得同时提交新的 exe，并升级 plugin.json 的 version。
 'use strict';
 const fs = require('fs');
@@ -8,7 +8,21 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 
 const HERE = __dirname;
+const SRC_DIR = path.join(HERE, 'src');
 const OUT = path.join(HERE, 'plugins', 'firefly-pet', 'bin', 'FireflyPet.exe');
+
+function collectCs(dir) {
+  const out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...collectCs(full));
+    else if (entry.isFile() && entry.name.endsWith('.cs')) out.push(full);
+  }
+  return out;
+}
+
+const sources = collectCs(SRC_DIR).sort();
+if (!sources.length) { console.error('✗ 找不到任何 .cs 源码：' + SRC_DIR); process.exit(1); }
 
 const fw = path.join(process.env.WINDIR || 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319');
 const csc = path.join(fw, 'csc.exe');
@@ -18,7 +32,7 @@ const wpf = (n) => '-r:' + path.join(fw, 'WPF', n);
 const args = ['-nologo', '-target:winexe', '-optimize+', '-codepage:65001', '-out:' + OUT,
   wpf('PresentationFramework.dll'), wpf('PresentationCore.dll'), wpf('WindowsBase.dll'),
   '-r:System.Xaml.dll', '-r:System.Web.Extensions.dll', '-r:System.Drawing.dll', '-r:System.Windows.Forms.dll', '-r:System.Core.dll',
-  path.join(HERE, 'src', 'FireflyPet.cs')];
+  ...sources];
 try {
   execFileSync(csc, args, { stdio: 'pipe' });
 } catch (e) {

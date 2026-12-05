@@ -1,0 +1,501 @@
+// 桌宠动画与视觉效果：帧推进、Overlay、眼神跟随、弹性、粒子、夜光与子代理轨道
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
+using System.Windows.Threading;
+using SD = System.Drawing;
+using WF = System.Windows.Forms;
+
+namespace FireflyPet
+{
+    public partial class PetWindow : Window
+    {
+        double FrameDur(string animName, int idx)
+        {
+            Anim a = Anims[animName];
+            int d = a.Dur[idx];
+            if (animName == "idle" && (idx == 0 || idx == 5))
+                return 700 + rnd.Next(1101); // 700~1800ms 随机停留，使眨眼节奏更自然
+            return d;
+        }
+
+        void TriggerSquash(double sx, double sy, double durMs)
+        {
+            squashOn = true;
+            squashStart = clock.Elapsed.TotalMilliseconds;
+            squashDur = durMs;
+            squashSx = sx;
+            squashSy = sy;
+            if (squashTx == null) squashTx = new ScaleTransform(1, 1);
+            sprite.RenderTransformOrigin = new Point(0.5, 1.0);
+            if (sprite.RenderTransform != squashTx) sprite.RenderTransform = squashTx;
+        }
+
+        void UpdateSquash()
+        {
+            if (!squashOn) return;
+            double p = (clock.Elapsed.TotalMilliseconds - squashStart) / squashDur;
+            if (p >= 1)
+            {
+                squashOn = false;
+                sprite.RenderTransform = null; // 结束立即置回 null，保持软件渲染零额外开销
+                return;
+            }
+            double env = Math.Exp(-4.5 * p) * Math.Cos(p * Math.PI * 1.5);
+            squashTx.ScaleX = 1.0 + (squashSx - 1.0) * env;
+            squashTx.ScaleY = 1.0 + (squashSy - 1.0) * env;
+        }
+
+        void Advance(double dt)
+        {
+            if (curAnim == "look")
+            {
+                int li = lookIdx < 0 ? 0 : lookIdx;
+                int r = li < 8 ? 9 : 10, c = li % 8;
+                SetFrame(r, c);
+                return;
+            }
+            Anim a = Anims[curAnim];
+            if (curFrameDur <= 0) curFrameDur = FrameDur(curAnim, frameIdx);
+            frameElapsed += dt;
+            while (frameElapsed >= curFrameDur)
+            {
+                frameElapsed -= curFrameDur;
+                frameIdx++;
+                if (frameIdx >= a.Dur.Length)
+                {
+                    if (overlay.HasValue && overlay.Value.Key == curAnim && !dragging && !walking)
+                    {
+                        int left = overlay.Value.Value - 1;
+                        if (left > 0)
+                        {
+                            overlay = new KeyValuePair<string, int>(curAnim, left);
+                        }
+                        else
+                        {
+                            if (overlays.Count > 0)
+                            {
+                                overlay = overlays.Dequeue();
+                                if (overlays.Count == 0) lastOverlayKey = null;
+                                curAnim = overlay.Value.Key;
+                            }
+                            else
+                            {
+                                overlay = null;
+                                lastOverlayKey = null;
+                                string next = BaseState();
+                                if (next == "idle" && looking)
+                                {
+                                    curAnim = "look";
+                                    frameIdx = 0; frameElapsed = 0; curFrameDur = 0;
+                                    int li = lookIdx < 0 ? 0 : lookIdx;
+                                    SetFrame(li < 8 ? 9 : 10, li % 8);
+                                    return;
+                                }
+                                curAnim = next;
+                            }
+                            a = Anims[curAnim];
+                            frameIdx = 0; frameElapsed = 0;
+                            curFrameDur = FrameDur(curAnim, 0);
+                            break;
+                        }
+                    }
+                    frameIdx = 0;
+                }
+                curFrameDur = FrameDur(curAnim, frameIdx);
+            }
+            SetFrame(a.Row, frameIdx);
+        }
+
+        BitmapSource shown;
+        void SetFrame(int r, int c)
+        {
+            var f = frames[r, c];
+            if (f != shown) { shown = f; sprite.Source = f; }
+        }
+
+        void Overlay(string name, int loops)
+        {
+            if (!Anims.ContainsKey(name) || loops <= 0) return;
+            if (!overlay.HasValue)
+            {
+                overlay = new KeyValuePair<string, int>(name, loops);
+                return;
+            }
+            if (overlays.Count == 0 && overlay.Value.Key == name)
+            {
+                overlay = new KeyValuePair<string, int>(name, Math.Min(Math.Max(overlay.Value.Value, loops), 3));
+                return;
+            }
+            if (overlays.Count > 0 && lastOverlayKey == name) return;
+            while (overlays.Count >= MaxOverlayQueue) overlays.Dequeue();
+            overlays.Enqueue(new KeyValuePair<string, int>(name, loops));
+            lastOverlayKey = name;
+        }
+
+        string BaseState()
+        {
+            string best = "idle";
+            foreach (var s in sessions.Values)
+                if (Priority[s.State] > Priority[best]) best = s.State;
+            return best;
+        }
+
+        const int StuckMinutes = 10;
+
+        static int StepLook(int cur, int target, int maxStep)
+        {
+            int diff = (target - cur + 16) % 16;
+            if (diff > 8) diff -= 16;
+            if (Math.Abs(diff) <= maxStep) return target;
+            return (cur + Math.Sign(diff) * maxStep + 16) % 16;
+        }
+
+        void UpdateLook(DateTime t, string baseState)
+        {
+            if (!cfg.LookAtCursor || dragging || walking || baseState != "idle")
+            {
+                looking = false; lookIdx = -1;
+                return;
+            }
+            Point c = CursorDip();
+            if ((c - lastCursor).Length > 2) { lastCursor = c; lastCursorMove = t; }
+            double fx0 = Left + Width / 2, fy0 = Top + BubbleArea + spriteH * 0.32;
+            double dx = c.X - fx0, dy = c.Y - fy0, dist = Math.Sqrt(dx * dx + dy * dy);
+            if ((t - lastCursorMove).TotalSeconds > 3 || dist < spriteW * 0.4 || dist > 1100 || sprite.IsMouseOver)
+            {
+                // 鼠标移出或静止超时：先快速沿圆周最短路径步进回正（0），再切回 idle
+                if (looking && lookIdx > 0)
+                {
+                    lookIdx = StepLook(lookIdx, 0, 2);
+                    looking = true;
+                }
+                else { looking = false; lookIdx = -1; }
+                return;
+            }
+            double ang = (Math.Atan2(dx, -dy) * 180 / Math.PI + 360) % 360;   // 0=上，90=右，顺时针
+            int targetIdx = (int)Math.Round(ang / 22.5) % 16;
+            // 轻微滞回，避免在两个方向之间抖动
+            if (lookIdx >= 0 && lookIdx != targetIdx)
+            {
+                double center = lookIdx * 22.5, diff = Math.Abs(((ang - center) + 540) % 360 - 180);
+                if (diff < 14) targetIdx = lookIdx;
+            }
+            if (lookIdx < 0) lookIdx = StepLook(0, targetIdx, 2);
+            else
+            {
+                int ringDiff = (targetIdx - lookIdx + 16) % 16;
+                if (ringDiff > 8) ringDiff -= 16;
+                lookIdx = StepLook(lookIdx, targetIdx, Math.Abs(ringDiff) >= 4 ? 2 : 1);
+            }
+            looking = true;
+        }
+
+        // ------------------------------------------------------------ 特效
+
+        static readonly Brush[] GlowSteps = Steps(MakeGlow);
+        static Brush MakeGlow(double a)
+        {
+            var b = new RadialGradientBrush();
+            b.GradientStops.Add(new GradientStop(Fade(Color.FromArgb(0xFF, 0xFF, 0xFF, 0xD8), a), 0));
+            b.GradientStops.Add(new GradientStop(Fade(Color.FromArgb(0xE0, 0xD8, 0xFF, 0x7A), a), 0.35));
+            b.GradientStops.Add(new GradientStop(Color.FromArgb(0x00, 0x9A, 0xF5, 0x6A), 1));
+            return b;
+        }
+
+        // 飞出去的萤火与特效粒子：完全由 30fps Tick 纯数学插值驱动（无 DoubleAnimation 时钟，不用 Opacity 动画）
+        class Spark
+        {
+            public FrameworkElement E;
+            public Brush[] Steps;
+            public double Start, Dur;
+            public double X0, Y0, X1, Y1;
+            public bool EaseOutX, EaseOutY;
+            public double SwayAmp, SwayFreq, SwayPhase;
+            public double Gravity;
+        }
+        readonly List<Spark> sparks = new List<Spark>();
+
+        void UpdateSparks()
+        {
+            if (sparks.Count == 0) return;
+            double now = clock.Elapsed.TotalMilliseconds;
+            for (int i = sparks.Count - 1; i >= 0; i--)
+            {
+                var sp = sparks[i];
+                double p = (now - sp.Start) / sp.Dur;
+                if (p >= 1) { fx.Children.Remove(sp.E); sparks.RemoveAt(i); continue; }
+                if (p <= 0)
+                {
+                    if (sp.E.Visibility != Visibility.Hidden) sp.E.Visibility = Visibility.Hidden;
+                    continue;
+                }
+                double tx = sp.EaseOutX ? 1.0 - (1.0 - p) * (1.0 - p) : p;
+                double ty = sp.EaseOutY ? 1.0 - (1.0 - p) * (1.0 - p) : p;
+                double x = sp.X0 + (sp.X1 - sp.X0) * tx;
+                if (sp.SwayAmp != 0) x += Math.Sin(p * sp.SwayFreq + sp.SwayPhase) * sp.SwayAmp;
+                double y = sp.Y0 + (sp.Y1 - sp.Y0) * ty + sp.Gravity * p * p;
+                Canvas.SetLeft(sp.E, x);
+                Canvas.SetTop(sp.E, y);
+
+                double a = p < 0.25 ? p / 0.25 : p < 0.55 ? 1 - 0.3 * (p - 0.25) / 0.3 : 0.7 * (1 - (p - 0.55) / 0.45);
+                Brush b = Step(sp.Steps ?? GlowSteps, a);
+                var sh = sp.E as Shape;
+                if (sh != null) { if (sh.Fill != b) sh.Fill = b; }
+                else { var tb = (TextBlock)sp.E; if (tb.Foreground != b) tb.Foreground = b; }
+                var vis = a > 0 ? Visibility.Visible : Visibility.Hidden;
+                if (sp.E.Visibility != vis) sp.E.Visibility = vis;
+            }
+        }
+
+        void Fireflies(int n)
+        {
+            double now = clock.Elapsed.TotalMilliseconds;
+            double k = Math.Max(scale, 0.6);
+            for (int i = 0; i < n; i++)
+            {
+                double size = 9 * k;
+                var e = new Ellipse { Width = size, Height = size, Fill = GlowSteps[0], Visibility = Visibility.Hidden, IsHitTestVisible = false };
+                double x0 = spriteW * (0.15 + 0.7 * rnd.NextDouble()), y0 = spriteH * (0.45 + 0.45 * rnd.NextDouble());
+                double x1 = x0 + (rnd.NextDouble() - 0.5) * 50 * scale;
+                double y1 = y0 - spriteH * (0.45 + 0.35 * rnd.NextDouble());
+                Canvas.SetLeft(e, x0); Canvas.SetTop(e, y0);
+                fx.Children.Add(e);
+                sparks.Add(new Spark
+                {
+                    E = e,
+                    Start = now + i * 110,
+                    Dur = 1500 + rnd.Next(900),
+                    X0 = x0, Y0 = y0, X1 = x1, Y1 = y1,
+                    EaseOutX = false, EaseOutY = true,
+                    SwayAmp = 4 * k, SwayFreq = 2 * Math.PI, SwayPhase = rnd.NextDouble() * 2 * Math.PI,
+                });
+            }
+        }
+
+        // ------------------------------------------------------------ 打节拍、测试结果、离开打盹、节日
+
+        static readonly FontFamily SymbolFont = new FontFamily("Segoe UI Symbol");
+        static Brush[] GlowOf(Color c)
+        {
+            return Steps(a =>
+            {
+                var b = new RadialGradientBrush();
+                b.GradientStops.Add(new GradientStop(Fade(Color.FromArgb(0xFF, (byte)((c.R + 255) / 2), (byte)((c.G + 255) / 2), (byte)((c.B + 255) / 2)), a), 0));
+                b.GradientStops.Add(new GradientStop(Fade(Color.FromArgb(0xE8, c.R, c.G, c.B), a), 0.4));
+                b.GradientStops.Add(new GradientStop(Color.FromArgb(0, c.R, c.G, c.B), 1));
+                return b;
+            });
+        }
+        static readonly Brush[] GlowGold = GlowOf(Color.FromRgb(0xFF, 0xC8, 0x3A)), GlowRed = GlowOf(Color.FromRgb(0xFF, 0x4D, 0x4D)),
+            GlowPink = GlowOf(Color.FromRgb(0xFF, 0x6F, 0xB0)), GlowBlue = GlowOf(Color.FromRgb(0x4F, 0xB6, 0xFF)),
+            GlowPurple = GlowOf(Color.FromRgb(0xA8, 0x6B, 0xFF)), GlowOrange = GlowOf(Color.FromRgb(0xFF, 0x8C, 0x2E)),
+            GlowGreen = GlowOf(Color.FromRgb(0x5C, 0xD6, 0x5C));
+        static readonly Brush[][] Colorful = { GlowRed, GlowGold, GlowPink, GlowBlue, GlowPurple, GlowGreen };
+        static readonly Brush[] HeartInk = SolidSteps(Color.FromRgb(0xFF, 0x5E, 0x9C)), SnowInk = SolidSteps(Color.FromRgb(0x8E, 0xC8, 0xF2)),
+            ZInk = SolidSteps(Color.FromRgb(0x6F, 0x8F, 0xBF));
+
+        static Ellipse Dot(double size) { return new Ellipse { Width = size, Height = size }; }
+        static TextBlock Glyph(string text, double size) { return new TextBlock { Text = text, FontSize = size, FontWeight = FontWeights.Bold, FontFamily = SymbolFont }; }
+
+        // 一个从 (x0,y0) 飘到 (x1,y1) 的小东西；完全由 30fps UpdateSparks 驱动（无 DoubleAnimation，不用 Opacity）
+        void Particle(FrameworkElement e, Brush[] steps, double x0, double y0, double x1, double y1, double dur, double delay, bool easeOut, double swayAmp = 0, double gravity = 0)
+        {
+            e.IsHitTestVisible = false;
+            e.Visibility = Visibility.Hidden;
+            Canvas.SetLeft(e, x0); Canvas.SetTop(e, y0);
+            fx.Children.Add(e);
+            sparks.Add(new Spark
+            {
+                E = e,
+                Steps = steps,
+                Start = clock.Elapsed.TotalMilliseconds + delay,
+                Dur = dur,
+                X0 = x0, Y0 = y0, X1 = x1, Y1 = y1,
+                EaseOutX = easeOut, EaseOutY = easeOut,
+                SwayAmp = swayAmp, SwayFreq = 2.5 * Math.PI, SwayPhase = rnd.NextDouble() * 2 * Math.PI,
+                Gravity = gravity,
+            });
+        }
+
+        void Firework(double x, double y, Brush[] steps, int n, double delay)
+        {
+            double k = Math.Max(scale, 0.6);
+            for (int i = 0; i < n; i++)
+            {
+                double ang = 2 * Math.PI * i / n + rnd.NextDouble() * 0.3, r = (36 + rnd.Next(16)) * k;
+                Particle(Dot(7 * k), steps, x, y, x + Math.Cos(ang) * r, y + Math.Sin(ang) * r, 900 + rnd.Next(300), delay, true, 0, 16 * k);
+            }
+        }
+
+        void FireworkShow()
+        {
+            for (int j = 0; j < 3; j++)
+                Firework(spriteW * (0.2 + 0.6 * rnd.NextDouble()), spriteH * (0.05 + 0.25 * rnd.NextDouble()), Colorful[rnd.Next(Colorful.Length)], 12, j * 380);
+        }
+
+        void Confetti(int n)
+        {
+            double k = Math.Max(scale, 0.6), x0 = spriteW * 0.5, y0 = spriteH * 0.5;
+            for (int i = 0; i < n; i++)
+                Particle(Dot(7 * k), Colorful[i % Colorful.Length], x0, y0, x0 + (rnd.NextDouble() - 0.5) * spriteW * 0.9, y0 - spriteH * (0.3 + 0.4 * rnd.NextDouble()), 1000 + rnd.Next(400), i * 30, true, 6 * k, 24 * k);
+        }
+
+        // 跟着工具调用打节拍：工作动作立刻换到下一帧，手边蹦出一颗小光点
+        double lastBeat;
+        void Beat()
+        {
+            double now = clock.Elapsed.TotalMilliseconds;
+            if (now - lastBeat < 150 || !IsVisible) return;
+            lastBeat = now;
+            Anim a;
+            if (!overlay.HasValue && !dragging && !walking && Anims.TryGetValue(curAnim, out a) && frameIdx < a.Dur.Length)
+                frameElapsed = Math.Max(frameElapsed, curFrameDur > 0 ? curFrameDur : a.Dur[frameIdx]);
+            double k = Math.Max(scale, 0.6), x = spriteW * (0.35 + 0.3 * rnd.NextDouble()), y = spriteH * 0.58;
+            Particle(Dot(6 * k), GlowGold, x, y, x + (rnd.NextDouble() - 0.5) * 24 * k, y - 26 * k, 600, 0, true);
+        }
+
+        // 测试/编译命令跑完：通过就撒彩色萤火，没过就着急一下
+        DateTime passCooldown = DateTime.MinValue;
+        void ToolResult(string kind, bool fail)
+        {
+            string what = kind == "test" ? "测试" : "编译";
+            if (fail)
+            {
+                if (DateTime.Now < failOverlayCooldown) return;
+                failOverlayCooldown = DateTime.Now.AddSeconds(10);
+                Overlay("failed", 1);
+                Say(what + "没过…别急，一起看看哪里不对。", 1, 3500);
+                return;
+            }
+            if (DateTime.Now < passCooldown) return;
+            passCooldown = DateTime.Now.AddSeconds(20);
+            Overlay("jumping", 1);
+            Confetti(14);
+            Say(kind == "test" ? "测试全过啦！" : "编译通过～", 1, 3000);
+        }
+
+        // 每帧看一眼：打盹时冒 Zzz，节日里飘雪、飘爱心、放烟花
+        double nextAmbient;
+        int zCount;
+        void UpdateAmbient(string baseState)
+        {
+            double now = clock.Elapsed.TotalMilliseconds;
+            if (now < nextAmbient || dragging || throwing) return;
+            double k = Math.Max(scale, 0.6), W = spriteW, H = spriteH;
+            if (away && baseState == "idle" && !walking)
+            {
+                int z = zCount++ % 3;
+                Particle(Glyph(z == 2 ? "Z" : "z", (10 + 4 * z) * k), ZInk, W * 0.6, H * 0.3, W * 0.6 + 26 * k, H * 0.3 - 44 * k, 2600, 0, true);
+                nextAmbient = now + (z == 2 ? 2600 : 900);
+                return;
+            }
+            nextAmbient = now + 1000;
+            if (festKind == null) return;
+            double x = W * rnd.NextDouble();
+            switch (festKind)
+            {
+                case "snow":
+                    Particle(Glyph("❄", (9 + rnd.Next(6)) * k), SnowInk, x, -0.2 * H, x + (rnd.NextDouble() - 0.5) * 30 * k, 0.95 * H, 4000 + rnd.Next(1500), 0, false, 12 * k);
+                    nextAmbient = now + 700;
+                    break;
+                case "hearts":
+                    x = W * (0.3 + 0.4 * rnd.NextDouble());
+                    Particle(Glyph("♥", (12 + rnd.Next(6)) * k), HeartInk, x, 0.45 * H, x + (rnd.NextDouble() - 0.5) * 40 * k, -0.2 * H, 2400, 0, true, 5 * k);
+                    nextAmbient = now + 2500;
+                    break;
+                case "lanterns":
+                case "moon":
+                    Particle(Dot((10 + rnd.Next(5)) * k), festKind == "moon" ? GlowGold : (rnd.Next(2) == 0 ? GlowOrange : GlowRed), x, 0.85 * H, x + (rnd.NextDouble() - 0.5) * 30 * k, -0.2 * H, 4200, 0, false, 4 * k);
+                    nextAmbient = now + 2200;
+                    break;
+                case "spooky":
+                    Particle(Dot(8 * k), rnd.Next(2) == 0 ? GlowPurple : GlowOrange, x, 0.7 * H, x + (rnd.NextDouble() - 0.5) * 80 * k, 0.1 * H, 2600, 0, true);
+                    nextAmbient = now + 1800;
+                    break;
+                case "leaves":
+                    Particle(Dot(8 * k), GlowGreen, x, 0.8 * H, x + (rnd.NextDouble() - 0.5) * 50 * k, 0.05 * H, 3000, 0, true, 8 * k);
+                    nextAmbient = now + 2000;
+                    break;
+                case "fireworks":
+                    FireworkShow();
+                    nextAmbient = now + 15000;
+                    break;
+                case "birthday":
+                    if (rnd.Next(2) == 0) FireworkShow(); else Confetti(14);
+                    nextAmbient = now + 12000;
+                    break;
+            }
+        }
+
+        // ------------------------------------------------------------ 子代理萤火、夜光
+
+        // 有子代理在跑时，身边绕着几颗小萤火（最多 6 颗）
+        void UpdateOrbit()
+        {
+            int n = 0;
+            foreach (var s in sessions.Values) n += s.Subagents;
+            if (n > 6) n = 6;
+            if (n == 0 && orbiters.Count == 0) return;
+            while (orbiters.Count < n)
+            {
+                double size = 7 * Math.Max(scale, 0.6);
+                var e = new Ellipse { Width = size, Height = size, Fill = GlowSteps[AlphaSteps], IsHitTestVisible = false };
+                orbiters.Add(e);
+                fx.Children.Add(e);
+            }
+            while (orbiters.Count > n) { fx.Children.Remove(orbiters[orbiters.Count - 1]); orbiters.RemoveAt(orbiters.Count - 1); }
+            if (n == 0) return;
+            double sec = clock.Elapsed.TotalSeconds;
+            for (int i = 0; i < n; i++)
+            {
+                double a = sec * 1.6 + i * 2 * Math.PI / n;
+                var e = orbiters[i];
+                Canvas.SetLeft(e, spriteW / 2 + Math.Cos(a) * spriteW * 0.42 - e.Width / 2);
+                Canvas.SetTop(e, spriteH * 0.58 + Math.Sin(a) * spriteH * 0.08 - e.Height / 2);
+                Brush b = Step(GlowSteps, (Math.Sin(a) < 0 ? 0.35 : 0.9) * (0.75 + 0.25 * Math.Sin(sec * 4 + i))); // 转到身后时暗一些
+                if (e.Fill != b) e.Fill = b;
+            }
+        }
+
+        // Lv.20 夜光：晚上 7 点到早上 6 点，身后亮起柔和的萤光（帧率无关指数平滑）
+        void UpdateGlow(DateTime t, double dt)
+        {
+            int h = Program.TestHour >= 0 ? Program.TestHour : t.Hour;
+            bool on = (h >= 19 || h < 6) && curLevel >= Growth.GlowLevel;
+            double target = on ? 0.7 + 0.3 * Math.Sin(clock.Elapsed.TotalSeconds * 1.3) : 0;
+            if (Math.Abs(nightAlpha - target) <= 0.003) return;
+            double k = 1.0 - Math.Exp(-Math.Max(dt, 0) / 500.0);
+            nightAlpha = target == 0 && nightAlpha < 0.02 ? 0 : nightAlpha + (target - nightAlpha) * k;
+            Brush b = Step(NightSteps, nightAlpha);
+            if (nightGlow.Fill != b) nightGlow.Fill = b;
+            nightGlow.Visibility = nightAlpha > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        double nightAlpha;
+        static readonly Brush[] NightSteps = Steps(MakeNightGlow);
+        static Brush MakeNightGlow(double a)
+        {
+            var b = new RadialGradientBrush();
+            b.GradientStops.Add(new GradientStop(Fade(Color.FromArgb(0x55, 0x9E, 0xFF, 0xD8), a), 0));
+            b.GradientStops.Add(new GradientStop(Fade(Color.FromArgb(0x22, 0x7F, 0xE6, 0xC8), a), 0.55));
+            b.GradientStops.Add(new GradientStop(Color.FromArgb(0x00, 0x7F, 0xE6, 0xC8), 1));
+            return b;
+        }
+    }
+}
