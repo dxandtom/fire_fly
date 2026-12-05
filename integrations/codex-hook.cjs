@@ -1,30 +1,50 @@
-// Codex sends one event on stdin. Forward only fields used by the pet.
+// Codex sends one event on stdin. Write directly to events.jsonl (<5ms).
 const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { appendEvents, defaultExe, baseName } = require('./pet-event.cjs');
+
+const STRING_FIELDS = [
+  'hook_event_name',
+  'session_id',
+  'tool_name',
+  'source',
+  'reason',
+  'agent_type',
+  'notification_type',
+  'message',
+  'transcript_path',
+];
 
 function forward(event, exe, data) {
-  const project = path.basename(event.cwd || '') || '会话';
-  const record = { cwd: '[Codex] ' + project };
-  for (const key of ['hook_event_name', 'session_id', 'tool_name', 'source', 'reason', 'agent_type']) {
-    if (typeof event[key] === 'string') record[key] = event[key];
+  const ev = (event && typeof event === 'object') ? event : {};
+  const record = {
+    cwd: baseName(ev.cwd || '') || '会话',
+    app: 'codex',
+  };
+  for (const key of STRING_FIELDS) {
+    if (typeof ev[key] === 'string' && ev[key] !== '') record[key] = ev[key];
   }
-  if (record.tool_name === 'Bash') {
-    record.tool_input = { command: event.tool_input?.command || '' };
-    const code = event.tool_response?.exit_code ?? event.tool_response?.exitCode;
-    if (Number.isInteger(code)) record.tool_response = { exit_code: code };
+  if (ev.error != null && ev.error !== '') record.error = ev.error;
+  if (ev.tool_input && typeof ev.tool_input === 'object') {
+    record.tool_input = ev.tool_input;
   }
-  const args = ['--hook'];
-  if (data) args.push('--data', data);
-  const result = spawnSync(exe, args, { input: JSON.stringify(record), windowsHide: true, timeout: 4000, stdio: ['pipe', 'ignore', 'ignore'] });
-  return result.status === 0;
+  if (record.tool_name === 'Bash' || record.tool_name === 'PowerShell') {
+    const resp = ev.tool_response;
+    if (resp && typeof resp === 'object') {
+      const code = resp.exit_code ?? resp.exitCode ?? resp.returnCode;
+      if (Number.isInteger(code)) record.tool_response = { exit_code: code };
+    }
+  }
+  return appendEvents([record], { exe, data });
 }
 
 if (require.main === module) {
   try {
-    const exe = path.join(os.homedir(), '.claude', 'firefly-pet', 'app', 'FireflyPet.exe');
-    if (!forward(JSON.parse(fs.readFileSync(0, 'utf8')), exe)) process.exitCode = 1;
-  } catch { process.exitCode = 1; }
+    const raw = fs.readFileSync(0, 'utf8');
+    const event = raw.trim() ? JSON.parse(raw) : {};
+    if (!forward(event, defaultExe())) process.exitCode = 1;
+  } catch {
+    process.exitCode = 1;
+  }
 }
+
 module.exports = { forward };

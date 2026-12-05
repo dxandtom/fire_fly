@@ -342,9 +342,34 @@ namespace FireflyPet
         static int fgKind;
         static readonly HashSet<string> Terminals = new HashSet<string> {
             "windowsterminal", "openconsole", "conhost", "cmd", "powershell", "pwsh", "wezterm-gui", "alacritty", "mintty",
-            "code", "cursor", "windsurf", "idea64", "pycharm64", "webstorm64", "rider64", "goland64", "clion64" };
+            "tabby", "warp",
+            "code", "cursor", "windsurf", "antigravity", "codex", "trae", "zed",
+            "idea64", "pycharm64", "webstorm64", "rider64", "goland64", "clion64" };
+        static HashSet<string> ExtraTerminals = new HashSet<string>();
 
-        // 前台窗口属于谁：1 = Claude 桌面端，2 = 终端或编辑器（可能在用 Claude Code CLI），0 = 其他。只看进程，不读窗口内容
+        public static void SetExtraApps(IEnumerable<string> apps)
+        {
+            var set = new HashSet<string>();
+            if (apps != null)
+            {
+                foreach (var a in apps)
+                {
+                    if (string.IsNullOrWhiteSpace(a)) continue;
+                    string name = a.Trim().ToLowerInvariant();
+                    if (name.EndsWith(".exe")) name = name.Substring(0, name.Length - 4);
+                    if (name != "") set.Add(name);
+                }
+            }
+            ExtraTerminals = set;
+            fgPid = -1;
+        }
+
+        static bool IsTerminalOrEditor(string procName)
+        {
+            return Terminals.Contains(procName) || ExtraTerminals.Contains(procName);
+        }
+
+        // 前台窗口属于谁：1 = Claude 桌面端，2 = 终端或编辑器（含 Antigravity / Codex / CLI），0 = 其他。只看进程，不读窗口内容
         public static int ForegroundKind()
         {
             IntPtr fg = GetForegroundWindow();
@@ -355,8 +380,8 @@ namespace FireflyPet
             {
                 fgPid = pid;
                 string path = Watcher.ImagePath(pid);
-                fgKind = Watcher.IsDesktopPath(path) ? 1
-                    : Terminals.Contains(System.IO.Path.GetFileNameWithoutExtension(path).ToLowerInvariant()) ? 2 : 0;
+                string name = System.IO.Path.GetFileNameWithoutExtension(path).ToLowerInvariant();
+                fgKind = Watcher.IsDesktopPath(path) ? 1 : IsTerminalOrEditor(name) ? 2 : 0;
             }
             return fgKind;
         }
@@ -365,26 +390,146 @@ namespace FireflyPet
 
         public const int FocusOk = 0, FocusNotFound = 1, FocusFlashed = 2;
 
-        // 把 Claude 桌面端的主窗口切到最前面
-        public static int FocusClaude()
+        // 把 Claude 桌面端的主窗口切到最前面（保留兼容接口与 --focus-claude）
+        public static int FocusClaude() { return FocusApp("claude", ""); }
+
+        static string WindowTitle(IntPtr h)
         {
-            var pids = Watcher.DesktopPids();
-            if (pids.Count == 0) return FocusNotFound;
-            IntPtr found = IntPtr.Zero;
-            EnumWindows((h, l) =>
+            int len = GetWindowTextLength(h);
+            if (len <= 0) return "";
+            var sb = new StringBuilder(len + 1);
+            GetWindowText(h, sb, sb.Capacity);
+            return sb.ToString();
+        }
+
+        static bool TitleHasProject(IntPtr h, string project)
+        {
+            if (string.IsNullOrEmpty(project)) return false;
+            return WindowTitle(h).IndexOf(project, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        // 按应用类型与项目名智能切回对应窗口
+        public static int FocusApp(string app, string project)
+        {
+            string normApp = (app ?? "").Trim().ToLowerInvariant();
+            string proj = (project ?? "").Trim();
+            if (normApp == "" && proj.StartsWith("[Antigravity] ", StringComparison.OrdinalIgnoreCase))
             {
-                int pid;
-                GetWindowThreadProcessId(h, out pid);
-                if (!pids.Contains(pid) || !IsWindowVisible(h) || GetWindow(h, GW_OWNER) != IntPtr.Zero || GetWindowTextLength(h) == 0) return true;
-                found = h;
-                return false;
-            }, IntPtr.Zero);
+                normApp = "antigravity";
+                proj = proj.Substring(14).Trim();
+            }
+            else if (normApp == "" && proj.StartsWith("[Codex] ", StringComparison.OrdinalIgnoreCase))
+            {
+                normApp = "codex";
+                proj = proj.Substring(8).Trim();
+            }
+
+            IntPtr found = FindWindowByApp(normApp, proj);
             if (found == IntPtr.Zero) return FocusNotFound;
+            string label = normApp == "antigravity" ? "Antigravity" : normApp == "codex" ? "Codex" : "Claude";
+            return ActivateWindow(found, label);
+        }
+
+        static IntPtr FindWindowByApp(string app, string project)
+        {
+            if (app == "antigravity")
+            {
+                IntPtr agyMatch = IntPtr.Zero, agyFirst = IntPtr.Zero, termMatch = IntPtr.Zero;
+                EnumWindows((h, l) =>
+                {
+                    int pid;
+                    GetWindowThreadProcessId(h, out pid);
+                    if (pid == SelfPid || !IsWindowVisible(h) || GetWindow(h, GW_OWNER) != IntPtr.Zero || GetWindowTextLength(h) == 0) return true;
+                    string name = System.IO.Path.GetFileNameWithoutExtension(Watcher.ImagePath(pid)).ToLowerInvariant();
+                    if (name.Contains("antigravity"))
+                    {
+                        if (agyFirst == IntPtr.Zero) agyFirst = h;
+                        if (TitleHasProject(h, project)) { agyMatch = h; return false; }
+                    }
+                    else if (termMatch == IntPtr.Zero && IsTerminalOrEditor(name) && TitleHasProject(h, project))
+                    {
+                        termMatch = h;
+                    }
+                    return true;
+                }, IntPtr.Zero);
+                return agyMatch != IntPtr.Zero ? agyMatch : agyFirst != IntPtr.Zero ? agyFirst : termMatch;
+            }
+
+            if (app == "codex")
+            {
+                IntPtr codexMatch = IntPtr.Zero, codexFirst = IntPtr.Zero, termMatch = IntPtr.Zero, termFirst = IntPtr.Zero;
+                EnumWindows((h, l) =>
+                {
+                    int pid;
+                    GetWindowThreadProcessId(h, out pid);
+                    if (pid == SelfPid || !IsWindowVisible(h) || GetWindow(h, GW_OWNER) != IntPtr.Zero || GetWindowTextLength(h) == 0) return true;
+                    string name = System.IO.Path.GetFileNameWithoutExtension(Watcher.ImagePath(pid)).ToLowerInvariant();
+                    if (name.Contains("codex"))
+                    {
+                        if (codexFirst == IntPtr.Zero) codexFirst = h;
+                        if (TitleHasProject(h, project)) { codexMatch = h; return false; }
+                    }
+                    else if (IsTerminalOrEditor(name))
+                    {
+                        if (termFirst == IntPtr.Zero) termFirst = h;
+                        if (termMatch == IntPtr.Zero && TitleHasProject(h, project)) termMatch = h;
+                    }
+                    return true;
+                }, IntPtr.Zero);
+                return codexMatch != IntPtr.Zero ? codexMatch : termMatch != IntPtr.Zero ? termMatch : codexFirst != IntPtr.Zero ? codexFirst : termFirst;
+            }
+
+            // 默认 Claude：优先找 Claude 桌面端；若带项目名且桌面端未运行，则回退匹配对应项目终端/编辑器
+            var pids = Watcher.DesktopPids();
+            if (pids.Count > 0)
+            {
+                IntPtr desktopMatch = IntPtr.Zero, desktopFirst = IntPtr.Zero;
+                EnumWindows((h, l) =>
+                {
+                    int pid;
+                    GetWindowThreadProcessId(h, out pid);
+                    if (!pids.Contains(pid) || !IsWindowVisible(h) || GetWindow(h, GW_OWNER) != IntPtr.Zero || GetWindowTextLength(h) == 0) return true;
+                    if (desktopFirst == IntPtr.Zero) desktopFirst = h;
+                    if (TitleHasProject(h, project)) { desktopMatch = h; return false; }
+                    return string.IsNullOrEmpty(project) ? false : true;
+                }, IntPtr.Zero);
+                if (desktopMatch != IntPtr.Zero) return desktopMatch;
+                if (desktopFirst != IntPtr.Zero) return desktopFirst;
+            }
+            if (!string.IsNullOrEmpty(project))
+            {
+                IntPtr termMatch = IntPtr.Zero;
+                EnumWindows((h, l) =>
+                {
+                    int pid;
+                    GetWindowThreadProcessId(h, out pid);
+                    if (pid == SelfPid || !IsWindowVisible(h) || GetWindow(h, GW_OWNER) != IntPtr.Zero || GetWindowTextLength(h) == 0) return true;
+                    string name = System.IO.Path.GetFileNameWithoutExtension(Watcher.ImagePath(pid)).ToLowerInvariant();
+                    if (IsTerminalOrEditor(name) && TitleHasProject(h, project)) { termMatch = h; return false; }
+                    return true;
+                }, IntPtr.Zero);
+                return termMatch;
+            }
+            return IntPtr.Zero;
+        }
+
+        static int ActivateWindow(IntPtr found, string label)
+        {
             if (IsIconic(found)) ShowWindow(found, SW_RESTORE);
             SetForegroundWindow(found);
             if (GetForegroundWindow() != found)
             {
-                // 前台锁：模拟按一下 Alt，再借前台窗口的输入队列切换（常见做法）
+                // 先借前景输入队列切换，避免每次都模拟 Alt 触发菜单栏高亮
+                int dummy;
+                int fgThread = GetWindowThreadProcessId(GetForegroundWindow(), out dummy), me = GetCurrentThreadId();
+                bool attached = fgThread != 0 && fgThread != me && AttachThreadInput(me, fgThread, true);
+                BringWindowToTop(found);
+                SetForegroundWindow(found);
+                if (attached) AttachThreadInput(me, fgThread, false);
+            }
+            if (GetForegroundWindow() != found)
+            {
+                // 仍被前台锁拦下时，再退回到 Alt 键技巧
                 keybd_event(VK_MENU, 0, 0, UIntPtr.Zero);
                 keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
                 int dummy;
@@ -397,7 +542,7 @@ namespace FireflyPet
             if (GetForegroundWindow() == found) return FocusOk;
             var fi = new FLASHWINFO { cbSize = Marshal.SizeOf(typeof(FLASHWINFO)), hwnd = found, dwFlags = 3 | 12 /* 标题+任务栏，直到切到前台 */, uCount = 5 };
             FlashWindowEx(ref fi);
-            Program.Log("切换到 Claude 被系统拦下，改为闪烁任务栏");
+            Program.Log("切换到 " + label + " 被系统拦下，改为闪烁任务栏");
             return FocusFlashed;
         }
 
@@ -473,6 +618,7 @@ namespace FireflyPet
         [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
         [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, int cmd);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextLength(IntPtr h);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder sb, int max);
         [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
         [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
@@ -770,6 +916,7 @@ namespace FireflyPet
             string sid = Str(d, "session_id");
             rec["sid"] = sid.Length > 36 ? sid.Substring(0, 36) : sid;
             if (Str(d, "cwd") != "") rec["cwd"] = Base(Str(d, "cwd"));
+            if (Str(d, "app") != "") rec["app"] = Str(d, "app");
             string tool = Str(d, "tool_name");
             if (tool != "")
             {
@@ -948,11 +1095,12 @@ namespace FireflyPet
         public bool CtxBar { get; set; }           // 会话上下文快满时提醒（名字沿用旧版，保证旧配置能读）
         public string Spritesheet { get; set; }
         public string PetName { get; set; }
+        public List<string> ExtraApps { get; set; } // 额外计入工作时长的进程名（不含 .exe）
 
         public Config()
         {
             Scale = 0.7; AutoStart = true; FollowClaude = true; Bubbles = "all"; LookAtCursor = true; HideInFullscreen = true; SystemNotify = true; BreakReminder = true; Festive = true;
-            Spritesheet = "firefly-spritesheet.png"; PetName = "流萤"; CtxBar = true;
+            Spritesheet = "firefly-spritesheet.png"; PetName = "流萤"; CtxBar = true; ExtraApps = new List<string>();
         }
     }
 
@@ -1713,10 +1861,12 @@ namespace FireflyPet
                 name.Inlines.Add(new System.Windows.Documents.Run("  " + r[1]) { Foreground = Muted });
                 row.Children.Add(name);
                 // 每秒会重建列表，用按下而不是抬起，免得点到一半行被换掉
-                row.MouseLeftButtonDown += (s, e) => { try { Desk.FocusClaude(); } catch { } Done(); };
+                string app = r.Length > 4 ? r[4] : "";
+                string proj = r.Length > 5 ? r[5] : r[0];
+                row.MouseLeftButtonDown += (s, e) => { try { Desk.FocusApp(app, proj); } catch { } Done(); };
                 list.Children.Add(row);
             }
-            list.Children.Add(new TextBlock { Text = "点一行切回 Claude", Foreground = Muted, FontSize = 11, Margin = new Thickness(0, 6, 0, 0) });
+            list.Children.Add(new TextBlock { Text = "点一行切回对应窗口", Foreground = Muted, FontSize = 11, Margin = new Thickness(0, 6, 0, 0) });
         }
 
         static Color StateColor(string st)
@@ -1748,6 +1898,7 @@ namespace FireflyPet
         public long StateTs;            // 最近一次改动状态的事件时间（毫秒）；异步 hook 可能晚到，更早的事件不再改状态
         public DateTime? PromptAt;      // 这一轮任务开始的时间，用来算耗时
         public string Project = "";     // 项目文件夹名，多个会话同时进行时标在气泡前
+        public string App = "";         // 来源应用："" / "claude" / "antigravity" / "codex"
         public bool StuckWarned;        // 这次长时间没动静已经提醒过
         public HashSet<string> Files = new HashSet<string>(); // 这一轮改过的文件
         public int Commands;            // 这一轮跑过的命令
@@ -1860,6 +2011,7 @@ namespace FireflyPet
             configFile = System.IO.Path.Combine(Program.DataDir, "config.json");
             statsFile = System.IO.Path.Combine(Program.DataDir, "stats.json");
             cfg = Json.Load<Config>(configFile);
+            Desk.SetExtraApps(cfg.ExtraApps);
             stats = Json.Load<Stats>(statsFile);
             if (!File.Exists(configFile)) Json.Save(configFile, cfg);
 
@@ -2230,7 +2382,15 @@ namespace FireflyPet
                 menu.Items.Add("退出", null, (s, e) => Close());
                 tray.ContextMenuStrip = menu;
                 tray.MouseClick += (s, e) => { if (e.Button == WF.MouseButtons.Left) ToggleVisible(); };
-                tray.BalloonTipClicked += (s, e) => { try { Desk.FocusClaude(); } catch { } };
+                tray.BalloonTipClicked += (s, e) =>
+                {
+                    try
+                    {
+                        var t = TargetSession(null);
+                        Desk.FocusApp(t != null ? t.App : "", t != null ? t.Project : "");
+                    }
+                    catch { }
+                };
             }
             catch (Exception e) { Program.Log("托盘图标失败: " + e.Message); }
         }
@@ -2329,7 +2489,7 @@ namespace FireflyPet
             testNotify.Click += (s, e) =>
             {
                 if (tray == null) { Say("托盘图标还没准备好，过一会儿再试～", 1, 3000, true); return; }
-                ShowToast("测试通知", "能看到这条，说明系统通知正常；点它会切回 Claude。");
+                ShowToast("测试通知", "能看到这条，说明系统通知正常；点它会切回对应窗口。");
                 Say("发了一条系统通知，看看屏幕右下角～没看到的话，检查 Windows 的通知设置和勿扰模式。", 1, 6000, true);
             };
             care.Items.Add(testNotify);
@@ -2553,12 +2713,39 @@ namespace FireflyPet
             statsDirty = true;
         }
 
+        static string AppDisplayName(string app)
+        {
+            if (app == "antigravity") return "Antigravity";
+            if (app == "codex") return "Codex";
+            return "Claude";
+        }
+
+        static string FormatProject(Session s, bool forList)
+        {
+            string proj = string.IsNullOrEmpty(s.Project) ? (forList ? "（未知项目）" : "") : s.Project;
+            string prefix = s.App == "antigravity" ? "AGY" : s.App == "codex" ? "Codex" : "";
+            if (proj == "") return prefix != "" ? "[" + prefix + "]" : "";
+            if (proj.StartsWith("[") && proj.IndexOf(']') > 0) return proj; // 兼容旧事件避免双层括号
+            if (prefix != "") return "[" + prefix + "·" + proj + "]";
+            return forList ? proj : "[" + proj + "]";
+        }
+
+        Session TargetSession(string preferredState)
+        {
+            return sessions.Values
+                .Where(x => preferredState == null || x.State == preferredState)
+                .OrderByDescending(x => Priority[x.State])
+                .ThenByDescending(x => x.Last)
+                .FirstOrDefault();
+        }
+
         // 同时有多个会话在忙时，在气泡前标出项目名
         string ProjectTag(Session s)
         {
-            if (string.IsNullOrEmpty(s.Project)) return "";
             int active = sessions.Values.Count(x => (DateTime.Now - x.Last).TotalMinutes < 30);
-            return active > 1 ? "[" + s.Project + "] " : "";
+            if (active <= 1) return "";
+            string label = FormatProject(s, false);
+            return label != "" ? label + " " : "";
         }
 
         // 看不到她（隐藏、被全屏挡住、人走开了）时，弹一个系统通知
@@ -2847,13 +3034,17 @@ namespace FireflyPet
             string b = BaseState();
             if (b == "review" || b == "waiting")
             {
+                Session target = TargetSession(b) ?? TargetSession(null);
+                string app = target != null ? target.App : "";
+                string proj = target != null ? target.Project : "";
+                string appName = AppDisplayName(app);
                 int r = Desk.FocusNotFound;
-                try { r = Desk.FocusClaude(); } catch (Exception e) { Program.Log("切换到 Claude 失败: " + e.Message); }
+                try { r = Desk.FocusApp(app, proj); } catch (Exception e) { Program.Log("切换到 " + appName + " 失败: " + e.Message); }
                 bool jumped = r == Desk.FocusOk;
                 if (b == "review") foreach (var s in sessions.Values) if (s.State == "review") s.State = "idle";
                 Overlay("waving", 1);
                 bubbleSticky = false; // 你已经点过来了，"需要你确认"的常驻气泡可以收起
-                if (r == Desk.FocusFlashed) Say("任务栏里闪的那个就是 Claude，点它过去吧～", 1, 4000, true);
+                if (r == Desk.FocusFlashed) Say("任务栏里闪的那个就是 " + appName + "，点它过去吧～", 1, 4000, true);
                 else if (b == "review") Say(jumped ? "带你回去看看～" : "嗯，交给你检查啦～", 1, 2500, true);
                 else Say(jumped ? "就在这里，等你确认～" : "那边在等你确认哦～", 1, 2500, true);
                 return;
@@ -2980,6 +3171,7 @@ namespace FireflyPet
             RollDay();
             bool today = when.ToString("yyyy-MM-dd") == stats.Today;
             if (Json.Str(d, "cwd") != "") s.Project = Json.Str(d, "cwd");
+            if (Json.Str(d, "app") != "") s.App = Json.Str(d, "app").ToLowerInvariant();
             if (Json.Str(d, "tp") != "") s.Transcript = Json.Str(d, "tp");
             if (fresh) s.StuckWarned = false;
 
@@ -4080,10 +4272,12 @@ namespace FireflyPet
                 .OrderByDescending(x => Priority[x.State]).ThenByDescending(x => x.Last)
                 .Select(x => new[]
                 {
-                    string.IsNullOrEmpty(x.Project) ? "（未知项目）" : x.Project,
+                    FormatProject(x, true),
                     StateName(x) + (x.CtxTokens > 0 ? " · 上下文 " + CtxPercent(x.CtxTokens) + "%" : ""),
                     x.State == "running" && x.PromptAt.HasValue ? "已 " + Elapsed(now - x.PromptAt.Value) : Ago(now - x.Last),
                     x.State,
+                    x.App ?? "",
+                    x.Project ?? "",
                 }).ToList();
         }
 
