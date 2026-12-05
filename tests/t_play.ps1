@@ -88,7 +88,7 @@ Check '文件不存在返回 0' (($ctx.Invoke($null, @("$Dir\none.jsonl"))) -eq 
 
 Check '百分比：100K/200K=50%，250K 按 1M 算=25%' (($pct.Invoke($null, @([long]100000))) -eq 50 -and ($pct.Invoke($null, @([long]250000))) -eq 25) ''
 
-$real = Get-ChildItem "$env:USERPROFILE\.claude\projects" -Recurse -Filter *.jsonl -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$real = Get-ChildItem "$env:USERPROFILE\.claude\projects" -Recurse -Filter *.jsonl -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 10 | Where-Object { Select-String -Path $_.FullName -Pattern '"(input_tokens|cache_read_input_tokens)"\s*:\s*[1-9]' -Quiet } | Select-Object -First 1
 
 if ($real) { $n = $ctx.Invoke($null, @($real.FullName)); Check ("真实会话记录读得出用量（{0} tokens，只读数字）" -f $n) ($n -gt 0) '' }
 

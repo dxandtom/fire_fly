@@ -93,6 +93,8 @@ namespace FireflyPet
         // 桌宠和守护进程固定从这里运行（插件目录会随版本变化，开机自启需要一个稳定路径）
         public static string InstalledExe { get { return System.IO.Path.Combine(DataDir, "app", "FireflyPet.exe"); } }
 
+        const string SyncMutexName = @"Local\FireflyClaudePetSync";
+
         // 把插件里的 exe 和素材同步到 ~/.claude/firefly-pet/app。
         // 正在运行的 exe 不能覆盖但可以改名，所以先挪成 .old 再复制，旧进程不受影响，下次启动就是新版。
         public static void SyncInstall()
@@ -100,28 +102,42 @@ namespace FireflyPet
             string self = System.Reflection.Assembly.GetExecutingAssembly().Location;
             string dst = InstalledExe, dstDir = System.IO.Path.GetDirectoryName(dst);
             if (string.Equals(System.IO.Path.GetFullPath(self), System.IO.Path.GetFullPath(dst), StringComparison.OrdinalIgnoreCase)) return;
-            if (File.Exists(dst))
+            using (var m = new Mutex(false, SyncMutexName))
             {
-                var a = new FileInfo(dst);
-                var b = new FileInfo(self);
-                if (a.Length == b.Length && a.LastWriteTimeUtc == b.LastWriteTimeUtc) return;
-                if (a.Length == b.Length && File.ReadAllBytes(dst).SequenceEqual(File.ReadAllBytes(self))) return;
+                bool locked = false;
+                try
+                {
+                    try { locked = m.WaitOne(2000); }
+                    catch (AbandonedMutexException) { locked = true; }
+                    if (!locked) return;
+                    if (File.Exists(dst))
+                    {
+                        var a = new FileInfo(dst);
+                        var b = new FileInfo(self);
+                        if (a.Length == b.Length && a.LastWriteTimeUtc == b.LastWriteTimeUtc) return;
+                        if (a.Length == b.Length && File.ReadAllBytes(dst).SequenceEqual(File.ReadAllBytes(self))) return;
+                    }
+                    // 插件升级后没重启的旧会话，hook 还在用旧插件目录里的 exe：安装目录里已经是更新的版本，就不要倒退回去
+                    if (File.Exists(dst) && ExeTime(dst) > ExeTime(self).AddSeconds(2))
+                    {
+                        Log("安装目录里的版本更新，不用旧版覆盖（来自 " + self + "）");
+                        return;
+                    }
+                    Directory.CreateDirectory(System.IO.Path.Combine(dstDir, "assets"));
+                    foreach (var o in Directory.GetFiles(dstDir, "FireflyPet.exe*.old")) { try { File.Delete(o); } catch { } }
+                    if (File.Exists(dst)) File.Move(dst, dst + "." + DateTime.Now.Ticks + ".old");
+                    File.Copy(self, dst);
+                    string srcAssets = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "assets");
+                    if (Directory.Exists(srcAssets))
+                        foreach (var f in Directory.GetFiles(srcAssets))
+                            File.Copy(f, System.IO.Path.Combine(dstDir, "assets", System.IO.Path.GetFileName(f)), true);
+                    Log("已同步安装到 " + dstDir);
+                }
+                finally
+                {
+                    if (locked) { try { m.ReleaseMutex(); } catch { } }
+                }
             }
-            // 插件升级后没重启的旧会话，hook 还在用旧插件目录里的 exe：安装目录里已经是更新的版本，就不要倒退回去
-            if (File.Exists(dst) && ExeTime(dst) > ExeTime(self).AddSeconds(2))
-            {
-                Log("安装目录里的版本更新，不用旧版覆盖（来自 " + self + "）");
-                return;
-            }
-            Directory.CreateDirectory(System.IO.Path.Combine(dstDir, "assets"));
-            foreach (var o in Directory.GetFiles(dstDir, "FireflyPet.exe*.old")) { try { File.Delete(o); } catch { } }
-            if (File.Exists(dst)) File.Move(dst, dst + "." + DateTime.Now.Ticks + ".old");
-            File.Copy(self, dst);
-            string srcAssets = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "assets");
-            if (Directory.Exists(srcAssets))
-                foreach (var f in Directory.GetFiles(srcAssets))
-                    File.Copy(f, System.IO.Path.Combine(dstDir, "assets", System.IO.Path.GetFileName(f)), true);
-            Log("已同步安装到 " + dstDir);
         }
 
         // 启动时记下自己 exe 的修改时间。插件升级后 SyncInstall 会把更新的 exe 放进安装目录（复制保留修改时间），
@@ -189,7 +205,13 @@ namespace FireflyPet
             try
             {
                 string f = System.IO.Path.Combine(DataDir, "pet.log");
-                if (File.Exists(f) && new FileInfo(f).Length > 256 * 1024) File.Delete(f);
+                if (File.Exists(f) && new FileInfo(f).Length > 256 * 1024)
+                {
+                    string bak = f + ".1";
+                    try { if (File.Exists(bak)) File.Delete(bak); } catch { }
+                    try { File.Move(f, bak); }
+                    catch { try { File.Delete(f); } catch { } }
+                }
                 File.AppendAllText(f, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + msg + Environment.NewLine);
             }
             catch { }
@@ -653,6 +675,7 @@ namespace FireflyPet
     {
         public static Dictionary<string, object> Parse(string s)
         {
+            if (string.IsNullOrEmpty(s)) return null;
             try { int i = 0; return Value(s, ref i) as Dictionary<string, object>; } catch { return null; }
         }
 
@@ -661,20 +684,23 @@ namespace FireflyPet
         static object Value(string s, ref int i)
         {
             Ws(s, ref i);
+            if (i >= s.Length) throw new FormatException();
             char c = s[i];
             if (c == '{')
             {
                 var d = new Dictionary<string, object>();
                 i++; Ws(s, ref i);
+                if (i >= s.Length) throw new FormatException();
                 if (s[i] == '}') { i++; return d; }
                 while (true)
                 {
                     Ws(s, ref i);
                     string k = Str(s, ref i);
                     Ws(s, ref i);
-                    if (s[i++] != ':') throw new FormatException();
+                    if (i >= s.Length || s[i++] != ':') throw new FormatException();
                     d[k] = Value(s, ref i);
                     Ws(s, ref i);
+                    if (i >= s.Length) throw new FormatException();
                     char n = s[i++];
                     if (n == '}') return d;
                     if (n != ',') throw new FormatException();
@@ -684,11 +710,13 @@ namespace FireflyPet
             {
                 var l = new List<object>();
                 i++; Ws(s, ref i);
+                if (i >= s.Length) throw new FormatException();
                 if (s[i] == ']') { i++; return l; }
                 while (true)
                 {
                     l.Add(Value(s, ref i));
                     Ws(s, ref i);
+                    if (i >= s.Length) throw new FormatException();
                     char n = s[i++];
                     if (n == ']') return l;
                     if (n != ',') throw new FormatException();
@@ -700,6 +728,7 @@ namespace FireflyPet
             if (string.CompareOrdinal(s, i, "null", 0, 4) == 0) { i += 4; return null; }
             int st = i;
             while (i < s.Length && "+-0123456789.eE".IndexOf(s[i]) >= 0) i++;
+            if (i == st) throw new FormatException();
             string num = s.Substring(st, i - st);
             long lv;
             if (long.TryParse(num, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out lv)) return lv;
@@ -708,14 +737,16 @@ namespace FireflyPet
 
         static string Str(string s, ref int i)
         {
-            if (s[i] != '"') throw new FormatException();
+            if (i >= s.Length || s[i] != '"') throw new FormatException();
             i++;
             var sb = new StringBuilder();
             while (true)
             {
+                if (i >= s.Length) throw new FormatException();
                 char c = s[i++];
                 if (c == '"') return sb.ToString();
                 if (c != '\\') { sb.Append(c); continue; }
+                if (i >= s.Length) throw new FormatException();
                 char e = s[i++];
                 switch (e)
                 {
@@ -724,7 +755,9 @@ namespace FireflyPet
                     case 'r': sb.Append('\r'); break;
                     case 'b': sb.Append('\b'); break;
                     case 'f': sb.Append('\f'); break;
-                    case 'u': sb.Append((char)Convert.ToInt32(s.Substring(i, 4), 16)); i += 4; break;
+                    case 'u':
+                        if (i + 4 > s.Length) throw new FormatException();
+                        sb.Append((char)Convert.ToInt32(s.Substring(i, 4), 16)); i += 4; break;
                     default: sb.Append(e); break;
                 }
             }
@@ -760,7 +793,12 @@ namespace FireflyPet
                 sb.Append(']');
                 return;
             }
-            if (v is double || v is float) { sb.Append(Convert.ToDouble(v).ToString("R", CultureInfo.InvariantCulture)); return; }
+            if (v is double || v is float)
+            {
+                double dv = Convert.ToDouble(v);
+                sb.Append(double.IsNaN(dv) || double.IsInfinity(dv) ? "0" : dv.ToString("R", CultureInfo.InvariantCulture));
+                return;
+            }
             sb.Append(Convert.ToString(v, CultureInfo.InvariantCulture));
         }
 
@@ -901,20 +939,51 @@ namespace FireflyPet
 
         // 桌宠没在运行时没人取走事件，文件会一直变大；超过上限就只留最近的一段
         const long MaxEventsBytes = 1024 * 1024, KeepEventsBytes = 128 * 1024;
+        const string TrimMutexName = @"Local\FireflyClaudePetTrim";
 
         static void TrimEvents(string file)
         {
-            using (var fs = new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            using (var m = new Mutex(false, TrimMutexName))
             {
-                if (fs.Length <= MaxEventsBytes) return;
-                var tail = new byte[KeepEventsBytes];
-                fs.Seek(-KeepEventsBytes, SeekOrigin.End);
-                int n = 0, r;
-                while (n < tail.Length && (r = fs.Read(tail, n, tail.Length - n)) > 0) n += r;
-                int start = Array.IndexOf(tail, (byte)'\n', 0, n) + 1; // 从完整的一行开始
-                fs.SetLength(0);
-                fs.Write(tail, start, n - start);
+                bool locked = false;
+                try
+                {
+                    try { locked = m.WaitOne(50); }
+                    catch (AbandonedMutexException) { locked = true; }
+                    if (!locked) return;
+                    using (var fs = new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                    {
+                        if (fs.Length <= MaxEventsBytes) return;
+                        var tail = new byte[KeepEventsBytes];
+                        fs.Seek(-KeepEventsBytes, SeekOrigin.End);
+                        int n = 0, r;
+                        while (n < tail.Length && (r = fs.Read(tail, n, tail.Length - n)) > 0) n += r;
+                        int idx = Array.IndexOf(tail, (byte)'\n', 0, n);
+                        fs.SetLength(0);
+                        if (idx >= 0 && idx + 1 < n)
+                            fs.Write(tail, idx + 1, n - (idx + 1)); // 从完整的一行开始；无换行则丢弃残缺半行
+                    }
+                }
+                finally
+                {
+                    if (locked) { try { m.ReleaseMutex(); } catch { } }
+                }
             }
+        }
+
+        // 用 MiniJson 读 AutoStart，避免 --hook 触发 System.Web.Extensions.dll 加载
+        static bool ReadAutoStart()
+        {
+            try
+            {
+                string f = System.IO.Path.Combine(Program.DataDir, "config.json");
+                if (!File.Exists(f)) return true;
+                var d = MiniJson.Parse(File.ReadAllText(f, Encoding.UTF8));
+                object v;
+                if (d != null && d.TryGetValue("AutoStart", out v) && v is bool) return (bool)v;
+            }
+            catch { }
+            return true;
         }
 
         static void Handle(string raw)
@@ -974,8 +1043,7 @@ namespace FireflyPet
             if (ev == "SessionStart" || ev == "UserPromptSubmit")
             {
                 try { Program.SyncInstall(); } catch (Exception e) { Program.Log("同步安装失败: " + e.Message); }
-                var cfg = Json.Load<Config>(System.IO.Path.Combine(Program.DataDir, "config.json"));
-                if (cfg.AutoStart) { try { Program.LaunchPet(); } catch (Exception e) { Program.Log("启动桌宠失败: " + e.Message); } }
+                if (ReadAutoStart()) { try { Program.LaunchPet(); } catch (Exception e) { Program.Log("启动桌宠失败: " + e.Message); } }
             }
         }
     }
@@ -1108,11 +1176,15 @@ namespace FireflyPet
         public string Spritesheet { get; set; }
         public string PetName { get; set; }
         public List<string> ExtraApps { get; set; } // 额外计入工作时长的进程名（不含 .exe）
+        public long ContextWindow { get; set; }     // 上下文窗口上限（0 = 自动按模型/用量识别 200K 或 1M）
+        public int BreakMinutes { get; set; }       // 连续工作提醒休息阈值（分钟，默认 50）
+        public int StuckMinutes { get; set; }       // 运行中长时间无动静提醒阈值（分钟，默认 10）
 
         public Config()
         {
             Scale = 0.7; AutoStart = true; FollowClaude = true; Bubbles = "all"; LookAtCursor = true; HideInFullscreen = true; SystemNotify = true; BreakReminder = true; Festive = true;
             Spritesheet = "firefly-spritesheet.png"; PetName = "流萤"; CtxBar = true; ExtraApps = new List<string>();
+            ContextWindow = 0; BreakMinutes = 50; StuckMinutes = 10;
         }
     }
 
@@ -1149,14 +1221,15 @@ namespace FireflyPet
 
         public Stats()
         {
-            FirstMet = DateTime.Now.ToString("yyyy-MM-dd"); Today = FirstMet; LastActiveDay = ""; SummaryDay = ""; NightCareDay = "";
+            FirstMet = Program.Today.ToString("yyyy-MM-dd"); Today = FirstMet; LastActiveDay = ""; SummaryDay = ""; NightCareDay = "";
             Achievements = new List<string>(); History = new List<DayStat>(); Treasures = new Dictionary<string, int>();
         }
 
         // 断了一天以上就不算连续了
         public int CurrentStreak()
         {
-            string today = DateTime.Now.ToString("yyyy-MM-dd"), yesterday = DateTime.Now.AddDays(-1).ToString("yyyy-MM-dd");
+            DateTime d = Program.Today;
+            string today = d.ToString("yyyy-MM-dd"), yesterday = d.AddDays(-1).ToString("yyyy-MM-dd");
             return LastActiveDay == today || LastActiveDay == yesterday ? Streak : 0;
         }
     }
@@ -1234,7 +1307,7 @@ namespace FireflyPet
             }
 
             Body.Children.Clear();
-            DateTime today = DateTime.Today, from, prevFrom, prevTo;
+            DateTime today = Program.Today, from, prevFrom, prevTo;
             string title, prevName;
             if (period == "week")
             {
@@ -1732,7 +1805,7 @@ namespace FireflyPet
             var days = new List<DayStat>();
             for (int i = 6; i >= 0; i--)
             {
-                string d = DateTime.Now.AddDays(-i).ToString("yyyy-MM-dd");
+                string d = Program.Today.AddDays(-i).ToString("yyyy-MM-dd");
                 days.Add(d == stats.Today
                     ? new DayStat { Day = d, Completes = stats.TodayCompletes, Tools = stats.TodayTools, Prompts = stats.TodayPrompts, ClaudeSeconds = stats.TodayClaudeSeconds }
                     : hist.FirstOrDefault(h => h.Day == d) ?? new DayStat { Day = d });
@@ -1948,6 +2021,8 @@ namespace FireflyPet
         public int Subagents;           // 正在跑的子代理（身边绕着的小萤火）
         public string Transcript = "";  // 会话记录文件，只用来读末尾的 token 数
         public long CtxTokens;          // 最近一次回复时上下文用了多少 token（0 = 还不知道）
+        public long CtxLimit;           // 已识别的上下文窗口上限（0 = 自动按 200K/1M 判断）
+        public int CtxGen;              // 压缩/清空代数，防止旧异步读取覆盖新状态
         public bool CtxWarned;          // 这次快满已经提醒过
     }
 
@@ -1981,7 +2056,10 @@ namespace FireflyPet
         readonly Stats stats;
         readonly Random rnd = new Random();
         readonly Dictionary<string, Session> sessions = new Dictionary<string, Session>();
-        readonly HashSet<string> endedSessions = new HashSet<string>(); // 已结束的会话，晚到的异步事件不再让它复活
+        readonly Dictionary<string, DateTime> endedSessions = new Dictionary<string, DateTime>(); // 已结束的会话，晚到的异步事件不再让它复活
+        const int MaxEndedSessions = 200;
+        FileSystemWatcher eventsWatcher;
+        int eventWatchPending;
         BitmapSource[,] frames;
 
         // 视图
@@ -2034,7 +2112,10 @@ namespace FireflyPet
 
         readonly Stopwatch clock = Stopwatch.StartNew();
         double lastTickMs;
-        bool statsDirty;
+        bool statsDirty, statsUrgent;
+        DateTime lastStatsSave = DateTime.UtcNow;
+        const double StatsFlushSeconds = 12.0;
+        bool asyncCtx;
         bool demoMode;
         int curLevel = 1;
         double cachedDipScaleX, cachedDipScaleY;
@@ -2062,6 +2143,7 @@ namespace FireflyPet
         public PetWindow(bool demo)
         {
             demoMode = demo;
+            asyncCtx = Application.Current != null;
             eventsFile = System.IO.Path.Combine(Program.DataDir, "events.jsonl");
             processingFile = System.IO.Path.Combine(Program.DataDir, "events.processing.jsonl");
             configFile = System.IO.Path.Combine(Program.DataDir, "config.json");
@@ -2122,7 +2204,16 @@ namespace FireflyPet
                     }
                 }
             };
-            Closed += (s, e) => { SaveStats(); if (tray != null) { var ic = tray.Icon; tray.Visible = false; tray.Dispose(); if (ic != null) ic.Dispose(); } };
+            Closed += (s, e) =>
+            {
+                if (eventsWatcher != null)
+                {
+                    try { eventsWatcher.EnableRaisingEvents = false; eventsWatcher.Dispose(); } catch { }
+                    eventsWatcher = null;
+                }
+                SaveStats();
+                if (tray != null) { var ic = tray.Icon; tray.Visible = false; tray.Dispose(); if (ic != null) ic.Dispose(); }
+            };
 
             // 画面每 33ms 一帧；藏起来时停掉，人离开 5 分钟以上（多半锁屏了）降到每秒 4 帧
             var tick = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(33) };
@@ -2145,7 +2236,8 @@ namespace FireflyPet
                 if (tick.Interval != want) tick.Interval = want;
             };
             stale.Start();
-            var poll = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+            StartEventWatcher();
+            var poll = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
             poll.Tick += (s, e) => PollEvents();
             poll.Start();
 
@@ -2452,34 +2544,84 @@ namespace FireflyPet
 
         void SaveConfig() { Json.Save(configFile, cfg); }
 
+        SD.Icon BuildTrayIcon()
+        {
+            var f0 = frames[0, 0];
+            const int cropX = 40, cropY = 12, cropW = 112, cropH = 112;
+            using (var cropBmp = new SD.Bitmap(cropW, cropH, SD.Imaging.PixelFormat.Format32bppPArgb))
+            {
+                var bd = cropBmp.LockBits(new SD.Rectangle(0, 0, cropW, cropH), SD.Imaging.ImageLockMode.WriteOnly, SD.Imaging.PixelFormat.Format32bppPArgb);
+                try { f0.CopyPixels(new Int32Rect(cropX, cropY, cropW, cropH), bd.Scan0, bd.Stride * cropH, bd.Stride); }
+                finally { cropBmp.UnlockBits(bd); }
+                using (var face = new SD.Bitmap(32, 32))
+                {
+                    using (var g = SD.Graphics.FromImage(face))
+                    {
+                        g.InterpolationMode = SD.Drawing2D.InterpolationMode.HighQualityBicubic;
+                        g.DrawImage(cropBmp, new SD.Rectangle(0, 0, 32, 32), new SD.Rectangle(0, 0, cropW, cropH), SD.GraphicsUnit.Pixel);
+                    }
+                    IntPtr hIcon = face.GetHicon();
+                    try
+                    {
+                        using (var tmp = SD.Icon.FromHandle(hIcon))
+                            return (SD.Icon)tmp.Clone();
+                    }
+                    finally { DestroyIcon(hIcon); }
+                }
+            }
+        }
+
+        List<string> ScanSkins()
+        {
+            var list = new List<string>();
+            try
+            {
+                string dir = System.IO.Path.Combine(Program.AppDir, "assets");
+                if (Directory.Exists(dir))
+                {
+                    foreach (var f in Directory.GetFiles(dir, "*.png"))
+                        list.Add(System.IO.Path.GetFileName(f));
+                    list.Sort(StringComparer.OrdinalIgnoreCase);
+                }
+            }
+            catch { }
+            return list;
+        }
+
+        bool SwitchSkin(string file)
+        {
+            if (string.IsNullOrEmpty(file)) return false;
+            string path = System.IO.Path.IsPathRooted(file) ? file : System.IO.Path.Combine(Program.AppDir, "assets", file);
+            if (TryLoadValidSheet(path) == null)
+            {
+                Say("这张皮肤图尺寸不对（至少需要 8×11 格）～", 1, 4000, true);
+                return false;
+            }
+            cfg.Spritesheet = file;
+            LoadSprites();
+            shown = null;
+            int row = Anims.ContainsKey(curAnim) ? Anims[curAnim].Row : 0;
+            int col = Math.Max(0, Math.Min(frameIdx, frames.GetLength(1) - 1));
+            SetFrame(row, col);
+            if (tray != null)
+            {
+                try
+                {
+                    var old = tray.Icon;
+                    tray.Icon = BuildTrayIcon();
+                    if (old != null) old.Dispose();
+                }
+                catch { }
+            }
+            SaveConfig();
+            return true;
+        }
+
         void BuildTray()
         {
             try
             {
-                SD.Icon icon;
-                var f0 = frames[0, 0];
-                const int cropX = 40, cropY = 12, cropW = 112, cropH = 112;
-                using (var cropBmp = new SD.Bitmap(cropW, cropH, SD.Imaging.PixelFormat.Format32bppPArgb))
-                {
-                    var bd = cropBmp.LockBits(new SD.Rectangle(0, 0, cropW, cropH), SD.Imaging.ImageLockMode.WriteOnly, SD.Imaging.PixelFormat.Format32bppPArgb);
-                    try { f0.CopyPixels(new Int32Rect(cropX, cropY, cropW, cropH), bd.Scan0, bd.Stride * cropH, bd.Stride); }
-                    finally { cropBmp.UnlockBits(bd); }
-                    using (var face = new SD.Bitmap(32, 32))
-                    {
-                        using (var g = SD.Graphics.FromImage(face))
-                        {
-                            g.InterpolationMode = SD.Drawing2D.InterpolationMode.HighQualityBicubic;
-                            g.DrawImage(cropBmp, new SD.Rectangle(0, 0, 32, 32), new SD.Rectangle(0, 0, cropW, cropH), SD.GraphicsUnit.Pixel);
-                        }
-                        IntPtr hIcon = face.GetHicon();
-                        try
-                        {
-                            using (var tmp = SD.Icon.FromHandle(hIcon))
-                                icon = (SD.Icon)tmp.Clone();
-                        }
-                        finally { DestroyIcon(hIcon); }
-                    }
-                }
+                SD.Icon icon = BuildTrayIcon();
                 tray = new WF.NotifyIcon { Icon = icon, Text = cfg.PetName + " · 桌宠", Visible = true };
                 var menu = new WF.ContextMenuStrip();
                 menu.Items.Add("显示 / 隐藏", null, (s, e) => ToggleVisible());
@@ -2545,7 +2687,13 @@ namespace FireflyPet
             m.Items.Add(new Separator());
 
             var size = new MenuItem { Header = "大小" };
-            foreach (var p in new[] { new KeyValuePair<string, double>("小", 0.5), new KeyValuePair<string, double>("中", 0.7), new KeyValuePair<string, double>("大", 1.0) })
+            foreach (var p in new[] {
+                new KeyValuePair<string, double>("小 (50%)", 0.5),
+                new KeyValuePair<string, double>("中 (70%)", 0.7),
+                new KeyValuePair<string, double>("大 (100%)", 1.0),
+                new KeyValuePair<string, double>("较大 (125%)", 1.25),
+                new KeyValuePair<string, double>("超大 (150%)", 1.5)
+            })
             {
                 double v = p.Value;
                 var it = new MenuItem { Header = p.Key, IsCheckable = true, IsChecked = Math.Abs(cfg.Scale - v) < 0.01 };
@@ -2553,6 +2701,26 @@ namespace FireflyPet
                 size.Items.Add(it);
             }
             m.Items.Add(size);
+
+            var skinMenu = new MenuItem { Header = "外观 / 皮肤" };
+            var skins = ScanSkins();
+            string curSkin = System.IO.Path.GetFileName(cfg.Spritesheet ?? "firefly-spritesheet.png");
+            if (skins.Count == 0)
+            {
+                skinMenu.Items.Add(new MenuItem { Header = "（assets 目录下暂无皮肤）", IsEnabled = false });
+            }
+            else
+            {
+                foreach (var fn in skins)
+                {
+                    string file = fn;
+                    string label = System.IO.Path.GetFileNameWithoutExtension(file);
+                    var it = new MenuItem { Header = label, IsCheckable = true, IsChecked = string.Equals(curSkin, file, StringComparison.OrdinalIgnoreCase) };
+                    it.Click += (s, e) => SwitchSkin(file);
+                    skinMenu.Items.Add(it);
+                }
+            }
+            m.Items.Add(skinMenu);
 
             var bub = new MenuItem { Header = "气泡" };
             foreach (var p in new[] { new KeyValuePair<string, string>("全部（含工具动态）", "all"), new KeyValuePair<string, string>("精简（只说重要的）", "brief"), new KeyValuePair<string, string>("关闭", "off") })
@@ -2893,7 +3061,7 @@ namespace FireflyPet
 
         void RollDay()
         {
-            string today = DateTime.Now.ToString("yyyy-MM-dd");
+            string today = Program.Today.ToString("yyyy-MM-dd");
             if (stats.Today == today) return;
             // 把过去那天记进历史，成长手册画最近 7 天
             if (!string.IsNullOrEmpty(stats.Today) && (stats.TodayCompletes > 0 || stats.TodayTools > 0 || stats.TodayPrompts > 0 || stats.TodayClaudeSeconds > 0))
@@ -2905,7 +3073,7 @@ namespace FireflyPet
                 if (stats.History.Count > 400) stats.History.RemoveRange(0, stats.History.Count - 400); // 够画「今年」
             }
             stats.Today = today; stats.TodayCompletes = 0; stats.TodayPats = 0; stats.TodayPlayXp = 0; stats.TodayPrompts = 0; stats.TodayTools = 0; stats.TodayClaudeSeconds = 0;
-            statsDirty = true;
+            statsDirty = true; statsUrgent = true;
         }
 
         static string AppDisplayName(string app)
@@ -2979,7 +3147,7 @@ namespace FireflyPet
             var def = Feats.All.FirstOrDefault(x => x.Id == id);
             if (def == null) return;
             stats.Achievements.Add(id);
-            statsDirty = true;
+            statsDirty = true; statsUrgent = true;
             if (!live) return;
             featQueue.Add(def); // 等当前气泡（比如"完成啦"）说完再宣布
             if (handbook != null && handbook.IsVisible) handbook.Refresh();
@@ -3012,7 +3180,7 @@ namespace FireflyPet
         // 晚上第一次互动时，说说今天一起做了什么
         bool MaybeSummary()
         {
-            string today = DateTime.Now.ToString("yyyy-MM-dd");
+            string today = Program.Today.ToString("yyyy-MM-dd");
             if ((Program.TestHour >= 0 ? Program.TestHour : DateTime.Now.Hour) < 18 || stats.SummaryDay == today || (stats.TodayCompletes < 1 && stats.TodayClaudeSeconds < 600)) return false;
             stats.SummaryDay = today; statsDirty = true;
             int streak = stats.CurrentStreak();
@@ -3061,10 +3229,11 @@ namespace FireflyPet
             }
 
             // 连续工作太久：最好趁 Claude 在跑长任务时提；一直没这种机会，就再多等 10 分钟直接提
+            int breakMin = cfg.BreakMinutes > 0 ? cfg.BreakMinutes : BreakMinutes;
             double mins = (t - activeSince).TotalMinutes;
-            if (mins < BreakMinutes || t < nextBreakNag) return;
+            if (mins < breakMin || t < nextBreakNag) return;
             var busy = sessions.Values.FirstOrDefault(x => x.State == "running" && x.PromptAt.HasValue && (t - x.PromptAt.Value).TotalMinutes >= 2);
-            if (busy == null && mins < BreakMinutes + 10) return;
+            if (busy == null && mins < breakMin + 10) return;
             nextBreakNag = t.AddMinutes(BreakAgainMinutes);
             breakNagAt = t;
             Overlay("waving", 1);
@@ -3078,7 +3247,7 @@ namespace FireflyPet
         {
             DateTime met;
             if (!DateTime.TryParseExact(stats.FirstMet ?? "", "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out met)) return false;
-            int days = (DateTime.Today - met).Days;
+            int days = (Program.Today - met).Days;
             int m = Milestones.Where(x => x <= days).DefaultIfEmpty(0).Max();
             if (m <= stats.AnniversaryShown) return false;
             stats.AnniversaryShown = m; statsDirty = true;
@@ -3089,15 +3258,44 @@ namespace FireflyPet
             return true;
         }
 
+        void PruneEndedSessions(DateTime now)
+        {
+            if (endedSessions.Count == 0) return;
+            List<string> expired = null;
+            foreach (var kv in endedSessions)
+            {
+                if ((now - kv.Value).TotalHours >= 24)
+                {
+                    if (expired == null) expired = new List<string>();
+                    expired.Add(kv.Key);
+                }
+            }
+            if (expired != null) foreach (var k in expired) endedSessions.Remove(k);
+            if (endedSessions.Count > MaxEndedSessions)
+            {
+                var old = endedSessions.OrderBy(kv => kv.Value).Take(endedSessions.Count - MaxEndedSessions).Select(kv => kv.Key).ToList();
+                foreach (var k in old) endedSessions.Remove(k);
+            }
+        }
+
         void CheckStale(DateTime t)
         {
-            foreach (var s in sessions.Values)
+            List<string> staleKeys = null;
+            foreach (var kv in sessions)
             {
+                var s = kv.Value;
                 double min = (t - s.Last).TotalMinutes;
                 if ((s.State == "failed" && min > 0.33) || (s.State == "review" && min > 20) ||
                     ((s.State == "running" || s.State == "waiting") && min > 60))
                     s.State = "idle";
+                if (s.State == "idle" && min >= 24 * 60)
+                {
+                    if (staleKeys == null) staleKeys = new List<string>();
+                    staleKeys.Add(kv.Key);
+                }
             }
+            if (staleKeys != null) foreach (var k in staleKeys) sessions.Remove(k);
+            PruneEndedSessions(t);
             RollDay();
             TrackClaudeTime(t);
             AnnounceFeats();
@@ -3106,17 +3304,18 @@ namespace FireflyPet
             curLevel = Growth.Level(stats.Xp);
             if (gamePoolReleaseAt > 0 && !gameOn && clock.Elapsed.TotalMilliseconds >= gamePoolReleaseAt) ReleaseGamePools();
             foreach (var s in sessions.Values) if (s.Subagents > 0 && (t - s.Last).TotalMinutes > 10) s.Subagents = 0;
+            int stuckMin = cfg.StuckMinutes > 0 ? cfg.StuckMinutes : StuckMinutes;
             foreach (var kv in sessions)
             {
                 var s = kv.Value;
-                if (s.State != "running" || s.StuckWarned || (t - s.Last).TotalMinutes < StuckMinutes) continue;
+                if (s.State != "running" || s.StuckWarned || (t - s.Last).TotalMinutes < stuckMin) continue;
                 s.StuckWarned = true;
-                string msg = ProjectTag(s) + "已经 " + StuckMinutes + " 分钟没动静了，是在跑很久的命令，还是卡住了？去看看吧～";
+                string msg = ProjectTag(s) + "已经 " + stuckMin + " 分钟没动静了，是在跑很久的命令，还是卡住了？去看看吧～";
                 Overlay("waiting", 1);
                 Say(msg, 1, 10000, true);
                 Notify("是不是卡住了？", msg);
             }
-            if (statsDirty) SaveStats();
+            FlushDirtyStats(false);
         }
 
         void RefreshDipScale()
@@ -3358,6 +3557,40 @@ namespace FireflyPet
 
         // ------------------------------------------------------------ 事件
 
+        void StartEventWatcher()
+        {
+            try
+            {
+                Directory.CreateDirectory(Program.DataDir);
+                eventsWatcher = new FileSystemWatcher(Program.DataDir, "events.jsonl")
+                {
+                    NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName | NotifyFilters.CreationTime,
+                    IncludeSubdirectories = false
+                };
+                FileSystemEventHandler onEv = (s, e) => TriggerEventPoll();
+                RenamedEventHandler onRen = (s, e) => TriggerEventPoll();
+                eventsWatcher.Changed += onEv;
+                eventsWatcher.Created += onEv;
+                eventsWatcher.Renamed += onRen;
+                eventsWatcher.EnableRaisingEvents = true;
+            }
+            catch (Exception e) { Program.Log("启动事件监听失败: " + e.Message); }
+        }
+
+        void TriggerEventPoll()
+        {
+            if (Interlocked.Exchange(ref eventWatchPending, 1) != 0) return;
+            try
+            {
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    Interlocked.Exchange(ref eventWatchPending, 0);
+                    PollEvents();
+                }));
+            }
+            catch { Interlocked.Exchange(ref eventWatchPending, 0); }
+        }
+
         void PollEvents()
         {
             try
@@ -3368,7 +3601,6 @@ namespace FireflyPet
                     File.Move(eventsFile, processingFile); // hook 之后会自动新建 events.jsonl
                 }
                 string text = File.ReadAllText(processingFile, Encoding.UTF8);
-                File.Delete(processingFile);
                 long nowMs = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds;
                 var batch = new List<Dictionary<string, object>>();
                 foreach (var line in text.Split('\n'))
@@ -3381,9 +3613,10 @@ namespace FireflyPet
                 foreach (var d in batch.OrderBy(x => Json.Num(x, "ts")))
                 {
                     long ts = Json.Num(d, "ts");
-                    Apply(d, ts, nowMs - ts < 4000);
+                    Apply(d, ts, nowMs - ts < 10000);
                 }
-                SaveStats();
+                FlushDirtyStats(false);
+                try { File.Delete(processingFile); } catch { }
             }
             catch (IOException) { /* 文件正被 hook 占用，下次再读 */ }
             catch (Exception e) { Program.Log("读取事件失败: " + e); }
@@ -3394,7 +3627,7 @@ namespace FireflyPet
             string ev = Json.Str(d, "ev"), sid = Json.Str(d, "sid"), tool = Json.Str(d, "tool"), detail = Json.Str(d, "detail");
             DateTime when = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddMilliseconds(ts).ToLocalTime();
             if (ev == "SessionStart") endedSessions.Remove(sid);
-            bool ended = endedSessions.Contains(sid);
+            bool ended = endedSessions.ContainsKey(sid);
             Session s;
             if (!sessions.TryGetValue(sid, out s)) { s = new Session { Last = when }; if (!ended) sessions[sid] = s; }
             if (when > s.Last) s.Last = when;
@@ -3416,7 +3649,7 @@ namespace FireflyPet
                 {
                     string src = Json.Str(d, "source");
                     if (src == "startup") stats.Sessions++;
-                    if (fresh && (src == "compact" || src == "clear")) { s.CtxTokens = 0; s.CtxWarned = false; }
+                    if (fresh && (src == "compact" || src == "clear")) { s.CtxTokens = 0; s.CtxLimit = 0; s.CtxWarned = false; s.CtxGen++; }
                     if (recent) s.State = "idle";
                     if (talk && src != "compact")
                     {
@@ -3528,6 +3761,7 @@ namespace FireflyPet
                         if (Growth.Level(stats.Xp) >= Growth.TreasureLevel && rnd.NextDouble() < Treasures.Chance(span)) GiveTreasure();
                     }
                     GainXp(Growth.XpComplete, live);
+                    statsUrgent = true;
                     break;
                 }
                 case "StopFailure":
@@ -3543,7 +3777,8 @@ namespace FireflyPet
                     break;
                 case "SessionEnd":
                     sessions.Remove(sid);
-                    endedSessions.Add(sid);
+                    endedSessions[sid] = DateTime.Now;
+                    PruneEndedSessions(DateTime.Now);
                     if (talk) { Overlay("waving", 1); Say("下次见～", 1, 2500); }
                     break;
             }
@@ -3587,7 +3822,7 @@ namespace FireflyPet
             int n;
             stats.Treasures.TryGetValue(t.Id, out n);
             stats.Treasures[t.Id] = n + 1;
-            statsDirty = true;
+            statsDirty = true; statsUrgent = true;
             string rare = t.Rarity > 0 ? "（" + Treasures.RarityNames[t.Rarity] + "！）" : "";
             announce.Enqueue(n == 0 ? "送你一件新收藏「" + t.Name + "」" + rare + t.Desc : "又收到一个「" + t.Name + "」，已经有 " + (n + 1) + " 个啦～");
             if (handbook != null && handbook.IsVisible) handbook.Refresh();
@@ -3607,6 +3842,7 @@ namespace FireflyPet
             int after = Growth.Level(stats.Xp);
             curLevel = after;
             statsDirty = true;
+            if (after > before) statsUrgent = true;
             UpdateBadge();
             if (after > before && live)
             {
@@ -3634,7 +3870,16 @@ namespace FireflyPet
         {
             if (!statsDirty) return;
             statsDirty = false;
+            statsUrgent = false;
+            lastStatsSave = DateTime.UtcNow;
             Json.Save(statsFile, stats);
+        }
+
+        void FlushDirtyStats(bool force)
+        {
+            if (!statsDirty) return;
+            if (force || statsUrgent || (DateTime.UtcNow - lastStatsSave).TotalSeconds >= StatsFlushSeconds)
+                SaveStats();
         }
 
         // ------------------------------------------------------------ 特效
@@ -3926,8 +4171,8 @@ namespace FireflyPet
             for (int i = 1; i <= 31; i++) day.Items.Add(i);
             int bm = 0, bd = 0;
             if (!string.IsNullOrEmpty(cfg.Birthday) && cfg.Birthday.Length == 5) { int.TryParse(cfg.Birthday.Substring(0, 2), out bm); int.TryParse(cfg.Birthday.Substring(3, 2), out bd); }
-            mon.SelectedIndex = (bm >= 1 && bm <= 12 ? bm : DateTime.Today.Month) - 1;
-            day.SelectedIndex = (bd >= 1 && bd <= 31 ? bd : DateTime.Today.Day) - 1;
+            mon.SelectedIndex = (bm >= 1 && bm <= 12 ? bm : Program.Today.Month) - 1;
+            day.SelectedIndex = (bd >= 1 && bd <= 31 ? bd : Program.Today.Day) - 1;
             row.Children.Add(mon);
             row.Children.Add(new TextBlock { Text = " 月   ", VerticalAlignment = VerticalAlignment.Center });
             row.Children.Add(day);
@@ -4058,18 +4303,49 @@ namespace FireflyPet
         // ------------------------------------------------------------ 上下文快满提醒：只读会话记录末尾那条回复里的 token 数，不看聊天内容
 
         Session ctxWarnSession; DateTime ctxWarnAt;
+
+        static readonly System.Text.RegularExpressions.Regex RxUsage = new System.Text.RegularExpressions.Regex("(?<!\\\\)\"usage\"\\s*:\\s*\\{", System.Text.RegularExpressions.RegexOptions.Compiled);
+        static readonly System.Text.RegularExpressions.Regex RxAssistantType = new System.Text.RegularExpressions.Regex("(?<!\\\\)\"type\"\\s*:\\s*\"assistant\"", System.Text.RegularExpressions.RegexOptions.Compiled);
+        static readonly System.Text.RegularExpressions.Regex RxSidechainTrue = new System.Text.RegularExpressions.Regex("(?<!\\\\)\"isSidechain\"\\s*:\\s*true\\b", System.Text.RegularExpressions.RegexOptions.Compiled);
+        static readonly System.Text.RegularExpressions.Regex RxModel = new System.Text.RegularExpressions.Regex("(?<!\\\\)\"model\"\\s*:\\s*\"([^\"]+)\"", System.Text.RegularExpressions.RegexOptions.Compiled);
+        static readonly System.Text.RegularExpressions.Regex RxModel1M = new System.Text.RegularExpressions.Regex("(^|[^a-zA-Z0-9])1m([^a-zA-Z0-9]|$)", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+        static readonly System.Text.RegularExpressions.Regex RxInputTok = new System.Text.RegularExpressions.Regex("\"input_tokens\"\\s*:\\s*(\\d+)", System.Text.RegularExpressions.RegexOptions.Compiled);
+        static readonly System.Text.RegularExpressions.Regex RxCacheCreateTok = new System.Text.RegularExpressions.Regex("\"cache_creation_input_tokens\"\\s*:\\s*(\\d+)", System.Text.RegularExpressions.RegexOptions.Compiled);
+        static readonly System.Text.RegularExpressions.Regex RxCacheReadTok = new System.Text.RegularExpressions.Regex("\"cache_read_input_tokens\"\\s*:\\s*(\\d+)", System.Text.RegularExpressions.RegexOptions.Compiled);
+        static readonly System.Text.RegularExpressions.Regex RxOutputTok = new System.Text.RegularExpressions.Regex("\"output_tokens\"\\s*:\\s*(\\d+)", System.Text.RegularExpressions.RegexOptions.Compiled);
+
         // 窗口按 200K 算；用量已经超过 200K 的会话一定是 1M 窗口
+        public static long ContextWindow(long tokens)
+        {
+            return ResolveContextWindow(tokens, null, 0);
+        }
+
+        public static long ResolveContextWindow(long tokens, string model, long configWindow)
+        {
+            if (configWindow > 0) return configWindow;
+            if (!string.IsNullOrEmpty(model) && RxModel1M.IsMatch(model)) return 1000000;
+            return tokens > 200000 ? 1000000 : 200000;
+        }
+
         public static int CtxPercent(long tokens)
         {
-            long w = tokens > 200000 ? 1000000 : 200000;
+            return CtxPercentFor(tokens, ContextWindow(tokens));
+        }
+
+        public static int CtxPercentFor(long tokens, long limit)
+        {
+            if (tokens <= 0) return 0;
+            long w = limit > 0 ? limit : ContextWindow(tokens);
             return (int)Math.Min(100, tokens * 100 / w);
         }
 
-        // 从会话记录末尾往前找最后一条带 usage 的回复，加起来就是那一刻的上下文大小；读不到返回 0
-        public static long ContextTokens(string path)
+        // 从会话记录末尾往前找最后一条带 usage 的回复，同时提取 model 字段；读不到返回 false
+        public static bool TryReadContextUsage(string path, out long tokens, out string model)
         {
+            tokens = 0; model = "";
             try
             {
+                if (string.IsNullOrEmpty(path)) return false;
                 using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 {
                     long len = fs.Length, start = Math.Max(0, len - 512 * 1024);
@@ -4081,32 +4357,75 @@ namespace FireflyPet
                     for (int i = lines.Length - 1; i >= (start > 0 ? 1 : 0); i--) // 截断的第一行不完整，跳过
                     {
                         string l = lines[i];
-                        int u = l.LastIndexOf("\"usage\":{", StringComparison.Ordinal);
-                        if (u < 0 || l.IndexOf("\"type\":\"assistant\"", StringComparison.Ordinal) < 0) continue;
-                        if (l.IndexOf("\"isSidechain\":true", StringComparison.Ordinal) >= 0) continue;
-                        string us = l.Substring(u);
-                        long sum = Tok(us, "input_tokens") + Tok(us, "cache_creation_input_tokens") + Tok(us, "cache_read_input_tokens") + Tok(us, "output_tokens");
-                        if (sum > 0) return sum;
+                        if (l.IndexOf("usage", StringComparison.Ordinal) < 0) continue;
+                        var um = RxUsage.Matches(l);
+                        if (um.Count == 0 || !RxAssistantType.IsMatch(l)) continue;
+                        if (RxSidechainTrue.IsMatch(l)) continue;
+                        string us = l.Substring(um[um.Count - 1].Index);
+                        long sum = Tok(us, RxInputTok) + Tok(us, RxCacheCreateTok) + Tok(us, RxCacheReadTok) + Tok(us, RxOutputTok);
+                        if (sum > 0)
+                        {
+                            tokens = sum;
+                            var mm = RxModel.Match(l);
+                            if (mm.Success) model = mm.Groups[1].Value;
+                            return true;
+                        }
                     }
                 }
             }
             catch (Exception e) { if (!(e is FileNotFoundException || e is DirectoryNotFoundException)) Program.Log("读取上下文用量失败: " + e.Message); }
-            return 0;
+            return false;
         }
 
-        static long Tok(string s, string key)
+        // 从会话记录末尾往前找最后一条带 usage 的回复，加起来就是那一刻的上下文大小；读不到返回 0
+        public static long ContextTokens(string path)
         {
-            var m = System.Text.RegularExpressions.Regex.Match(s, "\"" + key + "\":(\\d+)");
+            long tokens; string model;
+            return TryReadContextUsage(path, out tokens, out model) ? tokens : 0;
+        }
+
+        static long Tok(string s, System.Text.RegularExpressions.Regex rx)
+        {
+            var m = rx.Match(s);
             long v;
             return m.Success && long.TryParse(m.Groups[1].Value, out v) ? v : 0;
         }
 
+        long SessionCtxLimit(Session s)
+        {
+            if (cfg.ContextWindow > 0) return cfg.ContextWindow;
+            return s.CtxLimit > 0 ? s.CtxLimit : ContextWindow(s.CtxTokens);
+        }
+
         void RefreshCtx(Session s, bool talk)
         {
-            long t = ContextTokens(s.Transcript);
-            if (t <= 0) return;
+            string path = s.Transcript;
+            if (string.IsNullOrEmpty(path)) return;
+            int gen = s.CtxGen;
+            long cfgWin = cfg.ContextWindow > 0 ? cfg.ContextWindow : 0;
+            if (!asyncCtx)
+            {
+                long t; string model;
+                if (TryReadContextUsage(path, out t, out model) && t > 0)
+                    ApplyCtxResult(s, gen, t, ResolveContextWindow(t, model, cfgWin), talk);
+                return;
+            }
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                long t; string model;
+                if (!TryReadContextUsage(path, out t, out model) || t <= 0) return;
+                long limit = ResolveContextWindow(t, model, cfgWin);
+                try { Dispatcher.BeginInvoke(new Action(() => ApplyCtxResult(s, gen, t, limit, talk))); }
+                catch { }
+            });
+        }
+
+        void ApplyCtxResult(Session s, int gen, long t, long limit, bool talk)
+        {
+            if (t <= 0 || s.CtxGen != gen) return;
             s.CtxTokens = t;
-            int used = CtxPercent(t);
+            s.CtxLimit = limit;
+            int used = CtxPercentFor(t, SessionCtxLimit(s));
             if (used < 50) s.CtxWarned = false;
             else if (used >= 80 && !s.CtxWarned && talk && cfg.CtxBar)
             {
@@ -4121,7 +4440,7 @@ namespace FireflyPet
             {
                 var w = ctxWarnSession; ctxWarnSession = null;
                 Overlay("waiting", 1);
-                Say(ProjectTag(w) + "这个会话的上下文已经用了 " + CtxPercent(w.CtxTokens) + "%，快装满啦。告一段落时可以 /compact 一下，或者开个新会话～", 2, 8000);
+                Say(ProjectTag(w) + "这个会话的上下文已经用了 " + CtxPercentFor(w.CtxTokens, SessionCtxLimit(w)) + "%，快装满啦。告一段落时可以 /compact 一下，或者开个新会话～", 2, 8000);
             }
         }
 
@@ -4707,7 +5026,7 @@ namespace FireflyPet
                 .Select(x => new[]
                 {
                     FormatProject(x, true),
-                    StateName(x) + (x.CtxTokens > 0 ? " · 上下文 " + CtxPercent(x.CtxTokens) + "%" : ""),
+                    StateName(x) + (x.CtxTokens > 0 ? " · 上下文 " + CtxPercentFor(x.CtxTokens, SessionCtxLimit(x)) + "%" : ""),
                     x.State == "running" && x.PromptAt.HasValue ? "已 " + Elapsed(now - x.PromptAt.Value) : Ago(now - x.Last),
                     x.State,
                     x.App ?? "",
