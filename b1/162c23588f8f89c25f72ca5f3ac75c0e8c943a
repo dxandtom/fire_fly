@@ -1,0 +1,16 @@
+integrations/antigravity-hook.cjs
+  h_f7f0ea5d4240cc 11-18,30-48,50,53,55-70,73,106-308,394-398,458-483,485-488,493-504,510-563,570-591,594,597,604,607,610,616,623-626,629-685,687-688,694-741,743-749,757-775,788,797
+tests/t_integrations.js
+  h_f7f0ea5d4240cc 36-40,84,184,193-457,459,462,652-654
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "b1162c23588f8f89c25f72ca5f3ac75c0e8c943a",
+  "prompts": {},
+  "humans": {
+    "h_f7f0ea5d4240cc": {
+      "author": "dxandtom <x7730716@gmail.com>"
+    }
+  }
+}
