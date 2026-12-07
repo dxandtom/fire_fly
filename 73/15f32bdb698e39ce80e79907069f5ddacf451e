@@ -1,0 +1,19 @@
+plugins/firefly-pet/.claude-plugin/plugin.json
+  s_1d1407e19a261b::t_3ffd6c947e199c 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "7315f32bdb698e39ce80e79907069f5ddacf451e",
+  "prompts": {},
+  "sessions": {
+    "s_1d1407e19a261b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "36660e15-10a6-4884-892d-dc36c8251434",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "dxandtom <x7730716@gmail.com>"
+    }
+  }
+}
