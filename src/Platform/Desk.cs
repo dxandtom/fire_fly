@@ -284,6 +284,13 @@ namespace FireflyPet
             return true;
         }
 
+        // Win11 置顶自愈：温和拉回顶层，不抢焦点、不改变位置与尺寸
+        public static bool EnsureTopmostNoActivate(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return false;
+            return SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+
         [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int attr, out RECT r, int size);
         [DllImport("dwmapi.dll", EntryPoint = "DwmGetWindowAttribute")] static extern int DwmGetCloaked(IntPtr h, int attr, out int v, int size);
         [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
@@ -300,6 +307,9 @@ namespace FireflyPet
         [DllImport("kernel32.dll")] static extern int GetCurrentThreadId();
         const int GW_OWNER = 4, SW_RESTORE = 9, MONITOR_DEFAULTTONEAREST = 2, KEYEVENTF_KEYUP = 2;
         const byte VK_MENU = 0x12;
+        static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+        const uint SWP_NOSIZE = 0x0001, SWP_NOMOVE = 0x0002, SWP_NOACTIVATE = 0x0010;
+        [DllImport("user32.dll", SetLastError = true)] static extern bool SetWindowPos(IntPtr h, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
         [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr l);
         [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr h, out int pid);
         [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);

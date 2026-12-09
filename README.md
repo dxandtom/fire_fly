@@ -27,9 +27,19 @@ Windows 上安装并启动一次流萤后，在本仓库根目录运行 `python 
 
 ## 在 Antigravity 中使用
 
-Windows 上安装并启动一次流萤后，在本仓库根目录运行 `python integrations/install-antigravity.py`（卸载加 `--uninstall`）。需要 Node.js 执行桥接脚本，请保留仓库目录。安装器会备份 `~/.gemini/config/hooks.json` 并写入 `firefly-pet` 生命周期钩子，新开一个 Antigravity 会话即可生效。
+Windows 上安装并启动一次流萤后，在本仓库根目录运行 `python integrations/install-antigravity.py`（卸载加 `--uninstall`；如需同时在 `call_mcp_tool` 开始时实时显示长耗时 MCP 调用，可附加 `--with-mcp-pretool`）。需要 Node.js 执行桥接脚本，请保留仓库目录。安装器会备份 `~/.gemini/config/hooks.json` 并写入 `firefly-pet` 生命周期钩子，新开一个 Antigravity 会话即可生效。
 
-会话开始、发送消息、全量工具调用（含测试/编译命令识别、文件修改与命令计数、子代理绕飞萤火、出错反馈）和任务完成/失败事件直写事件流（单次 <5ms），共用现有桌宠与成长数据。多会话和会话一览以 `[AGY·项目]` 标识项目，支持 Antigravity 前台工作时长统计与点击桌宠/会话一览精准切回 Antigravity 窗口。为避免干预 Antigravity 的权限审批流程，不拦截 `PreToolUse`。
+会话开始、发送消息、全量工具调用（全 5 个事件均显式携带 `--event <EventName>`；`PreToolUse` 默认仅挂载 `ask_question|invoke_subagent` 以实时招手唤人，可选 `--with-mcp-pretool` 额外挂载 `call_mcp_tool`，仅对 `agy-model-router_agy-model-router` 的纯只读工具 `router_health`、`codex_router_models` 返回 `allow`，其余 MCP 工具含 `codex_router_exec`/`resume`/`review`、`vl_read_image` 上报状态提示但返回 `ask`，仍尊重用户 Always Allow 缓存；MCP 摘要仅提取低敏元信息 `title`/`summary`/`description`/`task` 或 `title`/`name`/`action`，`vl_read_image` 仅记录文件名，不落盘原始 `prompt`/`query`；`PostToolUse` 含测试/编译命令识别、文件修改与命令计数、子代理绕飞萤火、出错反馈）和任务完成/失败事件直写事件流（单次 <5ms），共用现有桌宠与成长数据。多会话和会话一览以 `[AGY·项目]` 标识项目，支持 Antigravity 前台工作时长统计与点击桌宠/会话一览精准切回 Antigravity 窗口。
+
+## v1.8.0 主要更新
+
+- **三端上下文用量解析与悬停提示**：统一支持 Claude Code、Antigravity（`PLANNER_RESPONSE`，`gemini-*` 默认 1M 窗口）与 Codex（`token_count`，剥离 `\\?\` 扩展路径前缀并采用 `model_context_window`）；悬停桌宠状态行在活跃会话存在 token 记录时直接追加 `· 上下文 XX%`。
+- **Antigravity 实时 `PreToolUse` 与并发加固**：全 5 个事件均携带 `--event <EventName>`；`PreToolUse` 默认仅挂载 `ask_question|invoke_subagent`，可选 `--with-mcp-pretool` 额外挂载 `call_mcp_tool`（仅 `agy-model-router_agy-model-router` 的纯只读工具 `router_health`、`codex_router_models` 返回 `allow`，其余 MCP 工具含 `codex_router_exec`/`resume`/`review`、`vl_read_image` 上报状态提示并返回 `ask`，仍尊重用户 Always Allow 缓存）；MCP 摘要仅提取低敏元信息（Codex 路由工具取 `title`/`summary`/`description`/`task`，其他 MCP 工具取 `title`/`name`/`action`，`vl_read_image` 仅记录文件名，不落盘原始 `prompt`/`query`）；状态文件迁至独立临时子目录并按子会话 ID 原子登记，消除多子代理并发竞态。
+- **重要气泡短队列与悬停暂停**：`importance >= 1` 的非 sticky 消息支持最多 3 条短队列并自动去重，工具动态不顶掉重要提示；悬停气泡自动暂停倒计时并在 `ToolTip` 显示全文，移开后至少保留 800ms。
+- **`waiting` 琥珀脉冲边框与自定义 `.wav` 提示音**：等待确认时脚下徽章柔和琥珀色呼吸（预冻结 12 档画刷，零 `Opacity` 动画）；开启提示音后可按白名单在程序目录 `assets/` 下放置 `waiting.wav`、`complete.wav`、`fail.wav`（单个不超过 2 MB），`waiting.wav` 缺失/无效时回退系统 `Asterisk`，其余静默。
+- **右键菜单分层与 `config.json` 安全热重载**：次级项折叠进「外观与显示」与「启动与跟随」子菜单，新增「编辑 config.json…」（显式 `notepad.exe` 无 shell 启动）；外部保存后 300ms 防抖自动校验并热重载（`Config.Sanitize()` 限幅并拦截精灵表路径穿越，非法 JSON 保留旧配置）。
+- **Win11 置顶自愈与陪伴报告按端统计**：窗口可见且未全屏隐藏时，切入 `waiting` / `review` 会以 `SWP_NOACTIVATE` 温和拉回顶层；`stats.json` 新增向后兼容的 `ByApp*` 字段并在陪伴报告中展示各端任务与工具分布。
+- **多端生命周期跟随与稳定性修复**：`--watch` / 跟随退出覆盖 Claude / Antigravity / Codex 桌面端（保留 `FollowClaude` 配置键名）；空闲稳态降帧至 120ms，补齐事件临时文件锁定时截断防重、`FileSystemWatcher` 异常自愈、通知来源会话锁定与单会话 `review` 消标。
 
 ## 小功能
 
@@ -51,7 +61,7 @@ Windows 上安装并启动一次流萤后，在本仓库根目录运行 `python 
   - 玩耍得的经验每天最多 10 点。
 - **自定义台词**：右键「陪她玩 → 编辑我的台词…」会用记事本打开 `~/.claude/firefly-pet/lines.txt`，在 `[摸头]`、`[完成]`、`[连戳]` 下面每行写一句。保存后几秒内生效，你写的和自带的各占一半机会。
 - **连戳会躲开**：今天摸头的经验拿满（20 次）以后，2.5 秒内再连点她 5 下，她嘟囔一句，往远离鼠标的方向跑开。还在加经验的时候她乐意被摸，怎么点都不躲。
-- **提示音**：右键「提醒、声音与节日 → 提示音」开启后，等你确认时轻响一声（默认关闭）。
+- **提示音与等待呼吸边**：等待确认时脚下徽章呈现柔和琥珀色脉冲呼吸边框。右键「提醒、声音与节日 → 提示音（确认 / 完成 / 失败）」开启后（默认关闭），优先播放安装目录 `assets\` 下的自定义 `waiting.wav`、`complete.wav`、`fail.wav`（单个需 `<= 2 MB`）；`waiting.wav` 缺失或无效时回退系统提示音，`complete.wav` / `fail.wav` 缺失时静默。
 - **全屏时自动隐藏**：看视频、放幻灯片、玩游戏时自动藏起来，退出全屏后回来（右键可关闭）。
 - **系统通知**：她被隐藏、被全屏挡住、或者你超过 1 分钟没碰电脑时，需要授权、任务完成、请求失败会弹 Windows 通知；点通知跳回 Claude（右键可关闭）。右键「提醒与声音 → 发一条测试通知」可以马上看看通知能不能弹出来；没弹的话检查 Windows 的通知设置和勿扰模式。
 - **卡住提醒**：工作中超过 10 分钟没有任何动静，她会问一句是不是卡住了。
@@ -117,6 +127,8 @@ node build.js        # 编译 src/**/*.cs → plugins/firefly-pet/bin/FireflyPet
 - `t_time.ps1`：和 Claude 一起的时长：计时、间隔过滤、每日经验上限、只聊天的每日总结、换日。
 - `t_frames.ps1`：动画帧是独立位图，像素和从精灵表直接裁剪的结果逐字节一致；气泡淡入、飞出萤火时界面上没有半透明（Opacity）元素。
 - `t_report.ps1`：陪伴报告四个时段、窗口复用、悬停不消耗每日总结、会话一览关闭。
+- `t_core.ps1`：上下文解析（含三端格式与 `\\?\` 路径归一化）、`MiniJson`、事件刷盘防抖、空闲降帧、Watcher 自愈、长任务阈值与多端宿主检测。
+- `t_ux.ps1`：重要气泡短队列与悬停暂停、`waiting` 琥珀脉冲画刷冻结、`PlayCue` 白名单/路径穿越/2MB 上限、`StatusLine` 上下文百分比、`Config.Sanitize` 与 `TryReloadConfig` 热重载、Win11 置顶自愈、右键菜单分层与 `ByApp` 按端统计。
 - `mem_host.cs`：内存增长测量。用系统自带的 csc 编译后，在临时目录里加载一只测试桌宠，每 15 秒记一次私有内存并输出斜率（用 PowerShell 当宿主测不准，它自己每分钟就涨好几 MB）。模式里 `festive` 是节日飘雪 + 打节拍 + 彩色萤火一起开，`play` 是每 6 秒扔光球、每 40 秒开一局小游戏。模式后加 `-sw` 用软件渲染（和桌宠一致），不加就是显卡渲染，可以复现泄漏。编译和用法见文件开头。
 
 调试参数：`--demo` 自动演示全部动作，`--snap <目录>` 每秒把窗口截图存成 PNG，`--data <目录>` 使用另一份数据目录，`--test-hour <0-23>` 让每日总结按指定钟点判断，`--test-date <yyyy-MM-dd>` 让节日按指定日期判断（都不用改系统时间）。

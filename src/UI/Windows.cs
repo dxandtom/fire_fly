@@ -69,10 +69,51 @@ namespace FireflyPet
             {
                 string k = d.ToString("yyyy-MM-dd");
                 DayStat x;
-                if (k == st.Today) list.Add(new DayStat { Day = k, Completes = st.TodayCompletes, Tools = st.TodayTools, Prompts = st.TodayPrompts, ClaudeSeconds = st.TodayClaudeSeconds });
+                if (k == st.Today) list.Add(new DayStat
+                {
+                    Day = k, Completes = st.TodayCompletes, Tools = st.TodayTools, Prompts = st.TodayPrompts, ClaudeSeconds = st.TodayClaudeSeconds,
+                    ByAppCompletes = Stats.CloneAppMap(st.TodayByAppCompletes),
+                    ByAppTools = Stats.CloneAppMap(st.TodayByAppTools)
+                });
                 else list.Add(map.TryGetValue(k, out x) ? x : new DayStat { Day = k });
             }
             return list;
+        }
+
+        static void MergeAppMap(Dictionary<string, int> dst, Dictionary<string, int> src)
+        {
+            if (dst == null || src == null) return;
+            foreach (var kv in src)
+                Stats.AddAppCount(ref dst, kv.Key, kv.Value);
+        }
+
+        static string AppLabel(string key)
+        {
+            if (key == "antigravity") return "Antigravity";
+            if (key == "codex") return "Codex";
+            if (key == "claude") return "Claude";
+            return key;
+        }
+
+        internal static string FormatByAppLine(Dictionary<string, int> completes, Dictionary<string, int> tools)
+        {
+            var keys = new HashSet<string>(StringComparer.Ordinal);
+            if (completes != null) foreach (var kv in completes) if (kv.Value > 0) keys.Add(kv.Key);
+            if (tools != null) foreach (var kv in tools) if (kv.Value > 0) keys.Add(kv.Key);
+            if (keys.Count == 0) return "";
+            var ordered = keys
+                .OrderByDescending(k => completes != null && completes.ContainsKey(k) ? completes[k] : 0)
+                .ThenByDescending(k => tools != null && tools.ContainsKey(k) ? tools[k] : 0)
+                .ThenBy(k => k, StringComparer.Ordinal)
+                .ToList();
+            var parts = new List<string>(ordered.Count);
+            foreach (var k in ordered)
+            {
+                int c = completes != null && completes.ContainsKey(k) ? completes[k] : 0;
+                int t = tools != null && tools.ContainsKey(k) ? tools[k] : 0;
+                parts.Add(AppLabel(k) + " " + c + " 任务 / " + t + " 工具");
+            }
+            return "按端分布：" + string.Join(" · ", parts.ToArray());
         }
 
         static DateTime D(DayStat x) { return DateTime.ParseExact(x.Day, "yyyy-MM-dd", CultureInfo.InvariantCulture); }
@@ -160,6 +201,15 @@ namespace FireflyPet
                 sp.Children.Add(Text("今天摸了她 " + stats.TodayPats + " 次 · 最长连续陪伴 " + stats.BestStreak + " 天", 12.5, FontWeights.Normal, Ink, 4));
                 sp.Children.Add(Text(done == 0 ? "今天还没有完成的任务，慢慢来～" : done >= 10 ? "今天超级努力！记得早点休息～" : "今天也辛苦啦～", 12.5, FontWeights.SemiBold, Accent, 6));
             }
+            var appDone = new Dictionary<string, int>(StringComparer.Ordinal);
+            var appTools = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var d in days)
+            {
+                MergeAppMap(appDone, d.ByAppCompletes);
+                MergeAppMap(appTools, d.ByAppTools);
+            }
+            string byApp = FormatByAppLine(appDone, appTools);
+            if (byApp.Length > 0) sp.Children.Add(Text(byApp, 12, FontWeights.Normal, Muted, 4));
             Body.Children.Add(Card(sp));
 
             // 图表：本周按天、本月按天、今年按月
@@ -187,6 +237,8 @@ namespace FireflyPet
                 Body.Children.Add(Card(Bars(months, true)));
                 var tot = new StackPanel();
                 tot.Children.Add(Text("从 " + (stats.FirstMet ?? "") + " 认识到现在：一共完成 " + stats.Completes + " 个任务、发出 " + stats.Prompts + " 条消息、调用 " + stats.Tools + " 次工具、摸头 " + stats.Pats + " 次，一起工作了 " + Growth.Duration(stats.ClaudeSeconds), 12.5, FontWeights.Normal, Ink));
+                string totalByApp = FormatByAppLine(Stats.CloneAppMap(stats.ByAppCompletes), Stats.CloneAppMap(stats.ByAppTools));
+                if (totalByApp.Length > 0) tot.Children.Add(Text(totalByApp, 12, FontWeights.Normal, Muted, 4));
                 Body.Children.Add(Heading("认识以来"));
                 Body.Children.Add(Card(tot));
             }

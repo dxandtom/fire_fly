@@ -37,6 +37,7 @@ namespace FireflyPet
         void TriggerSquash(double sx, double sy, double durMs)
         {
             squashOn = true;
+            WakeFrameRate();
             squashStart = clock.Elapsed.TotalMilliseconds;
             squashDur = durMs;
             squashSx = sx;
@@ -132,6 +133,7 @@ namespace FireflyPet
         void Overlay(string name, int loops)
         {
             if (!Anims.ContainsKey(name) || loops <= 0) return;
+            WakeFrameRate();
             if (!overlay.HasValue)
             {
                 overlay = new KeyValuePair<string, int>(name, loops);
@@ -184,6 +186,7 @@ namespace FireflyPet
                 {
                     lookIdx = StepLook(lookIdx, 0, 2);
                     looking = true;
+                    WakeFrameRate();
                 }
                 else { looking = false; lookIdx = -1; }
                 return;
@@ -196,12 +199,16 @@ namespace FireflyPet
                 double center = lookIdx * 22.5, diff = Math.Abs(((ang - center) + 540) % 360 - 180);
                 if (diff < 14) targetIdx = lookIdx;
             }
-            if (lookIdx < 0) lookIdx = StepLook(0, targetIdx, 2);
-            else
+            if (lookIdx != targetIdx)
             {
-                int ringDiff = (targetIdx - lookIdx + 16) % 16;
-                if (ringDiff > 8) ringDiff -= 16;
-                lookIdx = StepLook(lookIdx, targetIdx, Math.Abs(ringDiff) >= 4 ? 2 : 1);
+                WakeFrameRate();
+                if (lookIdx < 0) lookIdx = StepLook(0, targetIdx, 2);
+                else
+                {
+                    int ringDiff = (targetIdx - lookIdx + 16) % 16;
+                    if (ringDiff > 8) ringDiff -= 16;
+                    lookIdx = StepLook(lookIdx, targetIdx, Math.Abs(ringDiff) >= 4 ? 2 : 1);
+                }
             }
             looking = true;
         }
@@ -265,6 +272,7 @@ namespace FireflyPet
 
         void Fireflies(int n)
         {
+            if (n > 0) WakeFrameRate();
             double now = clock.Elapsed.TotalMilliseconds;
             double k = Math.Max(scale, 0.6);
             for (int i = 0; i < n; i++)
@@ -316,6 +324,7 @@ namespace FireflyPet
         // 一个从 (x0,y0) 飘到 (x1,y1) 的小东西；完全由 30fps UpdateSparks 驱动（无 DoubleAnimation，不用 Opacity）
         void Particle(FrameworkElement e, Brush[] steps, double x0, double y0, double x1, double y1, double dur, double delay, bool easeOut, double swayAmp = 0, double gravity = 0)
         {
+            if (!away) WakeFrameRate();
             e.IsHitTestVisible = false;
             e.Visibility = Visibility.Hidden;
             Canvas.SetLeft(e, x0); Canvas.SetTop(e, y0);
@@ -474,11 +483,17 @@ namespace FireflyPet
         }
 
         // Lv.20 夜光：晚上 7 点到早上 6 点，身后亮起柔和的萤光（帧率无关指数平滑）
-        void UpdateGlow(DateTime t, double dt)
+        double NightGlowTarget(DateTime t)
         {
             int h = Program.TestHour >= 0 ? Program.TestHour : t.Hour;
-            bool on = (h >= 19 || h < 6) && curLevel >= Growth.GlowLevel;
-            double target = on ? 0.7 + 0.3 * Math.Sin(clock.Elapsed.TotalSeconds * 1.3) : 0;
+            if ((h < 19 && h >= 6) || curLevel < Growth.GlowLevel) return 0;
+            return 0.7 + 0.3 * Math.Sin(clock.Elapsed.TotalSeconds * 1.3);
+        }
+
+        void UpdateGlow(DateTime t, double dt)
+        {
+            double target = NightGlowTarget(t);
+            if (nightAlpha <= 0.001 && target == 0) return;
             if (Math.Abs(nightAlpha - target) <= 0.003) return;
             double k = 1.0 - Math.Exp(-Math.Max(dt, 0) / 500.0);
             nightAlpha = target == 0 && nightAlpha < 0.02 ? 0 : nightAlpha + (target - nightAlpha) * k;
@@ -496,6 +511,49 @@ namespace FireflyPet
             b.GradientStops.Add(new GradientStop(Fade(Color.FromArgb(0x22, 0x7F, 0xE6, 0xC8), a), 0.55));
             b.GradientStops.Add(new GradientStop(Color.FromArgb(0x00, 0x7F, 0xE6, 0xC8), 1));
             return b;
+        }
+
+        // waiting 态脚下徽章琥珀色呼吸边框：预冻结 12 档 SolidColorBrush（透明 → #F59E0B / #FBBF24），不使用 Opacity 动画
+        static readonly SolidColorBrush[] WaitRingBrushes = MakeWaitRingBrushes();
+        const double WaitRingPeriodMs = 1400.0;
+        int lastWaitRingIdx = -1;
+
+        static SolidColorBrush[] MakeWaitRingBrushes()
+        {
+            var arr = new SolidColorBrush[12];
+            for (int i = 0; i < arr.Length; i++)
+            {
+                double t = (double)i / (arr.Length - 1);
+                byte a = (byte)Math.Round(255.0 * t);
+                byte r = (byte)Math.Round(0xF5 + (0xFB - 0xF5) * t);
+                byte g = (byte)Math.Round(0x9E + (0xBF - 0x9E) * t);
+                byte b = (byte)Math.Round(0x0B + (0x24 - 0x0B) * t);
+                arr[i] = Growth.Frozen(Color.FromArgb(a, r, g, b));
+            }
+            return arr;
+        }
+
+        void UpdateWaitRing(string baseState)
+        {
+            if (badge == null) return;
+            if (baseState == "waiting")
+            {
+                double phase = (clock.Elapsed.TotalMilliseconds % WaitRingPeriodMs) / WaitRingPeriodMs;
+                double wave = 0.5 + 0.5 * Math.Sin(phase * Math.PI * 2.0);
+                int idx = (int)Math.Round(wave * (WaitRingBrushes.Length - 1));
+                if (idx < 0) idx = 0;
+                else if (idx >= WaitRingBrushes.Length) idx = WaitRingBrushes.Length - 1;
+                if (idx != lastWaitRingIdx)
+                {
+                    lastWaitRingIdx = idx;
+                    badge.BorderBrush = WaitRingBrushes[idx];
+                }
+            }
+            else if (lastWaitRingIdx != -1)
+            {
+                lastWaitRingIdx = -1;
+                badge.BorderBrush = BadgeBorderDefault;
+            }
         }
     }
 }

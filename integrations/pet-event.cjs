@@ -9,6 +9,8 @@ const { spawn } = require('node:child_process');
 const MAX_EVENTS_BYTES = 1024 * 1024;
 const KEEP_EVENTS_BYTES = 128 * 1024;
 const WAKE_COOLDOWN_MS = 60 * 1000;
+const DEFAULT_MAX_STDIN_BYTES = 4 * 1024 * 1024;
+const STDIN_CHUNK_BYTES = 64 * 1024;
 
 const TEST_RE = /\b(pytest|jest|vitest|mocha|phpunit|rspec|ctest|tox)\b|\b(go|cargo|dotnet|mvn|gradlew?|swift|deno|bun|mix|flutter)\s+test\b|\b(npm|pnpm|yarn)\s+(run\s+)?test|\bpython\S*\s+-m\s+(pytest|unittest)\b|\bmake\s+(test|check)\b|\bt_\w+\.ps1\b|\btests?[\\/][\w.\\/-]+\.(ps1|sh|py|js|ts)\b/i;
 const BUILD_RE = /\b(npm|pnpm|yarn)\s+(run\s+)?build\b|\b(cargo|go|dotnet|swift|zig)\s+build\b|\bmsbuild\b|\bmvn\s+(package|compile|install|verify)\b|\bgradlew?\s+(build|assemble)\b|\bcmake\s+--build\b|(^|[;&|(]\s*)make(\s|$)|\btsc\b|\bnode\s+build\.js\b|\bvite\s+build\b|\bnext\s+build\b|\bwebpack\b|\bcsc(\.exe)?\b/i;
@@ -19,11 +21,58 @@ try {
 } catch {}
 
 function sleepMs(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return;
   if (sleepArr) {
     try { Atomics.wait(sleepArr, 0, 0, ms); return; } catch {}
   }
   const end = Date.now() + ms;
   while (Date.now() < end) {}
+}
+
+function readStdinBounded(maxBytes = DEFAULT_MAX_STDIN_BYTES) {
+  const limit = (typeof maxBytes === 'number' && Number.isFinite(maxBytes) && maxBytes >= 0)
+    ? Math.floor(maxBytes)
+    : DEFAULT_MAX_STDIN_BYTES;
+  const bufSize = Math.max(1, Math.min(STDIN_CHUNK_BYTES, limit + 1));
+  const buf = Buffer.allocUnsafe(bufSize);
+  const chunks = [];
+  let total = 0;
+  let eagainRetries = 0;
+
+  while (true) {
+    const toRead = Math.min(bufSize, (limit - total) + 1);
+    let n;
+    try {
+      n = fs.readSync(0, buf, 0, toRead, null);
+    } catch (err) {
+      if (err && (err.code === 'EAGAIN' || err.code === 'EWOULDBLOCK') && eagainRetries < 50) {
+        eagainRetries++;
+        sleepMs(2);
+        continue;
+      }
+      if (err && err.code === 'EINTR' && eagainRetries < 50) {
+        eagainRetries++;
+        continue;
+      }
+      if (err && err.code === 'EOF') break;
+      return { ok: false, reason: 'read_error', raw: '' };
+    }
+    eagainRetries = 0;
+    if (n <= 0) break;
+    total += n;
+    if (total > limit) {
+      return { ok: false, reason: 'too_large', raw: '' };
+    }
+    chunks.push(Buffer.from(buf.subarray(0, n)));
+  }
+
+  try {
+    const combined = chunks.length === 0 ? Buffer.alloc(0) : Buffer.concat(chunks, total);
+    const raw = new TextDecoder('utf-8', { fatal: true }).decode(combined);
+    return { ok: true, reason: '', raw };
+  } catch {
+    return { ok: false, reason: 'invalid_utf8', raw: '' };
+  }
 }
 
 function defaultDataDir() {
@@ -34,20 +83,39 @@ function defaultExe() {
   return path.join(defaultDataDir(), 'app', 'FireflyPet.exe');
 }
 
+function safeToString(v) {
+  if (typeof v === 'string') return v;
+  if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'bigint') return String(v);
+  return '';
+}
+
 function strVal(obj, key) {
   if (!obj || typeof obj !== 'object') return '';
-  const v = obj[key];
-  return v == null ? '' : String(v);
+  if (!Object.prototype.hasOwnProperty.call(obj, key)) return '';
+  return safeToString(obj[key]);
 }
 
 function shortStr(v, n) {
-  const s = String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
+  const s = safeToString(v).replace(/[\u0000-\u001F\u007F]+/g, ' ').replace(/\s+/g, ' ').trim();
   return s.length > n ? s.slice(0, n - 1) + '…' : s;
+}
+
+function normalizeWinPath(p) {
+  if (typeof p !== 'string' || !p || p.includes('\0')) return '';
+  const uncRe = /^[\\/]{2}\?[\\/]UNC[\\/]/i;
+  if (uncRe.test(p)) {
+    const remainder = p.replace(uncRe, '').replace(/\//g, '\\');
+    if (!remainder || /^\\+$/.test(remainder)) return '';
+    return '\\\\' + remainder;
+  }
+  return p.replace(/^[\\/]{2}\?[\\/]/, '');
 }
 
 function baseName(p) {
   if (!p) return '';
-  const trimmed = String(p).replace(/[\\/]+$/, '');
+  const normalized = normalizeWinPath(safeToString(p));
+  if (!normalized) return '';
+  const trimmed = normalized.replace(/[\\/]+$/, '');
   const idx = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
   return idx >= 0 ? trimmed.slice(idx + 1) : trimmed;
 }
@@ -82,7 +150,7 @@ function toolDetail(tool, input) {
 
 function commandKind(cmd) {
   if (!cmd) return '';
-  const s = String(cmd);
+  const s = safeToString(cmd);
   if (TEST_RE.test(s)) return 'test';
   if (BUILD_RE.test(s)) return 'build';
   return '';
@@ -96,7 +164,7 @@ function buildEvent(record, tsMs) {
     ev,
     sid: strVal(d, 'session_id').slice(0, 36),
   };
-  const cwd = strVal(d, 'cwd');
+  const cwd = normalizeWinPath(strVal(d, 'cwd'));
   if (cwd) rec.cwd = baseName(cwd);
   const app = strVal(d, 'app');
   if (app) rec.app = app;
@@ -132,13 +200,22 @@ function buildEvent(record, tsMs) {
   const reason = strVal(d, 'reason');
   if (reason) rec.reason = reason;
   if (d.error != null && d.error !== '') {
-    const errText = typeof d.error === 'string' ? d.error : JSON.stringify(d.error);
+    let errText = '';
+    if (typeof d.error === 'string') {
+      errText = d.error;
+    } else {
+      try {
+        errText = JSON.stringify(d.error) || '';
+      } catch {
+        errText = safeToString(d.error);
+      }
+    }
     const shortErr = shortStr(errText, 60);
     if (shortErr) rec.error = shortErr;
   }
   const agent = strVal(d, 'agent_type');
   if (agent) rec.agent = agent;
-  const tp = strVal(d, 'transcript_path');
+  const tp = normalizeWinPath(strVal(d, 'transcript_path'));
   if ((ev === 'Stop' || ev === 'SessionStart') && tp) rec.tp = tp;
   return rec;
 }
@@ -258,8 +335,14 @@ function appendEvents(records, options) {
 module.exports = {
   MAX_EVENTS_BYTES,
   KEEP_EVENTS_BYTES,
+  DEFAULT_MAX_STDIN_BYTES,
   defaultDataDir,
   defaultExe,
+  sleepMs,
+  readStdinBounded,
+  safeToString,
+  strVal,
+  normalizeWinPath,
   shortStr,
   baseName,
   toolDetail,

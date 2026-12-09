@@ -1,6 +1,5 @@
 // Codex sends one event on stdin. Write directly to events.jsonl (<5ms).
-const fs = require('node:fs');
-const { appendEvents, defaultExe, baseName } = require('./pet-event.cjs');
+const { appendEvents, defaultExe, baseName, normalizeWinPath, readStdinBounded } = require('./pet-event.cjs');
 
 const STRING_FIELDS = [
   'hook_event_name',
@@ -16,12 +15,16 @@ const STRING_FIELDS = [
 
 function forward(event, exe, data) {
   const ev = (event && typeof event === 'object') ? event : {};
+  const rawCwd = typeof ev.cwd === 'string' ? normalizeWinPath(ev.cwd) : '';
   const record = {
-    cwd: baseName(ev.cwd || '') || '会话',
+    cwd: baseName(rawCwd) || '会话',
     app: 'codex',
   };
   for (const key of STRING_FIELDS) {
-    if (typeof ev[key] === 'string' && ev[key] !== '') record[key] = ev[key];
+    if (typeof ev[key] === 'string' && ev[key] !== '') {
+      const val = key === 'transcript_path' ? normalizeWinPath(ev[key]) : ev[key];
+      if (val) record[key] = val;
+    }
   }
   if (ev.error != null && ev.error !== '') record.error = ev.error;
   if (ev.tool_input && typeof ev.tool_input === 'object') {
@@ -39,11 +42,16 @@ function forward(event, exe, data) {
 
 if (require.main === module) {
   try {
-    const raw = fs.readFileSync(0, 'utf8');
-    const event = raw.trim() ? JSON.parse(raw) : {};
-    if (!forward(event, defaultExe())) process.exitCode = 1;
+    const input = readStdinBounded();
+    if (input.ok) {
+      const trimmed = input.raw.trim();
+      const event = trimmed ? JSON.parse(trimmed) : {};
+      if (event && typeof event === 'object' && !Array.isArray(event)) {
+        forward(event, defaultExe());
+      }
+    }
   } catch {
-    process.exitCode = 1;
+    // Fail silently with exit code 0 to avoid breaking Codex hooks.
   }
 }
 

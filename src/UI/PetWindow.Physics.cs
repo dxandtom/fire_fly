@@ -25,14 +25,36 @@ namespace FireflyPet
 {
     public partial class PetWindow : Window
     {
+        double ReadCachedDipX() { return Interlocked.CompareExchange(ref cachedDipScaleX, 0, 0); }
+        double ReadCachedDipY() { return Interlocked.CompareExchange(ref cachedDipScaleY, 0, 0); }
+
         void RefreshDipScale()
         {
             var src = PresentationSource.FromVisual(this);
             if (src != null && src.CompositionTarget != null)
             {
                 var m = src.CompositionTarget.TransformFromDevice;
-                if (m.M11 > 0) cachedDipScaleX = m.M11;
-                if (m.M22 > 0) cachedDipScaleY = m.M22;
+                bool ok = false;
+                if (m.M11 > 0 && !double.IsNaN(m.M11) && !double.IsInfinity(m.M11))
+                {
+                    Interlocked.Exchange(ref cachedDipScaleX, m.M11);
+                    ok = true;
+                }
+                if (m.M22 > 0 && !double.IsNaN(m.M22) && !double.IsInfinity(m.M22))
+                    Interlocked.Exchange(ref cachedDipScaleY, m.M22);
+                if (ok) return;
+            }
+            IntPtr hdc = GetDC(IntPtr.Zero);
+            if (hdc != IntPtr.Zero)
+            {
+                try
+                {
+                    int dpiX = GetDeviceCaps(hdc, LOGPIXELSX);
+                    int dpiY = GetDeviceCaps(hdc, LOGPIXELSY);
+                    if (dpiX > 0) Interlocked.Exchange(ref cachedDipScaleX, 96.0 / dpiX);
+                    if (dpiY > 0) Interlocked.Exchange(ref cachedDipScaleY, 96.0 / dpiY);
+                }
+                finally { ReleaseDC(IntPtr.Zero, hdc); }
             }
         }
 
@@ -40,9 +62,11 @@ namespace FireflyPet
         {
             POINT p;
             GetCursorPos(out p);
-            if (cachedDipScaleX <= 0) RefreshDipScale();
-            double kx = cachedDipScaleX > 0 ? cachedDipScaleX : 1;
-            double ky = cachedDipScaleY > 0 ? cachedDipScaleY : kx;
+            double kx = ReadCachedDipX();
+            if (kx <= 0) { RefreshDipScale(); kx = ReadCachedDipX(); }
+            double ky = ReadCachedDipY();
+            if (kx <= 0) kx = 1;
+            if (ky <= 0) ky = kx;
             return new Point(p.X * kx, p.Y * ky);
         }
 
@@ -67,12 +91,14 @@ namespace FireflyPet
             walkTarget = Math.Max(minX, Math.Min(maxX, Left + dist));
             if (Math.Abs(walkTarget - Left) < 30) { nextWander = t.AddSeconds(20); return; }
             walking = true;
+            WakeFrameRate();
         }
 
         // ------------------------------------------------------------ 鼠标
 
         void OnDown(object sender, MouseButtonEventArgs e)
         {
+            WakeFrameRate();
             pressed = true; dragging = false;
             dragTrail.Clear(); throwing = false; throwGrounded = false; perchReturning = false;
             pressCursor = CursorDip();
@@ -86,7 +112,7 @@ namespace FireflyPet
         {
             if (!pressed) return;
             Point c = CursorDip();
-            if (!dragging && (c - pressCursor).Length > 4) { dragging = true; walking = false; }
+            if (!dragging && (c - pressCursor).Length > 4) { dragging = true; walking = false; WakeFrameRate(); }
             if (!dragging) return;
             Left = pressWin.X + c.X - pressCursor.X;
             Top = pressWin.Y + c.Y - pressCursor.Y;
@@ -114,15 +140,17 @@ namespace FireflyPet
 
         void OnEnter(object sender, MouseEventArgs e)
         {
+            WakeFrameRate();
             if (pressed || DateTime.Now < hoverCooldown) return;
             hoverCooldown = DateTime.Now.AddSeconds(6);
             string b = BaseState();
             if ((b == "idle" || b == "review") && !overlay.HasValue) Overlay("jumping", 1);
-            if (!bubbleSticky && DateTime.Now >= bubbleUntil) Say(StatusLine(), 0, 2500, true); // 每日总结只在点她时说，悬停不抢
+            if (!bubbleSticky && !bubbleHover && bubbleQueue.Count == 0 && DateTime.Now >= bubbleUntil) Say(StatusLine(), 0, 2500, true); // 每日总结只在点她时说，悬停不抢
         }
 
         void OnClick()
         {
+            WakeFrameRate();
             string b = BaseState();
             if (b == "review" || b == "waiting")
             {
@@ -133,9 +161,9 @@ namespace FireflyPet
                 int r = Desk.FocusNotFound;
                 try { r = Desk.FocusApp(app, proj); } catch (Exception e) { Program.Log("切换到 " + appName + " 失败: " + e.Message); }
                 bool jumped = r == Desk.FocusOk;
-                if (b == "review") foreach (var s in sessions.Values) if (s.State == "review") s.State = "idle";
+                if (b == "review" && target != null && target.State == "review") target.State = "idle";
                 Overlay("waving", 1);
-                bubbleSticky = false; // 你已经点过来了，"需要你确认"的常驻气泡可以收起
+                bubbleSticky = false; stickySid = ""; // 你已经点过来了，"需要你确认"的常驻气泡可以收起
                 if (r == Desk.FocusFlashed) Say("任务栏里闪的那个就是 " + appName + "，点它过去吧～", 1, 4000, true);
                 else if (b == "review") Say(jumped ? "带你回去看看～" : "嗯，交给你检查啦～", 1, 2500, true);
                 else Say(jumped ? "就在这里，等你确认～" : "那边在等你确认哦～", 1, 2500, true);
@@ -185,6 +213,7 @@ namespace FireflyPet
             double target = Math.Max(minX, Math.Min(maxX, Left + dir * dist));
             if (Math.Abs(target - Left) < 60) target = Math.Max(minX, Math.Min(maxX, Left - dir * dist)); // 那边是屏幕边，往另一边跑
             walkTarget = target; walking = true; dodging = true;
+            WakeFrameRate();
             return true;
         }
 
@@ -192,32 +221,22 @@ namespace FireflyPet
 
         double DipScale()
         {
-            if (cachedDipScaleX <= 0) RefreshDipScale();
-            return cachedDipScaleX > 0 ? cachedDipScaleX : 1;
+            double kx = ReadCachedDipX();
+            if (kx <= 0) { RefreshDipScale(); kx = ReadCachedDipX(); }
+            return kx > 0 ? kx : 1;
         }
 
-        // 按物理像素点获取该点所在显示器的 DIP 换算因子（96 / DPI），兼容混合 DPI 多屏；旧系统异常时回退 DipScale()
+        // 进程运行在 PROCESS_SYSTEM_DPI_AWARE (1)，全屏统一返回系统 DipScale()（保留原方法名兼容反射调用）
         double DipScaleAt(int px, int py)
         {
-            try
-            {
-                IntPtr mon = MonitorFromPoint(new POINT { X = px, Y = py }, 2 /* MONITOR_DEFAULTTONEAREST */);
-                if (mon != IntPtr.Zero)
-                {
-                    uint dx, dy;
-                    if (GetDpiForMonitor(mon, 0 /* MDT_EFFECTIVE_DPI */, out dx, out dy) == 0 && dx > 0)
-                        return 96.0 / dx;
-                }
-            }
-            catch { }
             return DipScale();
         }
 
-        // 某个物理像素点所在显示器的工作区（按该显示器自身 DPI 换算成 DIP）
+        // 某个虚拟化屏幕像素点所在显示器的工作区（统一按系统 DipScale() 换算成 DIP）
         Rect WorkAreaAt(double px, double py)
         {
             int ix = (int)Math.Round(px), iy = (int)Math.Round(py);
-            double k = DipScaleAt(ix, iy);
+            double k = DipScale();
             var wa = WF.Screen.FromPoint(new SD.Point(ix, iy)).WorkingArea;
             return new Rect(wa.Left * k, wa.Top * k, wa.Width * k, wa.Height * k);
         }
@@ -251,6 +270,7 @@ namespace FireflyPet
             double cap = Math.Min(1, 3 / sp);
             throwVx = vx * cap; throwVy = vy * cap;
             throwing = true; throwGrounded = false; throwStart = DateTime.Now; walking = false;
+            WakeFrameRate();
             return true;
         }
 
@@ -306,7 +326,7 @@ namespace FireflyPet
         bool TryComputePerchPos(Rect r, out double left, out double top)
         {
             int px = (int)Math.Round(r.Left + r.Width / 2), py = (int)Math.Round(r.Top + 10);
-            double k = DipScaleAt(px, py);
+            double k = DipScale();
             var wa = WorkAreaAt(px, py);
             double side = (Width - spriteW) / 2;
             top = r.Top * k - (BubbleArea + spriteH * 0.96);
@@ -365,8 +385,10 @@ namespace FireflyPet
                         double tl, tt;
                         if (TryComputePerchPos(tr, out tl, out tt))
                         {
-                            if (Math.Abs(Left - tl) > 0.5) Left = tl;
-                            if (Math.Abs(Top - tt) > 0.5) Top = tt;
+                            bool moved = false;
+                            if (Math.Abs(Left - tl) > 0.5) { Left = tl; moved = true; }
+                            if (Math.Abs(Top - tt) > 0.5) { Top = tt; moved = true; }
+                            if (moved) { lastPerchMoveMs = clock.Elapsed.TotalMilliseconds; WakeFrameRate(); }
                             return;
                         }
                     }
@@ -392,10 +414,13 @@ namespace FireflyPet
                 double left, top;
                 if (TryComputePerchPos(r, out left, out top))
                 {
-                    if (!perched || fg != perchWnd) { walking = false; Overlay("jumping", 1); }
+                    bool newlyPerched = !perched || fg != perchWnd;
+                    if (newlyPerched) { walking = false; Overlay("jumping", 1); }
                     perched = true; perchWnd = fg;
-                    if (Math.Abs(Left - left) > 0.5) Left = left;
-                    if (Math.Abs(Top - top) > 0.5) Top = top;
+                    bool moved = newlyPerched;
+                    if (Math.Abs(Left - left) > 0.5) { Left = left; moved = true; }
+                    if (Math.Abs(Top - top) > 0.5) { Top = top; moved = true; }
+                    if (moved) { lastPerchMoveMs = clock.Elapsed.TotalMilliseconds; WakeFrameRate(); }
                     return;
                 }
             }

@@ -56,16 +56,51 @@ namespace FireflyPet
             string today = Program.Today.ToString("yyyy-MM-dd");
             if (stats.Today == today) return;
             // 把过去那天记进历史，成长手册画最近 7 天
-            if (!string.IsNullOrEmpty(stats.Today) && (stats.TodayCompletes > 0 || stats.TodayTools > 0 || stats.TodayPrompts > 0 || stats.TodayClaudeSeconds > 0))
+            if (!string.IsNullOrEmpty(stats.Today) && (stats.TodayCompletes > 0 || stats.TodayTools > 0 || stats.TodayPrompts > 0 || stats.TodayClaudeSeconds > 0 ||
+                (stats.TodayByAppCompletes != null && stats.TodayByAppCompletes.Count > 0) ||
+                (stats.TodayByAppTools != null && stats.TodayByAppTools.Count > 0)))
             {
                 if (stats.History == null) stats.History = new List<DayStat>();
                 string old = stats.Today;
                 stats.History.RemoveAll(x => x.Day == old);
-                stats.History.Add(new DayStat { Day = old, Completes = stats.TodayCompletes, Tools = stats.TodayTools, Prompts = stats.TodayPrompts, ClaudeSeconds = stats.TodayClaudeSeconds });
+                stats.History.Add(new DayStat
+                {
+                    Day = old, Completes = stats.TodayCompletes, Tools = stats.TodayTools, Prompts = stats.TodayPrompts, ClaudeSeconds = stats.TodayClaudeSeconds,
+                    ByAppCompletes = Stats.CloneAppMap(stats.TodayByAppCompletes),
+                    ByAppTools = Stats.CloneAppMap(stats.TodayByAppTools)
+                });
                 if (stats.History.Count > 400) stats.History.RemoveRange(0, stats.History.Count - 400); // 够画「今年」
             }
             stats.Today = today; stats.TodayCompletes = 0; stats.TodayPats = 0; stats.TodayPlayXp = 0; stats.TodayPrompts = 0; stats.TodayTools = 0; stats.TodayClaudeSeconds = 0;
+            stats.TodayByAppCompletes = new Dictionary<string, int>();
+            stats.TodayByAppTools = new Dictionary<string, int>();
             statsDirty = true; statsUrgent = true;
+        }
+
+        void RecordAppComplete(string app, bool today)
+        {
+            var all = stats.ByAppCompletes;
+            Stats.AddAppCount(ref all, app, 1);
+            stats.ByAppCompletes = all;
+            if (today)
+            {
+                var cur = stats.TodayByAppCompletes;
+                Stats.AddAppCount(ref cur, app, 1);
+                stats.TodayByAppCompletes = cur;
+            }
+        }
+
+        void RecordAppTool(string app, bool today)
+        {
+            var all = stats.ByAppTools;
+            Stats.AddAppCount(ref all, app, 1);
+            stats.ByAppTools = all;
+            if (today)
+            {
+                var cur = stats.TodayByAppTools;
+                Stats.AddAppCount(ref cur, app, 1);
+                stats.TodayByAppTools = cur;
+            }
         }
 
         static string AppDisplayName(string app)
@@ -106,14 +141,31 @@ namespace FireflyPet
         // 看不到她（隐藏、被全屏挡住、人走开了）时，弹一个系统通知
         DateTime lastNotify = DateTime.MinValue;
         string lastNotifyTitle = "";
-        void Notify(string title, string text)
+        string lastNotifyApp = "";
+        string lastNotifyProject = "";
+        void Notify(string title, string text, Session source = null)
         {
             if (!cfg.SystemNotify || tray == null) return;
             if (IsVisible && Desk.IdleSeconds() < 60) return;
             // 授权请求和对应的通知会接连到达，只弹一次；不同内容（比如紧接着"任务完成"）照常弹
             if (title == lastNotifyTitle && (DateTime.Now - lastNotify).TotalSeconds < 5) return;
             lastNotify = DateTime.Now; lastNotifyTitle = title;
+            lastNotifyApp = source != null ? (source.App ?? "") : "";
+            lastNotifyProject = source != null ? (source.Project ?? "") : "";
             ShowToast(title, text);
+        }
+
+        void ResolveNotifyTarget(out string app, out string project)
+        {
+            if (!string.IsNullOrEmpty(lastNotifyApp) || !string.IsNullOrEmpty(lastNotifyProject))
+            {
+                app = lastNotifyApp ?? "";
+                project = lastNotifyProject ?? "";
+                return;
+            }
+            var t = TargetSession(null);
+            app = t != null ? (t.App ?? "") : "";
+            project = t != null ? (t.Project ?? "") : "";
         }
 
         void ShowToast(string title, string text)
@@ -150,7 +202,7 @@ namespace FireflyPet
 
         void AnnounceFeats()
         {
-            if (bubbleSticky || DateTime.Now < bubbleUntil) return;
+            if (bubbleSticky || bubbleHover || bubbleQueue.Count > 0 || DateTime.Now < bubbleUntil) return;
             if (featQueue.Count == 0)
             {
                 if (announce.Count > 0) { Overlay("jumping", 1); Fireflies(5); Say(announce.Dequeue(), 1, 6000, true); }
@@ -188,8 +240,12 @@ namespace FireflyPet
         static string Zh(string msg)
         {
             if (string.IsNullOrEmpty(msg)) return msg;
-            var m = System.Text.RegularExpressions.Regex.Match(msg, @"^Claude needs your permission to use (.+?)\.?$");
-            if (m.Success) return "要用 " + m.Groups[1].Value + "，需要你点一下允许～";
+            try
+            {
+                var m = System.Text.RegularExpressions.Regex.Match(msg, @"^Claude needs your permission to use (.+?)\.?$", System.Text.RegularExpressions.RegexOptions.None, RegexTimeout);
+                if (m.Success) return "要用 " + m.Groups[1].Value + "，需要你点一下允许～";
+            }
+            catch (System.Text.RegularExpressions.RegexMatchTimeoutException) { return msg; }
             if (msg.StartsWith("Claude is waiting for your input")) return "Claude 在等你回复～";
             if (msg.StartsWith("Claude Code needs your attention") || msg.StartsWith("Claude needs your attention")) return "Claude 需要你看一下～";
             if (msg.StartsWith("Claude Code login successful")) return "登录成功～";
@@ -205,7 +261,7 @@ namespace FireflyPet
         {
             double idle = Desk.IdleSeconds();
             if (idle >= 300) { activeSince = t; return; } // 离开过 5 分钟（含锁屏），算休息过了
-            if (!IsVisible || bubbleSticky || t < bubbleUntil || idle > 60 || dragging || throwing) return;
+            if (!IsVisible || bubbleSticky || bubbleHover || bubbleQueue.Count > 0 || t < bubbleUntil || idle > 60 || dragging || throwing) return;
             if (CheckAnniversary()) return;
             if (!cfg.BreakReminder) return;
 
@@ -270,16 +326,32 @@ namespace FireflyPet
             }
         }
 
+        static bool IsLongRunningTool(string tool)
+        {
+            if (string.IsNullOrEmpty(tool)) return false;
+            return tool.IndexOf("codex_router_", StringComparison.OrdinalIgnoreCase) >= 0
+                || tool.IndexOf("run_workflow", StringComparison.OrdinalIgnoreCase) >= 0
+                || string.Equals(tool, "Agent", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(tool, "Task", StringComparison.OrdinalIgnoreCase)
+                || tool.IndexOf("swarm", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
         void CheckStale(DateTime t)
         {
+            int baseStuckMin = cfg.StuckMinutes > 0 ? cfg.StuckMinutes : StuckMinutes;
+            int longStuckMin = Math.Max(baseStuckMin * 3, 30);
+            int hardRunningMin = Math.Max(60, longStuckMin + 5);
             List<string> staleKeys = null;
             foreach (var kv in sessions)
             {
                 var s = kv.Value;
                 double min = (t - s.Last).TotalMinutes;
                 if ((s.State == "failed" && min > 0.33) || (s.State == "review" && min > 20) ||
-                    ((s.State == "running" || s.State == "waiting") && min > 60))
+                    (s.State == "running" && min > hardRunningMin) || (s.State == "waiting" && min > 60))
+                {
                     s.State = "idle";
+                    s.Subagents = 0;
+                }
                 if (s.State == "idle" && min >= 24 * 60)
                 {
                     if (staleKeys == null) staleKeys = new List<string>();
@@ -295,25 +367,42 @@ namespace FireflyPet
             UpdateChip();
             curLevel = Growth.Level(stats.Xp);
             if (gamePoolReleaseAt > 0 && !gameOn && clock.Elapsed.TotalMilliseconds >= gamePoolReleaseAt) ReleaseGamePools();
-            foreach (var s in sessions.Values) if (s.Subagents > 0 && (t - s.Last).TotalMinutes > 10) s.Subagents = 0;
-            int stuckMin = cfg.StuckMinutes > 0 ? cfg.StuckMinutes : StuckMinutes;
             foreach (var kv in sessions)
             {
                 var s = kv.Value;
-                if (s.State != "running" || s.StuckWarned || (t - s.Last).TotalMinutes < stuckMin) continue;
+                double silentMin = (t - s.Last).TotalMinutes;
+                bool longTask = s.Subagents > 0 || IsLongRunningTool(s.LastTool);
+                int limitMin = longTask ? longStuckMin : baseStuckMin;
+                if (s.Subagents > 0 && silentMin > (s.State == "running" ? longStuckMin : 10))
+                    s.Subagents = 0;
+                if (s.State != "running" || s.StuckWarned || silentMin < limitMin) continue;
                 s.StuckWarned = true;
-                string msg = ProjectTag(s) + "已经 " + stuckMin + " 分钟没动静了，是在跑很久的命令，还是卡住了？去看看吧～";
+                string msg = longTask
+                    ? ProjectTag(s) + "后台任务跑了挺久，要去看一眼吗？（已 " + limitMin + " 分钟）"
+                    : ProjectTag(s) + "已经 " + limitMin + " 分钟没动静了，是在跑很久的命令，还是卡住了？去看看吧～";
                 Overlay("waiting", 1);
                 Say(msg, 1, 10000, true);
-                Notify("是不是卡住了？", msg);
+                Notify(longTask ? "后台任务耗时较长" : "是不是卡住了？", msg, s);
             }
             FlushDirtyStats(false);
         }
 
         // ------------------------------------------------------------ 事件
 
+        void DisposeEventWatcher()
+        {
+            var w = eventsWatcher;
+            eventsWatcher = null;
+            if (w != null)
+            {
+                try { w.EnableRaisingEvents = false; w.Error -= OnEventWatcherError; w.Dispose(); } catch { }
+            }
+        }
+
         void StartEventWatcher()
         {
+            if (isClosed) return;
+            DisposeEventWatcher();
             try
             {
                 Directory.CreateDirectory(Program.DataDir);
@@ -327,9 +416,42 @@ namespace FireflyPet
                 eventsWatcher.Changed += onEv;
                 eventsWatcher.Created += onEv;
                 eventsWatcher.Renamed += onRen;
+                eventsWatcher.Error += OnEventWatcherError;
                 eventsWatcher.EnableRaisingEvents = true;
             }
             catch (Exception e) { Program.Log("启动事件监听失败: " + e.Message); }
+        }
+
+        void OnEventWatcherError(object sender, ErrorEventArgs e)
+        {
+            if (isClosed || !ReferenceEquals(sender, eventsWatcher)) return;
+            var ex = e != null ? e.GetException() : null;
+            Program.Log("事件监听异常，准备重建: " + (ex != null ? ex.Message : "unknown"));
+            ScheduleRestartEventWatcher();
+        }
+
+        void ScheduleRestartEventWatcher()
+        {
+            if (isClosed || Interlocked.Exchange(ref watcherRestartPending, 1) != 0) return;
+            long lastTicks = Interlocked.Read(ref lastWatcherRestartUtc);
+            double elapsed = (DateTime.UtcNow.Ticks - lastTicks) / (double)TimeSpan.TicksPerMillisecond;
+            int delayMs = elapsed >= 2000 ? 0 : (int)Math.Ceiling(2000 - elapsed);
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                if (delayMs > 0) Thread.Sleep(delayMs);
+                try
+                {
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        Interlocked.Exchange(ref watcherRestartPending, 0);
+                        if (isClosed) return;
+                        Interlocked.Exchange(ref lastWatcherRestartUtc, DateTime.UtcNow.Ticks);
+                        StartEventWatcher();
+                        PollEvents();
+                    }));
+                }
+                catch { Interlocked.Exchange(ref watcherRestartPending, 0); }
+            });
         }
 
         void TriggerEventPoll()
@@ -346,16 +468,72 @@ namespace FireflyPet
             catch { Interlocked.Exchange(ref eventWatchPending, 0); }
         }
 
+        long processingConsumedOffset;
+        DateTime processingCreationUtc = DateTime.MinValue;
+
+        void ResetProcessingOffset()
+        {
+            processingConsumedOffset = 0;
+            processingCreationUtc = DateTime.MinValue;
+        }
+
         void PollEvents()
         {
             try
             {
                 if (!File.Exists(processingFile))
                 {
+                    ResetProcessingOffset();
                     if (!File.Exists(eventsFile) || new FileInfo(eventsFile).Length == 0) return;
                     File.Move(eventsFile, processingFile); // hook 之后会自动新建 events.jsonl
                 }
-                string text = File.ReadAllText(processingFile, Encoding.UTF8);
+                else if (new FileInfo(processingFile).Length == 0)
+                {
+                    ResetProcessingOffset();
+                    try { File.Delete(processingFile); } catch { return; }
+                    if (!File.Exists(eventsFile) || new FileInfo(eventsFile).Length == 0) return;
+                    File.Move(eventsFile, processingFile);
+                }
+                DateTime createdUtc = File.GetCreationTimeUtc(processingFile);
+                string text = null;
+                long endOffset = 0;
+                bool alreadyConsumed = false;
+                using (var fs = new FileStream(processingFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    long len = fs.Length;
+                    if (createdUtc != processingCreationUtc || len < processingConsumedOffset)
+                    {
+                        processingCreationUtc = createdUtc;
+                        processingConsumedOffset = 0;
+                    }
+                    if (len <= processingConsumedOffset)
+                    {
+                        alreadyConsumed = true;
+                    }
+                    else
+                    {
+                        if (processingConsumedOffset > 0)
+                            fs.Seek(processingConsumedOffset, SeekOrigin.Begin);
+                        int remain = (int)Math.Min(len - processingConsumedOffset, 8L * 1024 * 1024);
+                        var buf = new byte[remain];
+                        int readTotal = 0;
+                        while (readTotal < buf.Length)
+                        {
+                            int r = fs.Read(buf, readTotal, buf.Length - readTotal);
+                            if (r <= 0) break;
+                            readTotal += r;
+                        }
+                        endOffset = processingConsumedOffset + readTotal;
+                        int bomSkip = (processingConsumedOffset == 0 && readTotal >= 3 && buf[0] == 0xEF && buf[1] == 0xBB && buf[2] == 0xBF) ? 3 : 0;
+                        text = Encoding.UTF8.GetString(buf, bomSkip, readTotal - bomSkip);
+                    }
+                }
+                if (alreadyConsumed)
+                {
+                    ClearProcessingFile();
+                    return;
+                }
+                processingConsumedOffset = endOffset;
                 long nowMs = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds;
                 var batch = new List<Dictionary<string, object>>();
                 foreach (var line in text.Split('\n'))
@@ -371,14 +549,54 @@ namespace FireflyPet
                     Apply(d, ts, nowMs - ts < 10000);
                 }
                 FlushDirtyStats(false);
-                try { File.Delete(processingFile); } catch { }
+                ClearProcessingFile();
             }
             catch (IOException) { /* 文件正被 hook 占用，下次再读 */ }
             catch (Exception e) { Program.Log("读取事件失败: " + e); }
         }
 
+        void ClearProcessingFile()
+        {
+            try
+            {
+                File.Delete(processingFile);
+                ResetProcessingOffset();
+            }
+            catch (Exception ex)
+            {
+                if (ex is IOException || ex is UnauthorizedAccessException)
+                {
+                    try
+                    {
+                        using (new FileStream(processingFile, FileMode.Truncate, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete)) { }
+                        ResetProcessingOffset();
+                        Program.Log("删除事件临时文件被占用，已截断为 0 字节防重复入账: " + ex.Message);
+                    }
+                    catch (Exception te)
+                    {
+                        Program.Log("截断事件临时文件失败: " + te.Message);
+                    }
+                }
+                else
+                {
+                    Program.Log("删除事件临时文件失败: " + ex.Message);
+                }
+            }
+        }
+
+        void ReleaseWaitingBubble(string sid, bool recent, bool wasWaiting)
+        {
+            if (recent && wasWaiting && bubbleSticky && (string.IsNullOrEmpty(stickySid) || stickySid == sid))
+            {
+                bubbleSticky = false;
+                stickySid = "";
+                bubbleUntil = DateTime.Now.AddMilliseconds(400);
+            }
+        }
+
         void Apply(Dictionary<string, object> d, long ts, bool live)
         {
+            string prevBase = BaseState();
             string ev = Json.Str(d, "ev"), sid = Json.Str(d, "sid"), tool = Json.Str(d, "tool"), detail = Json.Str(d, "detail");
             DateTime when = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddMilliseconds(ts).ToLocalTime();
             if (ev == "SessionStart") endedSessions.Remove(sid);
@@ -397,6 +615,8 @@ namespace FireflyPet
             if (Json.Str(d, "app") != "") s.App = Json.Str(d, "app").ToLowerInvariant();
             if (Json.Str(d, "tp") != "") s.Transcript = Json.Str(d, "tp");
             if (fresh) s.StuckWarned = false;
+            if (live || fresh) WakeFrameRate();
+            bool wasWaiting = s.State == "waiting";
 
             switch (ev)
             {
@@ -418,31 +638,41 @@ namespace FireflyPet
                     if (today) stats.TodayPrompts++;
                     MarkActive(when);
                     if (recent) s.State = "running";
+                    ReleaseWaitingBubble(sid, recent, wasWaiting);
                     if (fresh) s.PromptAt = when;
-                    if (fresh) { s.Files.Clear(); s.Commands = 0; s.Subagents = 0; }
+                    if (fresh) { s.Files.Clear(); s.Commands = 0; s.Subagents = 0; s.LastTool = ""; }
                     GainXp(Growth.XpPrompt, live);
                     if (talk) Say("收到～让我想想…", 1, 2500);
                     break;
                 case "PreToolUse":
                     if (recent) s.State = "running";
+                    ReleaseWaitingBubble(sid, recent, wasWaiting);
+                    if (fresh && tool != "") s.LastTool = tool;
                     if (talk) Say(ToolText(tool, detail), 0, 3000);
                     if (talk) Beat();
                     break;
                 case "PostToolUse":
                     stats.Tools++;
                     if (today) stats.TodayTools++;
+                    RecordAppTool(s.App, today);
                     CountWork(s, tool, detail);
                     if (recent) s.State = "running";
+                    ReleaseWaitingBubble(sid, recent, wasWaiting);
+                    if (fresh) s.LastTool = null;
                     GainXp(Growth.XpTool, live);
                     if (talk && Json.Str(d, "kind") != "") ToolResult(Json.Str(d, "kind"), Json.Num(d, "fail") != 0);
                     break;
                 case "PostToolUseFailure":
                     stats.Tools++;
                     if (today) stats.TodayTools++;
+                    RecordAppTool(s.App, today);
                     CountWork(s, tool, detail);
                     if (recent) s.State = "running";
+                    ReleaseWaitingBubble(sid, recent, wasWaiting);
+                    if (fresh) s.LastTool = null;
+                    if (talk && DateTime.Now >= failOverlayCooldown) PlayCue("fail");
                     if (talk && Json.Str(d, "kind") != "") ToolResult(Json.Str(d, "kind"), true);
-                    else if (talk && DateTime.Now > failOverlayCooldown)
+                    else if (talk && DateTime.Now >= failOverlayCooldown)
                     {
                         failOverlayCooldown = DateTime.Now.AddSeconds(10);
                         Overlay("failed", 1);
@@ -455,8 +685,9 @@ namespace FireflyPet
                     {
                         Overlay("waving", 1);
                         Say(ProjectTag(s) + "需要你确认：" + ToolText(tool, detail), 2, 0);
+                        if (bubbleSticky) stickySid = sid;
                         Chime();
-                        Notify("需要你确认", ProjectTag(s) + ToolText(tool, detail));
+                        Notify("需要你确认", ProjectTag(s) + ToolText(tool, detail), s);
                     }
                     break;
                 case "Notification":
@@ -466,8 +697,9 @@ namespace FireflyPet
                     {
                         if (recent) s.State = "waiting";
                         string text = ProjectTag(s) + (Json.Str(d, "msg") == "" ? "需要你确认一下～" : Zh(Json.Str(d, "msg")));
-                        if (talk && !bubbleSticky) Say(text, 2, 0);
-                        if (talk) Notify("需要你确认", text);
+                        if (talk) Overlay("waving", 1);
+                        if (talk && !bubbleSticky) { Say(text, 2, 0); if (bubbleSticky) stickySid = sid; }
+                        if (talk) Notify("需要你确认", text, s);
                         if (talk) Chime();
                     }
                     else if (nt == "idle_prompt")
@@ -479,6 +711,7 @@ namespace FireflyPet
                 }
                 case "SubagentStart":
                     if (recent) { s.State = "running"; s.Subagents = Math.Min(s.Subagents + 1, 9); }
+                    ReleaseWaitingBubble(sid, recent, wasWaiting);
                     break;
                 case "SubagentStop":
                     if (s.Subagents > 0) s.Subagents--;
@@ -492,10 +725,14 @@ namespace FireflyPet
                 {
                     stats.Completes++;
                     if (today) stats.TodayCompletes++;
+                    RecordAppComplete(s.App, today);
                     MarkActive(when);
                     if (when.Hour < 5) Unlock("night_owl", live);
                     else if (when.Hour >= 5 && when.Hour < 8) Unlock("early_bird", live);
-                    if (recent) s.State = "review";
+                    string stopNt = Json.Str(d, "ntype");
+                    bool stopWaiting = stopNt == "permission_prompt" || stopNt == "elicitation_dialog";
+                    if (recent) s.State = stopWaiting ? "waiting" : "review";
+                    if (!stopWaiting) ReleaseWaitingBubble(sid, recent, wasWaiting);
                     if (recent && s.Transcript != "") RefreshCtx(s, talk);
                     var span = TimeSpan.Zero;
                     if (fresh && s.PromptAt.HasValue && when > s.PromptAt.Value)
@@ -504,16 +741,30 @@ namespace FireflyPet
                         if (span.TotalMinutes >= 30) Unlock("marathon", live);
                     }
                     string took = fresh ? WorkSummary(s, span) : "";
-                    if (fresh) { s.PromptAt = null; s.Subagents = 0; }
+                    if (fresh) { s.PromptAt = null; s.Subagents = 0; s.LastTool = ""; }
                     if (talk)
                     {
-                        Overlay("jumping", 1);
-                        string[] done = { "完成啦！来看看吧～", "做好了，要检查一下吗？", "搞定～等你验收哦。" };
-                        string doneText = ProjectTag(s) + MyLine("完成", done[rnd.Next(done.Length)]) + took;
-                        Say(doneText + "  +" + Growth.XpComplete + " XP", 1, 5000);
-                        Notify("任务完成", doneText);
-                        if (Growth.Level(stats.Xp) >= Growth.FirefliesLevel) Fireflies(7);
-                        if (Growth.Level(stats.Xp) >= Growth.TreasureLevel && rnd.NextDouble() < Treasures.Chance(span)) GiveTreasure();
+                        if (stopWaiting)
+                        {
+                            Overlay("waving", 1);
+                            string rawMsg = Json.Str(d, "msg");
+                            string waitText = ProjectTag(s) + (rawMsg == "" ? "需要你确认一下～" : Zh(rawMsg));
+                            Say(waitText, 2, 0);
+                            if (bubbleSticky) stickySid = sid;
+                            PlayCue("waiting");
+                            Notify("需要你确认", waitText, s);
+                        }
+                        else
+                        {
+                            Overlay("jumping", 1);
+                            string[] done = { "完成啦！来看看吧～", "做好了，要检查一下吗？", "搞定～等你验收哦。" };
+                            string doneText = ProjectTag(s) + MyLine("完成", done[rnd.Next(done.Length)]) + took;
+                            Say(doneText + "  +" + Growth.XpComplete + " XP", 1, 5000);
+                            PlayCue("complete");
+                            Notify("任务完成", doneText, s);
+                            if (Growth.Level(stats.Xp) >= Growth.FirefliesLevel) Fireflies(7);
+                            if (Growth.Level(stats.Xp) >= Growth.TreasureLevel && rnd.NextDouble() < Treasures.Chance(span)) GiveTreasure();
+                        }
                     }
                     GainXp(Growth.XpComplete, live);
                     statsUrgent = true;
@@ -522,23 +773,57 @@ namespace FireflyPet
                 case "StopFailure":
                     stats.Failures++;
                     if (recent) s.State = "failed";
+                    ReleaseWaitingBubble(sid, recent, wasWaiting);
                     s.Subagents = 0;
+                    if (fresh) s.LastTool = "";
                     if (talk)
                     {
                         string err = Json.Str(d, "error");
                         Say(ProjectTag(s) + "呜…请求失败了" + (err == "" ? "。" : "：" + err), 2, 6000);
-                        Notify("请求失败", ProjectTag(s) + (err == "" ? "请求失败了" : err));
+                        PlayCue("fail");
+                        Notify("请求失败", ProjectTag(s) + (err == "" ? "请求失败了" : err), s);
                     }
                     break;
                 case "SessionEnd":
                     sessions.Remove(sid);
                     endedSessions[sid] = DateTime.Now;
                     PruneEndedSessions(DateTime.Now);
+                    if (bubbleSticky && stickySid == sid)
+                    {
+                        bubbleSticky = false;
+                        stickySid = "";
+                        bubbleUntil = DateTime.Now.AddMilliseconds(400);
+                    }
                     if (talk) { Overlay("waving", 1); Say("下次见～", 1, 2500); }
                     break;
             }
+            string curBase = BaseState();
+            lastBaseState = curBase;
+            HealTopmostIfNeeded(prevBase, curBase);
             statsDirty = true;
             CheckFeats(live);
+        }
+
+        void HealTopmostIfNeeded(string prevBase, string curBase)
+        {
+            if (string.Equals(prevBase, curBase, StringComparison.Ordinal)) return;
+            if (curBase != "waiting" && curBase != "review") return;
+            if (!IsVisible || autoHidden) return;
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd == IntPtr.Zero) return;
+            try { if (cfg.HideInFullscreen && Desk.ForegroundFullscreen(hwnd)) return; }
+            catch (Exception e) { Program.Log("全屏检测失败: " + e.Message); }
+            EnsureTopmost();
+        }
+
+        void EnsureTopmost()
+        {
+            try
+            {
+                IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                if (hwnd != IntPtr.Zero) Desk.EnsureTopmostNoActivate(hwnd);
+            }
+            catch (Exception e) { Program.Log("置顶自愈失败: " + e.Message); }
         }
 
         // 记下这一轮改了哪些文件、跑了几条命令，完成时报给你
@@ -560,13 +845,270 @@ namespace FireflyPet
             return parts.Count == 0 ? "" : "（" + string.Join(" · ", parts.ToArray()) + "）";
         }
 
-        // 等你确认时轻响一声（右键「提醒与声音」里开启）
+        // 提示音（严格白名单映射到 assets\*.wav，<= 2MB；waiting 缺失/失败时回退 Asterisk，complete/fail 静默）
+        static readonly Dictionary<string, string> CueFiles = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            { "waiting", "waiting.wav" },
+            { "complete", "complete.wav" },
+            { "fail", "fail.wav" },
+        };
+        const long MaxCueBytes = 2L * 1024 * 1024;
+        const int MaxConfigBytes = 256 * 1024;
+        const double CueCooldownSeconds = 5.0;
+        readonly object cueLock = new object();
+        System.Media.SoundPlayer activeCuePlayer;
+        long cueSeq;
+        long cuePlayedSeq;
+        readonly HashSet<string> cueInFlight = new HashSet<string>(StringComparer.Ordinal);
         DateTime lastChime = DateTime.MinValue;
+        readonly Dictionary<string, DateTime> lastCueAt = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+
+        static bool TryReadBoundedBytes(FileStream fs, int maxBytes, out byte[] data)
+        {
+            data = null;
+            if (fs.Length < 0 || fs.Length > maxBytes) return false;
+            using (var ms = new MemoryStream((int)Math.Min(fs.Length, maxBytes)))
+            {
+                var buf = new byte[8192];
+                int total = 0;
+                while (true)
+                {
+                    int want = Math.Min(buf.Length, maxBytes - total + 1);
+                    int r = fs.Read(buf, 0, want);
+                    if (r <= 0) break;
+                    total += r;
+                    if (total > maxBytes) return false;
+                    ms.Write(buf, 0, r);
+                }
+                data = ms.ToArray();
+                return true;
+            }
+        }
+
+        static bool IsValidWaveHeader(byte[] data)
+        {
+            return data != null && data.Length >= 12
+                && data[0] == (byte)'R' && data[1] == (byte)'I' && data[2] == (byte)'F' && data[3] == (byte)'F'
+                && data[8] == (byte)'W' && data[9] == (byte)'A' && data[10] == (byte)'V' && data[11] == (byte)'E';
+        }
+
+        internal static string ResolveCuePath(string kind, string baseDir)
+        {
+            long len; DateTime mtime;
+            return ResolveCueFile(kind, baseDir, out len, out mtime);
+        }
+
+        static string ResolveCueFile(string kind, string baseDir, out long length, out DateTime mtimeUtc)
+        {
+            length = 0; mtimeUtc = DateTime.MinValue;
+            if (string.IsNullOrEmpty(kind) || string.IsNullOrEmpty(baseDir)) return null;
+            string fileName;
+            if (!CueFiles.TryGetValue(kind, out fileName)) return null;
+            try
+            {
+                string assetsDir = System.IO.Path.GetFullPath(System.IO.Path.Combine(baseDir, "assets"));
+                string full = ResolveAssetPath(fileName, baseDir);
+                if (full == null || !IsSafeFileUnderDir(full, assetsDir)) return null;
+                var fi = new FileInfo(full);
+                if (!fi.Exists || (fi.Attributes & UnsafeFileAttrs) != 0) return null;
+                if (fi.Length <= 0 || fi.Length > MaxCueBytes) return null;
+                length = fi.Length;
+                mtimeUtc = fi.LastWriteTimeUtc;
+                return full;
+            }
+            catch (Exception e)
+            {
+                Program.Log("校验提示音失败 (" + kind + "): " + e.Message);
+                return null;
+            }
+        }
+
+        static byte[] TryReadValidCueBytes(string kind, string baseDir)
+        {
+            string fileName;
+            if (string.IsNullOrEmpty(kind) || string.IsNullOrEmpty(baseDir) || !CueFiles.TryGetValue(kind, out fileName))
+                return null;
+            try
+            {
+                string assetsDir = System.IO.Path.GetFullPath(System.IO.Path.Combine(baseDir, "assets"));
+                string full = ResolveAssetPath(fileName, baseDir);
+                if (full == null || !IsSafeFileUnderDir(full, assetsDir)) return null;
+                using (var fs = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    if (fs.Length <= 0 || fs.Length > MaxCueBytes) return null;
+                    byte[] data;
+                    if (!TryReadBoundedBytes(fs, (int)MaxCueBytes, out data)) return null;
+                    if (!IsValidWaveHeader(data))
+                    {
+                        Program.Log("提示音文件头无效（非 RIFF/WAVE）：" + fileName);
+                        return null;
+                    }
+                    return data;
+                }
+            }
+            catch (Exception e)
+            {
+                Program.Log("读取提示音失败 (" + kind + "): " + e.Message);
+                return null;
+            }
+        }
+
+        bool IsCueInCooldownLocked(string kind, DateTime now)
+        {
+            if (kind == "waiting")
+                return (now - lastChime).TotalSeconds < CueCooldownSeconds;
+            DateTime prev;
+            return lastCueAt.TryGetValue(kind, out prev) && (now - prev).TotalSeconds < CueCooldownSeconds;
+        }
+
+        void RecordCuePlayedLocked(string kind, DateTime now)
+        {
+            if (kind == "waiting") lastChime = now;
+            lastCueAt[kind] = now;
+        }
+
+        void ResetChimeCooldown()
+        {
+            lock (cueLock)
+            {
+                lastChime = DateTime.MinValue;
+                lastCueAt.Remove("waiting");
+            }
+        }
+
+        bool PlayCue(string kind)
+        {
+            if (!cfg.Sound || isClosed || string.IsNullOrEmpty(kind) || !CueFiles.ContainsKey(kind)) return false;
+            DateTime now = DateTime.Now;
+            lock (cueLock)
+            {
+                if (isClosed || IsCueInCooldownLocked(kind, now) || !cueInFlight.Add(kind))
+                    return false;
+            }
+            string baseDir = !string.IsNullOrEmpty(Program.AppDir) ? Program.AppDir : AppDomain.CurrentDomain.BaseDirectory;
+            long mySeq = Interlocked.Increment(ref cueSeq);
+            try
+            {
+                bool queued = ThreadPool.QueueUserWorkItem(_ => PlayCueWorker(kind, baseDir, mySeq));
+                if (!queued)
+                {
+                    lock (cueLock) { cueInFlight.Remove(kind); }
+                    return false;
+                }
+                return true;
+            }
+            catch
+            {
+                lock (cueLock) { cueInFlight.Remove(kind); }
+                return false;
+            }
+        }
+
+        void PlayCueWorker(string kind, string baseDir, long mySeq)
+        {
+            try
+            {
+                if (isClosed) return;
+                lock (cueLock)
+                {
+                    if (isClosed || mySeq <= cuePlayedSeq) return;
+                }
+                byte[] wavBytes = TryReadValidCueBytes(kind, baseDir);
+                bool playFallback = false;
+                if (wavBytes == null)
+                {
+                    if (kind != "waiting") return;
+                    playFallback = true;
+                }
+                System.Media.SoundPlayer prevPlayer = null;
+                System.Media.SoundPlayer nextPlayer = null;
+                MemoryStream ms = null;
+                try
+                {
+                    if (wavBytes != null)
+                    {
+                        ms = new MemoryStream(wavBytes, false);
+                        nextPlayer = new System.Media.SoundPlayer(ms);
+                    }
+                    lock (cueLock)
+                    {
+                        cueInFlight.Remove(kind);
+                        if (isClosed || mySeq <= cuePlayedSeq) return;
+                        DateTime playNow = DateTime.Now;
+                        if (IsCueInCooldownLocked(kind, playNow)) return;
+                        RecordCuePlayedLocked(kind, playNow);
+                        cuePlayedSeq = mySeq;
+                        prevPlayer = activeCuePlayer;
+                        activeCuePlayer = nextPlayer;
+                    }
+                    if (prevPlayer != null)
+                    {
+                        try { prevPlayer.Stop(); } catch { }
+                    }
+                    if (playFallback)
+                    {
+                        try { System.Media.SystemSounds.Asterisk.Play(); }
+                        catch (Exception e) { Program.Log("播放系统提示音失败: " + e.Message); }
+                        return;
+                    }
+                    try
+                    {
+                        nextPlayer.PlaySync();
+                    }
+                    catch (Exception e)
+                    {
+                        bool current;
+                        lock (cueLock) { current = !isClosed && cuePlayedSeq == mySeq; }
+                        if (current)
+                            Program.Log("播放提示音失败 (" + kind + "): " + e.Message);
+                    }
+                }
+                finally
+                {
+                    if (nextPlayer != null)
+                    {
+                        lock (cueLock)
+                        {
+                            if (ReferenceEquals(activeCuePlayer, nextPlayer))
+                                activeCuePlayer = null;
+                        }
+                        try { nextPlayer.Dispose(); } catch { }
+                    }
+                    if (ms != null)
+                    {
+                        try { ms.Dispose(); } catch { }
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                Program.Log("播放提示音异常 (" + kind + "): " + e.Message);
+            }
+            finally
+            {
+                lock (cueLock) { cueInFlight.Remove(kind); }
+            }
+        }
+
+        void DisposeCuePlayer()
+        {
+            long stopSeq = Interlocked.Increment(ref cueSeq);
+            System.Media.SoundPlayer cur;
+            lock (cueLock)
+            {
+                if (stopSeq > cuePlayedSeq) cuePlayedSeq = stopSeq;
+                cur = activeCuePlayer;
+                activeCuePlayer = null;
+            }
+            if (cur != null)
+            {
+                try { cur.Stop(); } catch { }
+            }
+        }
+
         void Chime()
         {
-            if (!cfg.Sound || (DateTime.Now - lastChime).TotalSeconds < 5) return;
-            lastChime = DateTime.Now;
-            try { System.Media.SystemSounds.Asterisk.Play(); } catch { }
+            PlayCue("waiting");
         }
 
         // Lv.12 收藏品：完成任务时抽到一件，等当前气泡说完再宣布
@@ -668,7 +1210,7 @@ namespace FireflyPet
                 if (cfg.Festive) Festival.Find(Program.Today, cfg.Birthday, out festKind, out festGreet);
                 nextAmbient = 0;
             }
-            if (festKind == null || stats.FestivalDay == today || !IsVisible || idle > 60 || bubbleSticky || DateTime.Now < bubbleUntil || dragging) return;
+            if (festKind == null || stats.FestivalDay == today || !IsVisible || idle > 60 || bubbleSticky || bubbleHover || bubbleQueue.Count > 0 || DateTime.Now < bubbleUntil || dragging) return;
             stats.FestivalDay = today;
             statsDirty = true;
             SaveStats();
@@ -765,7 +1307,7 @@ namespace FireflyPet
             DateTime st = DateTime.MinValue;
             try { if (File.Exists(LinesFile)) st = File.GetLastWriteTimeUtc(LinesFile); } catch { }
             if (st == linesStamp) return;
-            try { myLines = st == DateTime.MinValue ? new Dictionary<string, List<string>>() : ParseLines(File.ReadAllLines(LinesFile)); linesStamp = st; }
+            try { myLines = st == DateTime.MinValue ? new Dictionary<string, List<string>>() : ParseLines(File.ReadAllLines(LinesFile, Encoding.UTF8)); linesStamp = st; }
             catch (Exception e) { Program.Log("读取台词文件失败: " + e.Message); } // 记事本正在保存，下次再读
         }
 
@@ -777,41 +1319,353 @@ namespace FireflyPet
             return fallback;
         }
 
+        static bool TrySanitizeNotepadPath(string path, string label, out string fullPath)
+        {
+            fullPath = null;
+            if (string.IsNullOrEmpty(path))
+            {
+                Program.Log("拒绝打开空的" + label + "路径");
+                return false;
+            }
+            if (path.IndexOf('"') >= 0 || path.IndexOf('\r') >= 0 || path.IndexOf('\n') >= 0 || path.IndexOf('\0') >= 0)
+            {
+                Program.Log("拒绝打开含非法字符的" + label + "路径");
+                return false;
+            }
+            string full = System.IO.Path.GetFullPath(path);
+            if (full.IndexOf('"') >= 0 || full.IndexOf('\r') >= 0 || full.IndexOf('\n') >= 0 || full.IndexOf('\0') >= 0)
+            {
+                Program.Log("拒绝打开含非法字符的" + label + "路径");
+                return false;
+            }
+            fullPath = full;
+            return true;
+        }
+
+        static void LaunchNotepad(string fullPath)
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = System.IO.Path.Combine(Environment.SystemDirectory, "notepad.exe"),
+                Arguments = "\"" + fullPath + "\"",
+                UseShellExecute = false
+            };
+            using (Process.Start(psi)) { }
+        }
+
         void EditLines()
         {
             try
             {
-                if (!File.Exists(LinesFile)) File.WriteAllText(LinesFile, LinesTemplate, new UTF8Encoding(true));
-                Process.Start("notepad.exe", "\"" + LinesFile + "\"");
+                string full;
+                if (!TrySanitizeNotepadPath(LinesFile, "台词文件", out full))
+                {
+                    Say("台词文件打不开…", 1, 3000, true);
+                    return;
+                }
+                if (!File.Exists(full)) File.WriteAllText(full, LinesTemplate, new UTF8Encoding(true));
+                LaunchNotepad(full);
                 Say("写好保存就行，我马上就会说～", 1, 3000, true);
             }
             catch (Exception e) { Program.Log("打开台词文件失败: " + e.Message); Say("台词文件打不开…", 1, 3000, true); }
+        }
+
+        // ------------------------------------------------------------ config.json 编辑与安全热重载（300ms 防抖，忽略自身保存）
+
+        void EditConfig()
+        {
+            try
+            {
+                string full;
+                if (!TrySanitizeNotepadPath(configFile, "配置文件", out full))
+                {
+                    Say("配置文件打不开…", 1, 3000, true);
+                    return;
+                }
+                if (!File.Exists(full)) SaveConfig();
+                LaunchNotepad(full);
+                Say("改好 config.json 保存就行，稍后自动生效～", 1, 3500, true);
+            }
+            catch (Exception e)
+            {
+                Program.Log("打开配置文件失败: " + e.Message);
+                Say("配置文件打不开…", 1, 3000, true);
+            }
+        }
+
+        void DisposeConfigWatcher()
+        {
+            var t = configReloadTimer;
+            configReloadTimer = null;
+            if (t != null) { try { t.Stop(); } catch { } }
+            var w = configWatcher;
+            configWatcher = null;
+            if (w != null)
+            {
+                try { w.EnableRaisingEvents = false; w.Error -= OnConfigWatcherError; w.Dispose(); } catch { }
+            }
+        }
+
+        void StartConfigWatcher()
+        {
+            if (isClosed) return;
+            DisposeConfigWatcher();
+            try
+            {
+                Directory.CreateDirectory(Program.DataDir);
+                configWatcher = new FileSystemWatcher(Program.DataDir, "config.json")
+                {
+                    NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName | NotifyFilters.CreationTime,
+                    IncludeSubdirectories = false
+                };
+                FileSystemEventHandler onChg = (s, e) => ScheduleConfigReload();
+                RenamedEventHandler onRen = (s, e) => ScheduleConfigReload();
+                configWatcher.Changed += onChg;
+                configWatcher.Created += onChg;
+                configWatcher.Renamed += onRen;
+                configWatcher.Error += OnConfigWatcherError;
+                configWatcher.EnableRaisingEvents = true;
+            }
+            catch (Exception e) { Program.Log("启动配置监听失败: " + e.Message); }
+        }
+
+        void OnConfigWatcherError(object sender, ErrorEventArgs e)
+        {
+            if (isClosed || !ReferenceEquals(sender, configWatcher)) return;
+            var ex = e != null ? e.GetException() : null;
+            Program.Log("配置监听异常，准备重建: " + (ex != null ? ex.Message : "unknown"));
+            if (Interlocked.Exchange(ref configWatcherRestartPending, 1) != 0) return;
+            long lastTicks = Interlocked.Read(ref lastConfigWatcherRestartUtc);
+            double elapsed = (DateTime.UtcNow.Ticks - lastTicks) / (double)TimeSpan.TicksPerMillisecond;
+            int delayMs = elapsed >= 2000 ? 0 : (int)Math.Ceiling(2000 - elapsed);
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                if (delayMs > 0) Thread.Sleep(delayMs);
+                try
+                {
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        Interlocked.Exchange(ref configWatcherRestartPending, 0);
+                        if (isClosed) return;
+                        Interlocked.Exchange(ref lastConfigWatcherRestartUtc, DateTime.UtcNow.Ticks);
+                        StartConfigWatcher();
+                        OnConfigReloadDebounce();
+                    }));
+                }
+                catch { Interlocked.Exchange(ref configWatcherRestartPending, 0); }
+            });
+        }
+
+        void ScheduleConfigReload()
+        {
+            if (isClosed || savingConfig) return;
+            try
+            {
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (isClosed) return;
+                    if (configReloadTimer == null)
+                    {
+                        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
+                        timer.Tick += (s, e) =>
+                        {
+                            timer.Stop();
+                            OnConfigReloadDebounce();
+                        };
+                        configReloadTimer = timer;
+                    }
+                    configReloadTimer.Stop();
+                    configReloadTimer.Start();
+                }));
+            }
+            catch { }
+        }
+
+        void OnConfigReloadDebounce()
+        {
+            if (isClosed || !File.Exists(configFile)) return;
+            DateTime mtime = DateTime.MinValue;
+            try { mtime = File.GetLastWriteTimeUtc(configFile); } catch { return; }
+            if (mtime == lastConfigWriteUtc) return;
+            if (mtime <= lastConfigWriteUtc && (DateTime.UtcNow - lastConfigSelfWriteUtc).TotalMilliseconds < 600) return;
+            TryReloadConfig();
+        }
+
+        bool TryReloadConfig()
+        {
+            try
+            {
+                if (!File.Exists(configFile)) return false;
+                if (!IsSafeFileUnderDir(configFile, Program.DataDir))
+                {
+                    Program.Log("热重载 config.json 失败: 路径无效或为符号链接/设备，保留旧配置");
+                    return false;
+                }
+                DateTime snapshotWriteUtc = File.GetLastWriteTimeUtc(configFile);
+                byte[] bytes;
+                using (var fs = new FileStream(configFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    if (!TryReadBoundedBytes(fs, MaxConfigBytes, out bytes))
+                    {
+                        Program.Log("热重载 config.json 失败: 文件超过 256 KB 上限，保留旧配置");
+                        return false;
+                    }
+                }
+                int bomSkip = (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) ? 3 : 0;
+                string raw = Encoding.UTF8.GetString(bytes, bomSkip, bytes.Length - bomSkip);
+                if (string.IsNullOrWhiteSpace(raw))
+                {
+                    Program.Log("热重载 config.json 失败: 文件为空，保留旧配置");
+                    return false;
+                }
+                var probe = Json.S.DeserializeObject(raw) as Dictionary<string, object>;
+                if (probe == null)
+                {
+                    Program.Log("热重载 config.json 失败: 根节点不是 JSON 对象，保留旧配置");
+                    return false;
+                }
+                Config next = Json.S.Deserialize<Config>(raw);
+                if (next == null)
+                {
+                    Program.Log("热重载 config.json 失败: 反序列化为空，保留旧配置");
+                    return false;
+                }
+                next.Sanitize();
+                lastConfigWriteUtc = snapshotWriteUtc;
+
+                Config prev = cfg;
+                cfg = next;
+                Desk.SetExtraApps(cfg.ExtraApps);
+                if (Math.Abs(scale - cfg.Scale) > 0.001)
+                {
+                    double oldW = Width, oldH = Height;
+                    ApplyScale(cfg.Scale, false);
+                    if (!double.IsNaN(oldW) && !double.IsNaN(oldH) && !double.IsNaN(Left) && !double.IsNaN(Top))
+                    {
+                        Left += (oldW - Width) / 2;
+                        Top += oldH - Height;
+                    }
+                }
+                ApplyScaling();
+                Title = cfg.PetName;
+                if (tray != null)
+                {
+                    try { tray.Text = TruncateTrayText(cfg.PetName + " · 桌宠"); } catch { }
+                }
+                string prevSheet = string.IsNullOrEmpty(prev.Spritesheet) ? "firefly-spritesheet.png" : prev.Spritesheet;
+                string nextSheet = string.IsNullOrEmpty(cfg.Spritesheet) ? "firefly-spritesheet.png" : cfg.Spritesheet;
+                if (!string.Equals(prevSheet, nextSheet, StringComparison.OrdinalIgnoreCase))
+                    ReloadSpritesAndTrayIcon();
+                if (prev.Festive != cfg.Festive || !string.Equals(prev.Birthday, cfg.Birthday, StringComparison.Ordinal))
+                    festDay = null;
+                if (!cfg.Perch && perched) StartPerchReturn();
+                if (!cfg.HideInFullscreen && autoHidden) { autoHidden = false; Show(); EnsureTopmost(); }
+                if (cfg.Bubbles == "off") ClearBubbleQueue();
+                if (sprite != null && (sprite.ContextMenu == null || !sprite.ContextMenu.IsOpen))
+                    sprite.ContextMenu = BuildMenu();
+                WakeFrameRate();
+                Program.Log("已热重载 config.json");
+                return true;
+            }
+            catch (Exception e)
+            {
+                Program.Log("热重载 config.json 失败，保留旧配置: " + e.Message);
+                return false;
+            }
         }
 
         // ------------------------------------------------------------ 上下文快满提醒：只读会话记录末尾那条回复里的 token 数，不看聊天内容
 
         Session ctxWarnSession; DateTime ctxWarnAt;
 
-        static readonly System.Text.RegularExpressions.Regex RxUsage = new System.Text.RegularExpressions.Regex("(?<!\\\\)\"usage\"\\s*:\\s*\\{", System.Text.RegularExpressions.RegexOptions.Compiled);
-        static readonly System.Text.RegularExpressions.Regex RxAssistantType = new System.Text.RegularExpressions.Regex("(?<!\\\\)\"type\"\\s*:\\s*\"assistant\"", System.Text.RegularExpressions.RegexOptions.Compiled);
-        static readonly System.Text.RegularExpressions.Regex RxSidechainTrue = new System.Text.RegularExpressions.Regex("(?<!\\\\)\"isSidechain\"\\s*:\\s*true\\b", System.Text.RegularExpressions.RegexOptions.Compiled);
-        static readonly System.Text.RegularExpressions.Regex RxModel = new System.Text.RegularExpressions.Regex("(?<!\\\\)\"model\"\\s*:\\s*\"([^\"]+)\"", System.Text.RegularExpressions.RegexOptions.Compiled);
-        static readonly System.Text.RegularExpressions.Regex RxModel1M = new System.Text.RegularExpressions.Regex("(^|[^a-zA-Z0-9])1m([^a-zA-Z0-9]|$)", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
-        static readonly System.Text.RegularExpressions.Regex RxInputTok = new System.Text.RegularExpressions.Regex("\"input_tokens\"\\s*:\\s*(\\d+)", System.Text.RegularExpressions.RegexOptions.Compiled);
-        static readonly System.Text.RegularExpressions.Regex RxCacheCreateTok = new System.Text.RegularExpressions.Regex("\"cache_creation_input_tokens\"\\s*:\\s*(\\d+)", System.Text.RegularExpressions.RegexOptions.Compiled);
-        static readonly System.Text.RegularExpressions.Regex RxCacheReadTok = new System.Text.RegularExpressions.Regex("\"cache_read_input_tokens\"\\s*:\\s*(\\d+)", System.Text.RegularExpressions.RegexOptions.Compiled);
-        static readonly System.Text.RegularExpressions.Regex RxOutputTok = new System.Text.RegularExpressions.Regex("\"output_tokens\"\\s*:\\s*(\\d+)", System.Text.RegularExpressions.RegexOptions.Compiled);
+        static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(250);
+        static System.Text.RegularExpressions.Regex MakeRx(string pattern, System.Text.RegularExpressions.RegexOptions opts)
+        {
+            return new System.Text.RegularExpressions.Regex(pattern, opts, RegexTimeout);
+        }
+
+        static readonly System.Text.RegularExpressions.Regex RxUsage = MakeRx("(?<!\\\\)\"usage\"\\s*:\\s*\\{", System.Text.RegularExpressions.RegexOptions.Compiled);
+        static readonly System.Text.RegularExpressions.Regex RxAssistantType = MakeRx("(?<!\\\\)\"type\"\\s*:\\s*\"assistant\"", System.Text.RegularExpressions.RegexOptions.Compiled);
+        static readonly System.Text.RegularExpressions.Regex RxSidechainTrue = MakeRx("(?<!\\\\)\"isSidechain\"\\s*:\\s*true\\b", System.Text.RegularExpressions.RegexOptions.Compiled);
+        static readonly System.Text.RegularExpressions.Regex RxModel = MakeRx("(?<!\\\\)\"model\"\\s*:\\s*\"([^\"]+)\"", System.Text.RegularExpressions.RegexOptions.Compiled);
+        static readonly System.Text.RegularExpressions.Regex RxModel1M = MakeRx("(^|[^a-zA-Z0-9])1m([^a-zA-Z0-9]|$)", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+        static readonly System.Text.RegularExpressions.Regex RxModelGemini = MakeRx("^gemini-", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+        static readonly System.Text.RegularExpressions.Regex RxInputTok = MakeRx("\"input_tokens\"\\s*:\\s*(\\d+)", System.Text.RegularExpressions.RegexOptions.Compiled);
+        static readonly System.Text.RegularExpressions.Regex RxCacheCreateTok = MakeRx("\"cache_creation_input_tokens\"\\s*:\\s*(\\d+)", System.Text.RegularExpressions.RegexOptions.Compiled);
+        static readonly System.Text.RegularExpressions.Regex RxCacheReadTok = MakeRx("\"cache_read_input_tokens\"\\s*:\\s*(\\d+)", System.Text.RegularExpressions.RegexOptions.Compiled);
+        static readonly System.Text.RegularExpressions.Regex RxAgyType = MakeRx("\"(?:[a-zA-Z0-9_]*type|kind|event|step)\"\\s*:\\s*\"(?:[A-Z0-9_]*_)?PLANNER_RESPONSE\"", System.Text.RegularExpressions.RegexOptions.Compiled);
+        static readonly System.Text.RegularExpressions.Regex RxAgyCacheReadTok = MakeRx("\"cache_read_tokens\"\\s*:\\s*(\\d+)", System.Text.RegularExpressions.RegexOptions.Compiled);
+        static readonly System.Text.RegularExpressions.Regex RxOutputTok = MakeRx("\"output_tokens\"\\s*:\\s*(\\d+)", System.Text.RegularExpressions.RegexOptions.Compiled);
+        static readonly System.Text.RegularExpressions.Regex RxCodexTokenCount = MakeRx("\"type\"\\s*:\\s*\"token_count\"|\"token_count\"\\s*:\\s*(?:\\{|[^,}\\]]+,\\s*\"last_token_usage\"\\s*:\\s*\\{)", System.Text.RegularExpressions.RegexOptions.Compiled);
+        static readonly System.Text.RegularExpressions.Regex RxLastTokenUsage = MakeRx("\"last_token_usage\"\\s*:\\s*\\{", System.Text.RegularExpressions.RegexOptions.Compiled);
+        static readonly System.Text.RegularExpressions.Regex RxTotalTok = MakeRx("\"total_tokens\"\\s*:\\s*(\\d+)", System.Text.RegularExpressions.RegexOptions.Compiled);
+        static readonly System.Text.RegularExpressions.Regex RxModelCtxWin = MakeRx("\"model_context_window\"\\s*:\\s*(\\d+)", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+        // 剥离 Windows 扩展长路径前缀（\\?\UNC\ / //?/UNC/ / \\?\ / //?/），去首尾空白并拒收设备路径、空尾与含 NUL 的非法路径
+        public static string NormalizeWinPath(string p)
+        {
+            if (string.IsNullOrEmpty(p)) return "";
+            string s = p.Trim();
+            if (s.Length == 0 || s.IndexOf('\0') >= 0) return "";
+            string bs = s.Replace('/', '\\');
+            if (bs.StartsWith(@"\\.\", StringComparison.Ordinal) || string.Equals(bs, @"\\.", StringComparison.Ordinal))
+                return "";
+            if (bs.StartsWith(@"\\?\GlobalRoot", StringComparison.OrdinalIgnoreCase) && (bs.Length == 14 || bs[14] == '\\'))
+                return "";
+            if (bs.StartsWith(@"\\?\Volume{", StringComparison.OrdinalIgnoreCase))
+                return "";
+            if (s.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase) || s.StartsWith("//?/UNC/", StringComparison.OrdinalIgnoreCase))
+            {
+                string rest = s.Substring(8).Replace('/', '\\');
+                return rest.Trim('\\').Length == 0 ? "" : @"\\" + rest;
+            }
+            if (s.StartsWith(@"\\?\", StringComparison.Ordinal) || s.StartsWith("//?/", StringComparison.Ordinal))
+            {
+                string rest = s.Substring(4).Replace('/', '\\');
+                return rest.Trim('\\').Length == 0 ? "" : rest;
+            }
+            return s;
+        }
+
+        static bool IsAsciiLetter(char c)
+        {
+            return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+        }
+
+        static bool IsSafeLocalFilePath(string p)
+        {
+            if (string.IsNullOrEmpty(p) || p.Length < 3 || p.IndexOf('\0') >= 0) return false;
+            if (!IsAsciiLetter(p[0]) || p[1] != ':' || p[2] != '\\') return false;
+            if (p.IndexOf(':', 2) >= 0) return false;
+            if (!System.IO.Path.IsPathRooted(p)) return false;
+            try
+            {
+                string full = System.IO.Path.GetFullPath(p);
+                return full.Length >= 3 && IsAsciiLetter(full[0]) && full[1] == ':' && full[2] == '\\';
+            }
+            catch { return false; }
+        }
 
         // 窗口按 200K 算；用量已经超过 200K 的会话一定是 1M 窗口
         public static long ContextWindow(long tokens)
         {
-            return ResolveContextWindow(tokens, null, 0);
+            return ResolveContextWindowEx(tokens, null, 0, 0);
         }
 
         public static long ResolveContextWindow(long tokens, string model, long configWindow)
         {
+            return ResolveContextWindowEx(tokens, model, configWindow, 0);
+        }
+
+        public static long ResolveContextWindowEx(long tokens, string model, long configWindow, long explicitWindow)
+        {
             if (configWindow > 0) return configWindow;
-            if (!string.IsNullOrEmpty(model) && RxModel1M.IsMatch(model)) return 1000000;
+            if (explicitWindow > 0) return explicitWindow;
+            if (!string.IsNullOrEmpty(model))
+            {
+                try { if (RxModel1M.IsMatch(model) || RxModelGemini.IsMatch(model)) return 1000000; }
+                catch (System.Text.RegularExpressions.RegexMatchTimeoutException) { }
+            }
             return tokens > 200000 ? 1000000 : 200000;
         }
 
@@ -827,14 +1681,105 @@ namespace FireflyPet
             return (int)Math.Min(100, tokens * 100 / w);
         }
 
-        // 从会话记录末尾往前找最后一条带 usage 的回复，同时提取 model 字段；读不到返回 false
-        public static bool TryReadContextUsage(string path, out long tokens, out string model)
+        // 从 JSON 行中惰性定位不在字符串字面量内的匹配；requiredDepth > 0 时同时要求处于该对象层级且不在数组内
+        static System.Text.RegularExpressions.Match FindJsonMatch(string line, System.Text.RegularExpressions.Regex rx, int requiredDepth, bool last)
         {
-            tokens = 0; model = "";
             try
             {
-                if (string.IsNullOrEmpty(path)) return false;
-                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                var m = rx.Match(line);
+                if (!m.Success) return null;
+                bool inStr = false;
+                int objDepth = 0, arrDepth = 0, pos = 0;
+                System.Text.RegularExpressions.Match picked = null;
+                while (m.Success)
+                {
+                    int target = m.Index;
+                    while (pos < target)
+                    {
+                        char ch = line[pos++];
+                        if (inStr)
+                        {
+                            if (ch == '\\') pos++;
+                            else if (ch == '"') inStr = false;
+                        }
+                        else
+                        {
+                            if (ch == '"') inStr = true;
+                            else if (ch == '{') objDepth++;
+                            else if (ch == '}') objDepth--;
+                            else if (ch == '[') arrDepth++;
+                            else if (ch == ']') arrDepth--;
+                        }
+                    }
+                    if (pos == target && !inStr && (requiredDepth <= 0 || (objDepth == requiredDepth && arrDepth == 0)))
+                    {
+                        picked = m;
+                        if (!last) return picked;
+                    }
+                    m = m.NextMatch();
+                }
+                return picked;
+            }
+            catch (System.Text.RegularExpressions.RegexMatchTimeoutException)
+            {
+                return null;
+            }
+        }
+
+        static string ExtractJsonBlock(string line, int openBraceIdx)
+        {
+            if (openBraceIdx < 0 || openBraceIdx >= line.Length || line[openBraceIdx] != '{') return null;
+            bool inStr = false;
+            int depth = 0;
+            for (int i = openBraceIdx; i < line.Length; i++)
+            {
+                char ch = line[i];
+                if (inStr)
+                {
+                    if (ch == '\\') i++;
+                    else if (ch == '"') inStr = false;
+                }
+                else
+                {
+                    if (ch == '"') inStr = true;
+                    else if (ch == '{') depth++;
+                    else if (ch == '}')
+                    {
+                        depth--;
+                        if (depth == 0) return line.Substring(openBraceIdx, i - openBraceIdx + 1);
+                    }
+                }
+            }
+            return null;
+        }
+
+        static long TokMatch(System.Text.RegularExpressions.Match m)
+        {
+            long v;
+            return m != null && m.Success && long.TryParse(m.Groups[1].Value, out v) ? v : 0;
+        }
+
+        // 兼容既有签名（无重载冲突）：从会话记录末尾读取最后一条上下文用量与 model
+        public static bool TryReadContextUsage(string path, out long tokens, out string model)
+        {
+            long windowLimit;
+            return TryReadContextUsageEx(path, out tokens, out model, out windowLimit);
+        }
+
+        // 从会话记录末尾 512KB 逆向扫描 Claude Code / Antigravity / Codex 上下文用量；windowLimit > 0 表示记录内给出了精确上限
+        public static bool TryReadContextUsageEx(string path, out long tokens, out string model, out long windowLimit)
+        {
+            tokens = 0; model = ""; windowLimit = 0;
+            string normPath = NormalizeWinPath(path);
+            if (!IsSafeLocalFilePath(normPath)) return false;
+            try
+            {
+                if (Config.IsReservedDeviceName(System.IO.Path.GetFileName(normPath))) return false;
+                FileAttributes attrs = File.GetAttributes(normPath);
+                if ((attrs & UnsafeFileAttrs) != 0) return false;
+                if ((attrs & FileAttributes.Directory) != 0)
+                    throw new UnauthorizedAccessException("Access to the path '" + normPath + "' is denied.");
+                using (var fs = new FileStream(normPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 {
                     long len = fs.Length, start = Math.Max(0, len - 512 * 1024);
                     fs.Seek(start, SeekOrigin.Begin);
@@ -845,38 +1790,106 @@ namespace FireflyPet
                     for (int i = lines.Length - 1; i >= (start > 0 ? 1 : 0); i--) // 截断的第一行不完整，跳过
                     {
                         string l = lines[i];
-                        if (l.IndexOf("usage", StringComparison.Ordinal) < 0) continue;
-                        var um = RxUsage.Matches(l);
-                        if (um.Count == 0 || !RxAssistantType.IsMatch(l)) continue;
-                        if (RxSidechainTrue.IsMatch(l)) continue;
-                        string us = l.Substring(um[um.Count - 1].Index);
-                        long sum = Tok(us, RxInputTok) + Tok(us, RxCacheCreateTok) + Tok(us, RxCacheReadTok) + Tok(us, RxOutputTok);
-                        if (sum > 0)
+                        if (l.Length < 10) continue;
+
+                        // 1) Claude Code assistant usage
+                        if (l.IndexOf("usage", StringComparison.Ordinal) >= 0 && l.IndexOf("assistant", StringComparison.Ordinal) >= 0)
                         {
-                            tokens = sum;
-                            var mm = RxModel.Match(l);
-                            if (mm.Success) model = mm.Groups[1].Value;
-                            return true;
+                            var um = FindJsonMatch(l, RxUsage, 0, true);
+                            if (um != null && FindJsonMatch(l, RxAssistantType, 1, false) != null && FindJsonMatch(l, RxSidechainTrue, 1, false) == null)
+                            {
+                                string us = ExtractJsonBlock(l, um.Index + um.Length - 1);
+                                if (us != null)
+                                {
+                                    long sum = Tok(us, RxInputTok) + Tok(us, RxCacheCreateTok) + Tok(us, RxCacheReadTok) + Tok(us, RxOutputTok);
+                                    if (sum > 0)
+                                    {
+                                        tokens = sum;
+                                        var mm = FindJsonMatch(l, RxModel, 0, false);
+                                        if (mm != null) model = mm.Groups[1].Value;
+                                        return true;
+                                    }
+                                }
+                            }
+                        }
+
+                        // 2) Antigravity PLANNER_RESPONSE（顶层字段，排除正文字符串与嵌套对象中的假片段）
+                        if (l.IndexOf("PLANNER_RESPONSE", StringComparison.Ordinal) >= 0 && l.IndexOf("input_tokens", StringComparison.Ordinal) >= 0)
+                        {
+                            if (FindJsonMatch(l, RxAgyType, 1, false) != null)
+                            {
+                                var im = FindJsonMatch(l, RxInputTok, 1, true);
+                                if (im != null)
+                                {
+                                    long sum = TokMatch(im) + TokMatch(FindJsonMatch(l, RxAgyCacheReadTok, 1, true)) + TokMatch(FindJsonMatch(l, RxOutputTok, 1, true));
+                                    if (sum > 0)
+                                    {
+                                        tokens = sum;
+                                        var mm = FindJsonMatch(l, RxModel, 1, false);
+                                        if (mm != null) model = mm.Groups[1].Value;
+                                        return true;
+                                    }
+                                }
+                            }
+                        }
+
+                        // 3) Codex token_count（input_tokens 已包含 cached_input_tokens，绝不重复相加）
+                        if (l.IndexOf("token_count", StringComparison.Ordinal) >= 0 && l.IndexOf("last_token_usage", StringComparison.Ordinal) >= 0)
+                        {
+                            if (FindJsonMatch(l, RxCodexTokenCount, 0, false) != null)
+                            {
+                                var lm = FindJsonMatch(l, RxLastTokenUsage, 0, true);
+                                string lb = lm != null ? ExtractJsonBlock(l, lm.Index + lm.Length - 1) : null;
+                                if (lb != null)
+                                {
+                                    long tot = TokMatch(FindJsonMatch(lb, RxTotalTok, 1, false));
+                                    long sum = tot > 0 ? tot : TokMatch(FindJsonMatch(lb, RxInputTok, 1, false)) + TokMatch(FindJsonMatch(lb, RxOutputTok, 1, false));
+                                    if (sum > 0)
+                                    {
+                                        tokens = sum;
+                                        long win = TokMatch(FindJsonMatch(l, RxModelCtxWin, 0, true));
+                                        if (win > 0) windowLimit = win;
+                                        var mm = FindJsonMatch(l, RxModel, 0, false);
+                                        if (mm != null) model = mm.Groups[1].Value;
+                                        return true;
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
-            catch (Exception e) { if (!(e is FileNotFoundException || e is DirectoryNotFoundException)) Program.Log("读取上下文用量失败: " + e.Message); }
+            catch (Exception e)
+            {
+                if (!(e is FileNotFoundException || e is DirectoryNotFoundException))
+                {
+                    string name = "", full = "";
+                    try { name = System.IO.Path.GetFileName(normPath); } catch { }
+                    try { full = System.IO.Path.GetFullPath(normPath); } catch { }
+                    string errMsg = e.Message ?? "";
+                    if (!string.IsNullOrEmpty(name))
+                    {
+                        if (!string.IsNullOrEmpty(full))
+                            errMsg = System.Text.RegularExpressions.Regex.Replace(errMsg, System.Text.RegularExpressions.Regex.Escape(full), name.Replace("$", "$$"), System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                        if (!string.IsNullOrEmpty(normPath))
+                            errMsg = System.Text.RegularExpressions.Regex.Replace(errMsg, System.Text.RegularExpressions.Regex.Escape(normPath), name.Replace("$", "$$"), System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                    }
+                    Program.Log("读取上下文用量失败" + (string.IsNullOrEmpty(name) ? "" : " (" + name + ")") + ": " + errMsg);
+                }
+            }
             return false;
         }
 
         // 从会话记录末尾往前找最后一条带 usage 的回复，加起来就是那一刻的上下文大小；读不到返回 0
         public static long ContextTokens(string path)
         {
-            long tokens; string model;
-            return TryReadContextUsage(path, out tokens, out model) ? tokens : 0;
+            long tokens; string model; long win;
+            return TryReadContextUsageEx(path, out tokens, out model, out win) ? tokens : 0;
         }
 
         static long Tok(string s, System.Text.RegularExpressions.Regex rx)
         {
-            var m = rx.Match(s);
-            long v;
-            return m.Success && long.TryParse(m.Groups[1].Value, out v) ? v : 0;
+            return TokMatch(FindJsonMatch(s, rx, 1, false));
         }
 
         long SessionCtxLimit(Session s)
@@ -890,27 +1903,28 @@ namespace FireflyPet
             string path = s.Transcript;
             if (string.IsNullOrEmpty(path)) return;
             int gen = s.CtxGen;
+            int seq = ++s.CtxSeq;
             long cfgWin = cfg.ContextWindow > 0 ? cfg.ContextWindow : 0;
             if (!asyncCtx)
             {
-                long t; string model;
-                if (TryReadContextUsage(path, out t, out model) && t > 0)
-                    ApplyCtxResult(s, gen, t, ResolveContextWindow(t, model, cfgWin), talk);
+                long t; string model; long win;
+                if (TryReadContextUsageEx(path, out t, out model, out win) && t > 0)
+                    ApplyCtxResult(s, gen, seq, t, ResolveContextWindowEx(t, model, cfgWin, win), talk);
                 return;
             }
             ThreadPool.QueueUserWorkItem(_ =>
             {
-                long t; string model;
-                if (!TryReadContextUsage(path, out t, out model) || t <= 0) return;
-                long limit = ResolveContextWindow(t, model, cfgWin);
-                try { Dispatcher.BeginInvoke(new Action(() => ApplyCtxResult(s, gen, t, limit, talk))); }
+                long t; string model; long win;
+                if (!TryReadContextUsageEx(path, out t, out model, out win) || t <= 0) return;
+                long limit = ResolveContextWindowEx(t, model, cfgWin, win);
+                try { Dispatcher.BeginInvoke(new Action(() => ApplyCtxResult(s, gen, seq, t, limit, talk))); }
                 catch { }
             });
         }
 
-        void ApplyCtxResult(Session s, int gen, long t, long limit, bool talk)
+        void ApplyCtxResult(Session s, int gen, int seq, long t, long limit, bool talk)
         {
-            if (t <= 0 || s.CtxGen != gen) return;
+            if (isClosed || t <= 0 || s.CtxGen != gen || s.CtxSeq != seq || !sessions.ContainsValue(s)) return;
             s.CtxTokens = t;
             s.CtxLimit = limit;
             int used = CtxPercentFor(t, SessionCtxLimit(s));

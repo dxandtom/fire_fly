@@ -165,6 +165,111 @@ namespace FireflyPet
             Spritesheet = "firefly-spritesheet.png"; PetName = "流萤"; CtxBar = true; ExtraApps = new List<string>();
             ContextWindow = 0; BreakMinutes = 50; StuckMinutes = 10;
         }
+
+        static string StripControls(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            var sb = new StringBuilder(s.Length);
+            for (int i = 0; i < s.Length; i++)
+                if (!char.IsControl(s[i])) sb.Append(s[i]);
+            return sb.ToString();
+        }
+
+        static readonly HashSet<string> ReservedDeviceNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "CON", "PRN", "AUX", "NUL",
+            "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+        };
+
+        internal static bool IsReservedDeviceName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            int dot = name.IndexOf('.');
+            string stem = (dot >= 0 ? name.Substring(0, dot) : name).TrimEnd(' ');
+            return stem.Length > 0 && ReservedDeviceNames.Contains(stem);
+        }
+
+        public static string SafeTruncate(string s, int max)
+        {
+            if (string.IsNullOrEmpty(s) || max <= 0) return "";
+            if (s.Length <= max) return s;
+            int len = max;
+            if (char.IsHighSurrogate(s[len - 1])) len--;
+            return len > 0 ? s.Substring(0, len) : "";
+        }
+
+        // 仅允许空字符串（使用默认皮肤）或单段 .png 文件名，拒绝路径穿越、分隔符、盘符、保留设备名与控制字符
+        public static bool IsValidSpritesheetName(string name)
+        {
+            if (name == null) return false;
+            if (name.Length == 0) return true;
+            if (!string.Equals(name, name.Trim(), StringComparison.Ordinal)) return false;
+            if (name.IndexOf("..", StringComparison.Ordinal) >= 0) return false;
+            if (name.IndexOf('/') >= 0 || name.IndexOf('\\') >= 0 || name.IndexOf(':') >= 0) return false;
+            char[] invalid = System.IO.Path.GetInvalidFileNameChars();
+            for (int i = 0; i < name.Length; i++)
+            {
+                char c = name[i];
+                if (char.IsControl(c) || Array.IndexOf(invalid, c) >= 0) return false;
+            }
+            if (System.IO.Path.IsPathRooted(name)) return false;
+            if (name.Length <= 4 || !name.EndsWith(".png", StringComparison.OrdinalIgnoreCase)) return false;
+            if (IsReservedDeviceName(name)) return false;
+            return string.Equals(System.IO.Path.GetFileName(name), name, StringComparison.Ordinal);
+        }
+
+        public void Sanitize()
+        {
+            if (double.IsNaN(Scale) || double.IsInfinity(Scale) || Scale <= 0) Scale = 0.7;
+            else if (Scale < 0.3) Scale = 0.3;
+            else if (Scale > 2.0) Scale = 2.0;
+
+            if (double.IsNaN(Left) || double.IsInfinity(Left) || double.IsNaN(Top) || double.IsInfinity(Top))
+            {
+                HasPos = false;
+                Left = 0;
+                Top = 0;
+            }
+
+            if (BreakMinutes <= 0) BreakMinutes = 0;
+            else if (BreakMinutes < 5) BreakMinutes = 5;
+            else if (BreakMinutes > 480) BreakMinutes = 480;
+
+            if (StuckMinutes <= 0) StuckMinutes = 0;
+            else if (StuckMinutes < 2) StuckMinutes = 2;
+            else if (StuckMinutes > 240) StuckMinutes = 240;
+
+            if (ContextWindow <= 0) ContextWindow = 0;
+            else if (ContextWindow < 10000) ContextWindow = 10000;
+            else if (ContextWindow > 10000000) ContextWindow = 10000000;
+
+            string bub = (Bubbles ?? "").Trim().ToLowerInvariant();
+            Bubbles = (bub == "all" || bub == "brief" || bub == "off") ? bub : "all";
+
+            string name = StripControls(PetName ?? "").Trim();
+            if (name.Length > 24) name = SafeTruncate(name, 24).Trim();
+            PetName = name.Length > 0 ? name : "流萤";
+
+            if (Spritesheet == null || !IsValidSpritesheetName(Spritesheet))
+                Spritesheet = "firefly-spritesheet.png";
+
+            var cleanedApps = new List<string>();
+            if (ExtraApps != null)
+            {
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < ExtraApps.Count && cleanedApps.Count < 64; i++)
+                {
+                    string raw = ExtraApps[i];
+                    if (string.IsNullOrWhiteSpace(raw)) continue;
+                    string item = StripControls(raw).Trim();
+                    if (item.Length > 64) item = SafeTruncate(item, 64).Trim();
+                    if (item.Length == 0) continue;
+                    if (seen.Add(item)) cleanedApps.Add(item);
+                }
+            }
+            ExtraApps = cleanedApps;
+        }
     }
 
     public class Stats
@@ -197,11 +302,68 @@ namespace FireflyPet
         public int GameBest { get; set; }          // 接萤火小游戏最高分
         public string NightCareDay { get; set; }   // 哪一晚已经提醒过早点睡
         public int AnniversaryShown { get; set; }  // 已经庆祝过的认识天数
+        public Dictionary<string, int> ByAppCompletes { get; set; }
+        public Dictionary<string, int> ByAppTools { get; set; }
+        public Dictionary<string, int> TodayByAppCompletes { get; set; }
+        public Dictionary<string, int> TodayByAppTools { get; set; }
 
         public Stats()
         {
             FirstMet = Program.Today.ToString("yyyy-MM-dd"); Today = FirstMet; LastActiveDay = ""; SummaryDay = ""; NightCareDay = "";
             Achievements = new List<string>(); History = new List<DayStat>(); Treasures = new Dictionary<string, int>();
+            ByAppCompletes = new Dictionary<string, int>(); ByAppTools = new Dictionary<string, int>();
+            TodayByAppCompletes = new Dictionary<string, int>(); TodayByAppTools = new Dictionary<string, int>();
+        }
+
+        // 应用标识归一：antigravity / codex / claude（默认），其余清洗为安全小写 ASCII 且 <= 20 字符
+        public static string NormalizeAppKey(string app)
+        {
+            if (string.IsNullOrWhiteSpace(app)) return "claude";
+            string lower = app.Trim().ToLowerInvariant();
+            var sb = new StringBuilder(lower.Length);
+            for (int i = 0; i < lower.Length; i++)
+            {
+                char c = lower[i];
+                if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_')
+                    sb.Append(c);
+            }
+            string clean = sb.ToString();
+            if (clean.Length == 0 || clean == "claude" || clean == "claudecode" || clean == "claude-code" || clean == "claude_code")
+                return "claude";
+            if (clean == "antigravity" || clean == "agy")
+                return "antigravity";
+            if (clean == "codex")
+                return "codex";
+            return clean.Length > 20 ? clean.Substring(0, 20) : clean;
+        }
+
+        public const int MaxAppKeys = 32;
+
+        static int SaturatingAdd(int cur, int delta)
+        {
+            if (cur < 0) cur = 0;
+            return (int)Math.Min(int.MaxValue, (long)cur + delta);
+        }
+
+        public static void AddAppCount(ref Dictionary<string, int> map, string app, int delta)
+        {
+            if (delta <= 0) return;
+            if (map == null) map = new Dictionary<string, int>();
+            string key = NormalizeAppKey(app);
+            if (!map.ContainsKey(key) && map.Count >= MaxAppKeys)
+                key = "other";
+            int cur;
+            map.TryGetValue(key, out cur);
+            map[key] = SaturatingAdd(cur, delta);
+        }
+
+        public static Dictionary<string, int> CloneAppMap(Dictionary<string, int> src)
+        {
+            if (src == null || src.Count == 0) return null;
+            var copy = new Dictionary<string, int>();
+            foreach (var kv in src)
+                AddAppCount(ref copy, kv.Key, kv.Value);
+            return copy.Count > 0 ? copy : null;
         }
 
         // 断了一天以上就不算连续了
@@ -220,6 +382,8 @@ namespace FireflyPet
         public int Completes { get; set; }
         public int Tools { get; set; }
         public int Prompts { get; set; }
+        public Dictionary<string, int> ByAppCompletes { get; set; }
+        public Dictionary<string, int> ByAppTools { get; set; }
     }
 
     // ---------------------------------------------------------------- 成就
@@ -449,6 +613,7 @@ namespace FireflyPet
         public DateTime? PromptAt;      // 这一轮任务开始的时间，用来算耗时
         public string Project = "";     // 项目文件夹名，多个会话同时进行时标在气泡前
         public string App = "";         // 来源应用："" / "claude" / "antigravity" / "codex"
+        public string LastTool = "";    // 最近一次触发的工具名，用于识别长耗时后台任务
         public bool StuckWarned;        // 这次长时间没动静已经提醒过
         public HashSet<string> Files = new HashSet<string>(); // 这一轮改过的文件
         public int Commands;            // 这一轮跑过的命令
@@ -457,6 +622,7 @@ namespace FireflyPet
         public long CtxTokens;          // 最近一次回复时上下文用了多少 token（0 = 还不知道）
         public long CtxLimit;           // 已识别的上下文窗口上限（0 = 自动按 200K/1M 判断）
         public int CtxGen;              // 压缩/清空代数，防止旧异步读取覆盖新状态
+        public int CtxSeq;              // 每次 RefreshCtx 递增序号，防止乱序异步回写覆盖较新结果
         public bool CtxWarned;          // 这次快满已经提醒过
     }
 }

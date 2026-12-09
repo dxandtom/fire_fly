@@ -45,15 +45,19 @@ Check '打节拍：冒出 1 颗光点' ($fx.Children.Count -eq $n0 + 1) ($fx.Chi
 $n0 = $fx.Children.Count; M 'Beat' $null
 Check '打节拍：150ms 内不重复' ($fx.Children.Count -eq $n0) ''
 
+function ClearBubble { SetF 'bubbleSticky' $false; SetF 'bubbleUntil' ([datetime]::MinValue); M 'ClearBubbleQueue' $null }
+ClearBubble
 $n0 = $fx.Children.Count; M 'ToolResult' @('test', $false)
 Check '测试通过：说话 + 撒 14 颗彩色萤火' ((Bubble) -like '*测试全过*' -and $fx.Children.Count -eq $n0 + 14) (Bubble)
 $n0 = $fx.Children.Count; M 'ToolResult' @('test', $false)
 Check '通过的庆祝 20 秒内不重复' ($fx.Children.Count -eq $n0) ''
+ClearBubble
 M 'ToolResult' @('build', $true)
 $q = @(F 'overlays') + @(F 'overlay')
 Check '编译失败：着急（failed 动作排进队列）' ((Bubble) -like '*编译没过*' -and @($q | Where-Object { $_.Key -eq 'failed' }).Count -eq 1) (Bubble)
 
 # 走一遍真实事件入口：PostToolUse 带 kind=test
+ClearBubble
 SetF 'passCooldown' ([datetime]::MinValue)
 $ev = New-Object 'System.Collections.Generic.Dictionary[string,object]'
 $ms = [long]([datetime]::UtcNow - [datetime]'1970-01-01').TotalMilliseconds

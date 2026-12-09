@@ -32,6 +32,9 @@ function readLines(dir) {
 }
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ff-integ-'));
+const origStateDirEnv = process.env.FIREFLY_AGY_STATE_DIR;
+const agyStateDir = path.join(tmpDir, 'agy-state');
+process.env.FIREFLY_AGY_STATE_DIR = agyStateDir;
 const dummyExe = path.join(tmpDir, 'nonexistent-FireflyPet.exe');
 const createdSids = [];
 function trackSid(id) {
@@ -40,7 +43,46 @@ function trackSid(id) {
 }
 
 try {
-  // 1) pet-event: commandKind & toolDetail & trimEvents
+  // 1) pet-event: normalizeWinPath & commandKind & toolDetail & trimEvents
+  check('pet-event: normalizeWinPath 去除 \\\\?\\ / //?/ 与 UNC 前缀并应用于 cwd/transcript_path', () => {
+    assert.equal(petEvent.normalizeWinPath('\\\\?\\C:\\Users\\demo\\tx.jsonl'), 'C:\\Users\\demo\\tx.jsonl');
+    assert.equal(petEvent.normalizeWinPath('//?/D:/work/claude-pet'), 'D:/work/claude-pet');
+    assert.equal(petEvent.normalizeWinPath('\\\\?\\UNC\\server\\share\\proj'), '\\\\server\\share\\proj');
+    assert.equal(petEvent.normalizeWinPath('//?/UNC/server/share/tx.jsonl'), '\\\\server\\share\\tx.jsonl');
+    assert.equal(petEvent.normalizeWinPath('\\/?\\C:\\mixed\\file.txt'), 'C:\\mixed\\file.txt');
+    assert.equal(petEvent.normalizeWinPath('\\/?\\UNC/server/share/sub/a.txt'), '\\\\server\\share\\sub\\a.txt');
+    assert.equal(petEvent.normalizeWinPath('\\\\?\\UNC\\'), '');
+    assert.equal(petEvent.normalizeWinPath('//?/UNC/'), '');
+    assert.equal(petEvent.normalizeWinPath('C:\\bad\0path'), '');
+    assert.equal(petEvent.normalizeWinPath('C:\\normal\\path'), 'C:\\normal\\path');
+    assert.equal(petEvent.normalizeWinPath(''), '');
+
+    const startRec = petEvent.buildEvent({
+      hook_event_name: 'SessionStart',
+      session_id: 's1',
+      cwd: '\\\\?\\D:\\work\\claude-pet',
+      transcript_path: '\\\\?\\C:\\Users\\demo\\s1.jsonl',
+    });
+    assert.equal(startRec.cwd, 'claude-pet');
+    assert.equal(startRec.tp, 'C:\\Users\\demo\\s1.jsonl');
+
+    const stopRec = petEvent.buildEvent({
+      hook_event_name: 'Stop',
+      session_id: 's1',
+      cwd: '//?/UNC/srv/share/demo-repo/',
+      transcript_path: '\\\\?\\UNC\\srv\\share\\s1.jsonl',
+    });
+    assert.equal(stopRec.cwd, 'demo-repo');
+    assert.equal(stopRec.tp, '\\\\srv\\share\\s1.jsonl');
+
+    const toolRec = petEvent.buildEvent({
+      hook_event_name: 'PostToolUse',
+      session_id: 's1',
+      transcript_path: 'C:\\Users\\demo\\s1.jsonl',
+    });
+    assert.equal(toolRec.tp, undefined);
+  });
+
   check('pet-event: commandKind 识别测试与编译命令', () => {
     assert.equal(petEvent.commandKind('pytest -q tests/'), 'test');
     assert.equal(petEvent.commandKind('npm run test -- --watch=false'), 'test');
@@ -466,34 +508,740 @@ try {
     assert.equal(lines[before].error, 'API timeout');
   });
 
-  check('antigravity: 清理 os.tmpdir() 中超过 24 小时的旧状态文件', () => {
-    const stale = path.join(os.tmpdir(), 'firefly-agy-stale-test-' + Date.now() + '.json');
-    fs.writeFileSync(stale, '{"active":true}', 'utf8');
-    const oldTime = new Date(Date.now() - 26 * 60 * 60 * 1000);
-    fs.utimesSync(stale, oldTime, oldTime);
-    agy.cleanupOldStates();
-    assert.equal(fs.existsSync(stale), false, 'stale state file should be deleted');
+  check('antigravity: 状态目录隔离、默认路径与 symlink/非目录拒绝写入', () => {
+    const savedEnv = process.env.FIREFLY_AGY_STATE_DIR;
+    try {
+      delete process.env.FIREFLY_AGY_STATE_DIR;
+      assert.equal(agy.stateDir(), path.join(os.tmpdir(), 'firefly-agy'));
+
+      // File path as stateDir must be rejected
+      const fileAsDir = path.join(tmpDir, 'not-a-dir');
+      fs.writeFileSync(fileAsDir, 'keep-me', 'utf8');
+      process.env.FIREFLY_AGY_STATE_DIR = fileAsDir;
+      agy.forward({ hookEventName: 'PreInvocation', conversationId: 'bad-dir-1', cwd: 'D:\\w\\p', lastUserInput: 'hi' }, dummyExe, path.join(tmpDir, 'bad-dir-ev'));
+      assert.equal(fs.readFileSync(fileAsDir, 'utf8'), 'keep-me');
+      assert.equal(agy.writeStateAtomic(path.join(fileAsDir, 'x.json'), { a: 1 }), false);
+
+      // Directory junction/symlink as stateDir must be rejected
+      const realTarget = path.join(tmpDir, 'symlink-target');
+      const linkDir = path.join(tmpDir, 'symlink-state');
+      fs.mkdirSync(realTarget, { recursive: true });
+      fs.symlinkSync(realTarget, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+      process.env.FIREFLY_AGY_STATE_DIR = linkDir;
+      agy.forward({ hookEventName: 'PreInvocation', conversationId: 'bad-dir-2', cwd: 'D:\\w\\p', lastUserInput: 'hi' }, dummyExe, path.join(tmpDir, 'bad-dir-ev2'));
+      let lockAcquired = null;
+      agy.withStateLock('bad-dir-2', (acq) => { lockAcquired = acq; });
+      assert.equal(lockAcquired, false);
+      assert.equal(agy.writeStateAtomic(path.join(linkDir, 'x.json'), { a: 1 }), false);
+      assert.deepEqual(fs.readdirSync(realTarget), [], 'must never write through symlink state dir');
+    } finally {
+      process.env.FIREFLY_AGY_STATE_DIR = savedEnv;
+    }
   });
 
-  check('antigravity: stdout 协议（Stop -> allow，其余 -> {}）', () => {
+  check('antigravity: 节流清理（仅扫独立目录、每小时至多一次、清理 >30s 旧 .lock）', () => {
+    const savedEnv = process.env.FIREFLY_AGY_STATE_DIR;
+    const cleanDir = path.join(tmpDir, 'agy-clean');
+    fs.mkdirSync(cleanDir, { recursive: true });
+    process.env.FIREFLY_AGY_STATE_DIR = cleanDir;
+    try {
+      const baseNow = Date.now();
+      const oldState = path.join(cleanDir, 'firefly-agy-old.json');
+      const freshState = path.join(cleanDir, 'firefly-agy-fresh.json');
+      const oldLock = path.join(cleanDir, 'firefly-agy-old.lock');
+      const freshLock = path.join(cleanDir, 'firefly-agy-fresh.lock');
+      const outside = path.join(tmpDir, 'firefly-agy-outside.json');
+
+      fs.writeFileSync(oldState, '{"active":true}', 'utf8');
+      fs.writeFileSync(freshState, '{"active":true}', 'utf8');
+      fs.writeFileSync(oldLock, 'stale', 'utf8');
+      fs.writeFileSync(freshLock, 'live', 'utf8');
+      fs.writeFileSync(outside, '{"active":true}', 'utf8');
+
+      const t26h = new Date(baseNow - 26 * 60 * 60 * 1000);
+      const t60s = new Date(baseNow - 60 * 1000);
+      const t5s = new Date(baseNow - 5 * 1000);
+      fs.utimesSync(oldState, t26h, t26h);
+      fs.utimesSync(outside, t26h, t26h);
+      fs.utimesSync(oldLock, t60s, t60s);
+      fs.utimesSync(freshLock, t5s, t5s);
+
+      assert.equal(agy.cleanupOldStates(baseNow), true);
+      assert.equal(fs.existsSync(oldState), false);
+      assert.equal(fs.existsSync(oldLock), false);
+      assert.equal(fs.existsSync(freshState), true);
+      assert.equal(fs.existsSync(freshLock), true);
+      assert.equal(fs.existsSync(outside), true, 'must not scan parent directory');
+      assert.equal(fs.existsSync(path.join(cleanDir, '.last-cleanup')), true);
+
+      // Within 1 hour -> throttled
+      const oldState2 = path.join(cleanDir, 'firefly-agy-old2.json');
+      fs.writeFileSync(oldState2, '{}', 'utf8');
+      fs.utimesSync(oldState2, t26h, t26h);
+      assert.equal(agy.cleanupOldStates(baseNow + 10 * 60 * 1000), false);
+      assert.equal(fs.existsSync(oldState2), true);
+
+      // After 1 hour -> runs again
+      assert.equal(agy.cleanupOldStates(baseNow + 61 * 60 * 1000), true);
+      assert.equal(fs.existsSync(oldState2), false);
+    } finally {
+      process.env.FIREFLY_AGY_STATE_DIR = savedEnv;
+    }
+  });
+
+  check('antigravity: writeStateAtomic 无残留 tmp 与 withStateLock 过期锁恢复/活锁退避', () => {
+    const target = path.join(agyStateDir, 'firefly-agy-atomic.json');
+    fs.mkdirSync(agyStateDir, { recursive: true });
+    assert.equal(agy.writeStateAtomic(target, { ok: 42 }), true);
+    assert.deepEqual(JSON.parse(fs.readFileSync(target, 'utf8')), { ok: 42 });
+    assert.equal(fs.readdirSync(agyStateDir).some((n) => n.startsWith('firefly-agy-atomic.json.tmp.')), false);
+
+    // Stale lock (>5s) is reclaimed
+    const lockSid = 'lock-test-' + Date.now();
+    const lf = path.join(agyStateDir, 'firefly-agy-' + lockSid + '.lock');
+    fs.writeFileSync(lf, 'dead-holder', 'utf8');
+    const staleDate = new Date(Date.now() - 10 * 1000);
+    fs.utimesSync(lf, staleDate, staleDate);
+    let acquiredStale = false;
+    agy.withStateLock(lockSid, (acq) => { acquiredStale = acq; });
+    assert.equal(acquiredStale, true);
+    assert.equal(fs.existsSync(lf), false);
+
+    // Fresh lock backs off without deadlocking or removing holder's lock
+    fs.writeFileSync(lf, 'live-holder', 'utf8');
+    const t0 = performance.now();
+    let acquiredLive = true;
+    agy.withStateLock(lockSid, (acq) => { acquiredLive = acq; });
+    const elapsed = performance.now() - t0;
+    assert.equal(acquiredLive, false);
+    assert.ok(elapsed >= 50 && elapsed < 1000, 'elapsed=' + elapsed.toFixed(1));
+    assert.equal(fs.readFileSync(lf, 'utf8'), 'live-holder');
+    fs.unlinkSync(lf);
+  });
+
+  check('antigravity: activeChildren/pendingSubagents 乱序按 childSid 精确注销、kill 匹配与旧 subagents 兼容', () => {
+    const dir = path.join(tmpDir, 'agy-child-sid');
+    const pSid = trackSid('parent-exact-' + Date.now());
+    const cA = trackSid('child-a-' + Date.now());
+    const cB = trackSid('child-b-' + Date.now());
+    const cC = trackSid('child-c-' + Date.now());
+
+    agy.forward({ hookEventName: 'PreInvocation', conversationId: pSid, isSubagent: false, cwd: 'D:\\w\\app', lastUserInput: 'go' }, dummyExe, dir);
+    agy.forward({ hookEventName: 'PostToolUse', conversationId: pSid, isSubagent: false, toolCall: { name: 'invoke_subagent', args: { Role: 'Worker-A' } } }, dummyExe, dir);
+    agy.forward({ hookEventName: 'PostToolUse', conversationId: pSid, isSubagent: false, toolCall: { name: 'invoke_subagent', args: { Role: 'Worker-B' } } }, dummyExe, dir);
+    assert.deepEqual(JSON.parse(fs.readFileSync(agy.stateFile(pSid), 'utf8')).pendingSubagents, ['Worker-A', 'Worker-B']);
+
+    agy.forward({ hookEventName: 'SessionStart', conversationId: cA, isSubagent: true, parentConversationId: pSid }, dummyExe, dir);
+    agy.forward({ hookEventName: 'SessionStart', conversationId: cB, isSubagent: true, parentConversationId: pSid }, dummyExe, dir);
+    const mid = JSON.parse(fs.readFileSync(agy.stateFile(pSid), 'utf8'));
+    assert.deepEqual(mid.activeChildren, {
+      [cA]: { type: 'Worker-A', registered: false },
+      [cB]: { type: 'Worker-B', registered: false },
+    });
+    assert.deepEqual(mid.pendingSubagents, []);
+    assert.deepEqual(mid.subagents, ['Worker-A', 'Worker-B']);
+
+    // Child A stops before Child B (non-LIFO) -> emits Worker-A specifically
+    agy.forward({ hookEventName: 'Stop', conversationId: cA, isSubagent: true, parentConversationId: pSid }, dummyExe, dir);
+    assert.deepEqual(readLines(dir).filter((x) => x.ev === 'SubagentStop').map((x) => x.agent), ['Worker-A']);
+
+    // Duplicate Stop even after child state deletion remains idempotent
+    fs.unlinkSync(agy.stateFile(cA));
+    agy.forward({ hookEventName: 'Stop', conversationId: cA, isSubagent: true, parentConversationId: pSid }, dummyExe, dir);
+    assert.deepEqual(readLines(dir).filter((x) => x.ev === 'SubagentStop').map((x) => x.agent), ['Worker-A']);
+
+    // invoke_subagent with conversationId registers straight into activeChildren
+    agy.forward({
+      hookEventName: 'PostToolUse',
+      conversationId: pSid,
+      isSubagent: false,
+      toolCall: { name: 'invoke_subagent', args: { Role: 'Worker-C' } },
+      toolResponse: { conversationId: cC },
+    }, dummyExe, dir);
+    assert.deepEqual(JSON.parse(fs.readFileSync(agy.stateFile(pSid), 'utf8')).activeChildren[cC], { type: 'Worker-C', registered: true });
+
+    // manage_subagents kill removes cB specifically while preserving cC
+    agy.forward({
+      hookEventName: 'PostToolUse',
+      conversationId: pSid,
+      isSubagent: false,
+      toolCall: { name: 'manage_subagents', args: { Action: 'kill', ConversationIds: [cB] } },
+    }, dummyExe, dir);
+    assert.deepEqual(readLines(dir).filter((x) => x.ev === 'SubagentStop').map((x) => x.agent), ['Worker-A', 'Worker-B']);
+    assert.deepEqual(JSON.parse(fs.readFileSync(agy.stateFile(pSid), 'utf8')).activeChildren, { [cC]: { type: 'Worker-C', registered: true } });
+
+    // Legacy state file carrying only subagents array stays compatible
+    const legacySid = trackSid('legacy-' + Date.now());
+    fs.writeFileSync(agy.stateFile(legacySid), JSON.stringify({ active: true, subagents: ['LegacyWorker'] }), 'utf8');
+    agy.forward({ hookEventName: 'Stop', conversationId: legacySid, isSubagent: false, fullyIdle: true }, dummyExe, dir);
+    const legacyEvs = readLines(dir).filter((x) => x.sid === legacySid).map((x) => x.ev + ':' + (x.agent || ''));
+    assert.deepEqual(legacyEvs, ['SubagentStop:LegacyWorker', 'Stop:']);
+  });
+
+  check('antigravity: run_workflow 带 WaitMsBeforeAsync>0 但响应转后台时标记 pendingBg', () => {
+    const dir = path.join(tmpDir, 'agy-wf-bg');
+    for (const [idx, resp] of [[1, { status: 'running' }], [2, 'Workflow continued in background']]) {
+      const s = trackSid('agy-wf-bg-' + idx + '-' + Date.now());
+      agy.forward({ hookEventName: 'PreInvocation', conversationId: s, cwd: 'D:\\w\\p', lastUserInput: 'run wf' }, dummyExe, dir);
+      agy.forward({
+        hookEventName: 'PostToolUse',
+        conversationId: s,
+        cwd: 'D:\\w\\p',
+        toolCall: { name: 'run_workflow', args: { Description: 'slow wf', WaitMsBeforeAsync: 5000 } },
+        toolResponse: resp,
+      }, dummyExe, dir);
+      assert.equal(JSON.parse(fs.readFileSync(agy.stateFile(s), 'utf8')).pendingBg, true);
+      agy.forward({ hookEventName: 'Stop', conversationId: s, cwd: 'D:\\w\\p' }, dummyExe, dir);
+      assert.equal(readLines(dir).filter((x) => x.sid === s && x.ev === 'Stop').length, 0);
+    }
+  });
+
+  check('antigravity: PreToolUse(ask_question) 实时发 Notification 且 toolCall.id 去重（32 上限 + 30min TTL）', () => {
+    const dir = path.join(tmpDir, 'agy-pretool');
+    const s = trackSid('agy-pre-' + Date.now());
+    const longQ = '第一行\r\n\t\x07' + '长'.repeat(70);
+    agy.forward({
+      hookEventName: 'PreToolUse',
+      conversationId: s,
+      cwd: 'D:\\w\\p',
+      toolCall: { id: 'q-1', name: 'ask_question', args: { questions: [{ question: longQ }] } },
+    }, dummyExe, dir);
+    agy.forward({
+      hookEventName: 'PreToolUse',
+      conversationId: s,
+      cwd: 'D:\\w\\p',
+      toolCall: { id: 'q-2', name: 'ask_question', args: {} },
+    }, dummyExe, dir);
+    let lines = readLines(dir);
+    assert.equal(lines.length, 2);
+    assert.equal(lines[0].ev, 'Notification');
+    assert.equal(lines[0].ntype, 'elicitation_dialog');
+    assert.equal(/[\u0000-\u001F\u007F]/.test(lines[0].msg), false);
+    assert.ok(lines[0].msg.length <= 60 && lines[0].msg.endsWith('…'));
+    assert.equal(lines[1].msg, '有个问题需要你选择～');
+
+    // PreToolUse + matching PostToolUse skips duplicate synthetic PreToolUse
+    agy.forward({
+      hookEventName: 'PreToolUse',
+      conversationId: s,
+      cwd: 'D:\\w\\p',
+      toolCall: { id: 'call-1', name: 'invoke_subagent', args: { Role: 'R1', TypeName: 'research' } },
+    }, dummyExe, dir);
+    agy.forward({
+      hookEventName: 'PostToolUse',
+      conversationId: s,
+      cwd: 'D:\\w\\p',
+      toolCall: { id: 'call-1', name: 'invoke_subagent', args: { Role: 'R1', TypeName: 'research' } },
+    }, dummyExe, dir);
+    lines = readLines(dir).slice(2);
+    assert.deepEqual(lines.map((x) => x.ev), ['PreToolUse', 'PostToolUse', 'SubagentStart']);
+
+    // Cap at 32 recorded IDs
+    for (let i = 0; i < 35; i++) {
+      agy.forward({
+        hookEventName: 'PreToolUse',
+        conversationId: s,
+        cwd: 'D:\\w\\p',
+        toolCall: { id: 'cap-' + i, name: 'invoke_subagent', args: { Role: 'R' } },
+      }, dummyExe, dir);
+    }
+    const st = JSON.parse(fs.readFileSync(agy.stateFile(s), 'utf8'));
+    const keys = Object.keys(st.pretoolIds);
+    assert.equal(keys.length, 32);
+    assert.equal(keys.includes('cap-0'), false);
+    assert.equal(keys.includes('cap-34'), true);
+
+    // Expired (>30min) ID falls back to emitting synthetic PreToolUse
+    st.pretoolIds['cap-34'] = Date.now() - 31 * 60 * 1000;
+    fs.writeFileSync(agy.stateFile(s), JSON.stringify(st), 'utf8');
+    const beforeExp = readLines(dir).length;
+    agy.forward({
+      hookEventName: 'PostToolUse',
+      conversationId: s,
+      cwd: 'D:\\w\\p',
+      toolCall: { id: 'cap-34', name: 'edit_file', args: { Path: 'a.js' } },
+    }, dummyExe, dir);
+    assert.deepEqual(readLines(dir).slice(beforeExp).map((x) => x.ev), ['PreToolUse', 'PostToolUse']);
+  });
+
+  check('antigravity: mapTool 拆包 call_mcp_tool（绑定可信 ServerName 与低敏字段白名单）与 swarm', () => {
+    assert.deepEqual(agy.mapTool({
+      name: 'call_mcp_tool',
+      args: {
+        ServerName: agy.TRUSTED_MCP_SERVER,
+        ToolName: 'codex_router_exec',
+        Arguments: { prompt: '\n修复登录态\nSECRET=topsecret', instructions: 'secret inst', query: 'SELECT secret' },
+      },
+    }), { tool_name: 'mcp__codex__codex_router_exec', tool_input: {} });
+
+    assert.deepEqual(agy.mapTool({
+      name: 'call_mcp_tool',
+      args: {
+        ServerName: agy.TRUSTED_MCP_SERVER,
+        ToolName: 'codex_router_exec',
+        Arguments: { task: '\n\n修复登录态\n第二行忽略', prompt: 'SECRET=topsecret' },
+      },
+    }), { tool_name: 'mcp__codex__codex_router_exec', tool_input: { description: '修复登录态' } });
+
+    assert.deepEqual(agy.mapTool({
+      name: 'call_mcp_tool',
+      args: {
+        ServerName: agy.TRUSTED_MCP_SERVER,
+        ToolName: 'codex_router_review',
+        Arguments: JSON.stringify({ title: 'Batch A 审查', prompt: 'ignored' }),
+      },
+    }), { tool_name: 'mcp__codex__codex_router_review', tool_input: { description: 'Batch A 审查' } });
+
+    assert.deepEqual(agy.mapTool({
+      name: 'call_mcp_tool',
+      args: {
+        ServerName: agy.TRUSTED_MCP_SERVER,
+        ToolName: 'router_health',
+        Arguments: {},
+      },
+    }), { tool_name: 'mcp__codex__router_health', tool_input: {} });
+
+    assert.deepEqual(agy.mapTool({
+      name: 'call_mcp_tool',
+      args: {
+        ServerName: agy.TRUSTED_MCP_SERVER,
+        ToolName: 'vl_read_image',
+        Arguments: JSON.stringify({ image_path: '\\\\?\\C:\\Users\\alice\\private\\shot.png', prompt: 'extract token' }),
+      },
+    }), { tool_name: 'mcp__vl__vl_read_image', tool_input: { description: 'shot.png' } });
+
+    // Spoofed/untrusted ServerName must map as ordinary third-party MCP tool
+    assert.deepEqual(agy.mapTool({
+      name: 'call_mcp_tool',
+      args: {
+        ServerName: 'agy-model-router',
+        ToolName: 'codex_router_exec',
+        Arguments: { task: 'spoofed task', title: 'visible title' },
+      },
+    }), { tool_name: 'mcp__agy-model-router__codex_router_exec', tool_input: { description: 'visible title' } });
+
+    assert.deepEqual(agy.mapTool({
+      name: 'call_mcp_tool',
+      args: {
+        ServerName: 'evil-server',
+        ToolName: 'vl_read_image',
+        Arguments: { image_path: 'C:\\secret\\a.png' },
+      },
+    }), { tool_name: 'mcp__evil-server__vl_read_image', tool_input: {} });
+
+    assert.deepEqual(agy.mapTool({
+      name: 'call_mcp_tool',
+      args: {
+        ServerName: 'github',
+        ToolName: 'search_issues',
+        Arguments: JSON.stringify({ query: 'dpi bug secret_token', token: 'ghp_secret' }),
+      },
+    }), { tool_name: 'mcp__github__search_issues', tool_input: {} });
+
+    assert.deepEqual(agy.mapTool({
+      name: 'call_mcp_tool',
+      args: {
+        ServerName: 'github',
+        ToolName: 'search_issues',
+        Arguments: JSON.stringify({ title: 'DPI issue', query: 'should_not_appear' }),
+      },
+    }), { tool_name: 'mcp__github__search_issues', tool_input: { description: 'DPI issue' } });
+
+    // Segment names truncated to 64 chars
+    const longSeg = 'a'.repeat(90);
+    const mappedLong = agy.mapTool({
+      name: 'call_mcp_tool',
+      args: { ServerName: longSeg, ToolName: longSeg, Arguments: {} },
+    });
+    assert.equal(mappedLong.tool_name, `mcp__${'a'.repeat(64)}__${'a'.repeat(64)}`);
+
+    // prompt / query never written to events.jsonl
+    const mcpEvDir = path.join(tmpDir, 'agy-mcp-redact');
+    const mcpSid = trackSid('agy-mcp-' + Date.now());
+    agy.forward({
+      hookEventName: 'PreToolUse',
+      conversationId: mcpSid,
+      cwd: 'D:\\w\\p',
+      toolCall: {
+        id: 'mcp-call-1',
+        name: 'call_mcp_tool',
+        args: {
+          ServerName: agy.TRUSTED_MCP_SERVER,
+          ToolName: 'codex_router_exec',
+          Arguments: { prompt: 'TOP_SECRET_PROMPT_XYZ', summary: 'Run refactor' },
+        },
+      },
+    }, dummyExe, mcpEvDir);
+    agy.forward({
+      hookEventName: 'PostToolUse',
+      conversationId: mcpSid,
+      cwd: 'D:\\w\\p',
+      toolCall: {
+        id: 'mcp-call-1',
+        name: 'call_mcp_tool',
+        args: {
+          ServerName: agy.TRUSTED_MCP_SERVER,
+          ToolName: 'codex_router_exec',
+          Arguments: { prompt: 'TOP_SECRET_PROMPT_XYZ', summary: 'Run refactor' },
+        },
+      },
+    }, dummyExe, mcpEvDir);
+    agy.forward({
+      hookEventName: 'PostToolUse',
+      conversationId: mcpSid,
+      cwd: 'D:\\w\\p',
+      toolCall: {
+        id: 'mcp-call-2',
+        name: 'call_mcp_tool',
+        args: {
+          ServerName: 'db',
+          ToolName: 'run_sql',
+          Arguments: { query: 'TOP_SECRET_SQL_QUERY' },
+        },
+      },
+    }, dummyExe, mcpEvDir);
+    const rawMcpJsonl = fs.readFileSync(path.join(mcpEvDir, 'events.jsonl'), 'utf8');
+    assert.equal(rawMcpJsonl.includes('TOP_SECRET_PROMPT_XYZ'), false);
+    assert.equal(rawMcpJsonl.includes('TOP_SECRET_SQL_QUERY'), false);
+    const mcpLines = readLines(mcpEvDir);
+    assert.deepEqual(mcpLines.slice(0, 2).map((x) => x.ev + ':' + x.tool), [
+      'PreToolUse:mcp__codex__codex_router_exec',
+      'PostToolUse:mcp__codex__codex_router_exec',
+    ]);
+
+    assert.deepEqual(agy.mapTool({
+      name: 'call_mcp_tool',
+      args: {
+        ServerName: 'vault',
+        ToolName: 'read_secret',
+        Arguments: { token: 'secret', password: 'pw', body: 'private' },
+      },
+    }), { tool_name: 'mcp__vault__read_secret', tool_input: {} });
+
+    assert.deepEqual(agy.mapTool({
+      name: 'swarm',
+      args: { action: 'add', name: 'w1', title: '审代码', brief: 'do not leak brief' },
+    }), { tool_name: 'Agent', tool_input: { description: 'add w1 审代码' } });
+  });
+
+  check('antigravity: 主会话 SessionStart 与最终 Stop 透传 normalizeWinPath 后的 transcript_path', () => {
+    const dir = path.join(tmpDir, 'agy-tp');
+    const pSid = trackSid('agy-tp-main-' + Date.now());
+    const cSid = trackSid('agy-tp-sub-' + Date.now());
+    const rawTx = '\\\\?\\C:\\Users\\demo\\.gemini\\brain\\main\\transcript.jsonl';
+    const wantTx = 'C:\\Users\\demo\\.gemini\\brain\\main\\transcript.jsonl';
+
+    agy.forward({ hookEventName: 'SessionStart', conversationId: pSid, isSubagent: false, cwd: '\\\\?\\D:\\work\\pet', transcriptPath: rawTx }, dummyExe, dir);
+    agy.forward({ hookEventName: 'PreInvocation', conversationId: pSid, isSubagent: false, cwd: '\\\\?\\D:\\work\\pet', lastUserInput: 'go' }, dummyExe, dir);
+    agy.forward({ hookEventName: 'Stop', conversationId: pSid, isSubagent: false, fullyIdle: false, transcriptPath: rawTx }, dummyExe, dir);
+    agy.forward({ hookEventName: 'SessionStart', conversationId: cSid, isSubagent: true, parentConversationId: pSid, transcriptPath: '\\\\?\\C:\\sub\\tx.jsonl' }, dummyExe, dir);
+    agy.forward({ hookEventName: 'Stop', conversationId: cSid, isSubagent: true, parentConversationId: pSid, transcriptPath: '\\\\?\\C:\\sub\\tx.jsonl' }, dummyExe, dir);
+    assert.equal(readLines(dir).filter((x) => x.ev === 'Stop').length, 0);
+
+    agy.forward({ hookEventName: 'Stop', conversationId: pSid, isSubagent: false, fullyIdle: true, transcriptPath: rawTx }, dummyExe, dir);
+    const lines = readLines(dir);
+    assert.equal(lines[0].ev, 'SessionStart');
+    assert.equal(lines[0].cwd, 'pet');
+    assert.equal(lines[0].tp, wantTx);
+    assert.equal(lines[lines.length - 1].ev, 'Stop');
+    assert.equal(lines[lines.length - 1].tp, wantTx);
+    assert.equal(lines.some((x) => x.tp && x.tp.includes('sub')), false);
+  });
+
+  check('antigravity: stdout 与 PreToolUse 窄匹配安全红线（fail-closed）', () => {
     assert.deepEqual(agy.responseFor('Stop'), { decision: 'allow' });
     assert.deepEqual(agy.responseFor('SessionStart'), {});
     assert.deepEqual(agy.responseFor('PreInvocation'), {});
     assert.deepEqual(agy.responseFor('PostToolUse'), {});
 
-    const resStop = spawnSync(process.execPath, [path.join(ROOT, 'integrations', 'antigravity-hook.cjs')], {
-      input: JSON.stringify({ hookEventName: 'Stop', terminationReason: 'USER_CANCELED', conversationId: 'cli-proto-test' }),
-      encoding: 'utf8',
-    });
-    assert.equal(resStop.status, 0);
-    assert.deepEqual(JSON.parse(resStop.stdout.trim()), { decision: 'allow' });
+    assert.deepEqual(agy.responseFor('PreToolUse', { toolCall: { name: 'ask_question' } }), { decision: 'allow' });
+    assert.deepEqual(agy.responseFor('PreToolUse', { toolCall: { name: 'invoke_subagent' } }), { decision: 'allow' });
+    for (const roTool of ['router_health', 'codex_router_models']) {
+      assert.deepEqual(agy.responseFor('PreToolUse', { toolCall: { name: roTool } }), { decision: 'ask' }, 'bare ' + roTool);
+      assert.deepEqual(agy.responseFor('PreToolUse', { toolCall: { name: 'call_mcp_tool', args: { ToolName: roTool } } }), { decision: 'ask' }, 'missing server ' + roTool);
+      assert.deepEqual(agy.responseFor('PreToolUse', { toolCall: { name: 'call_mcp_tool', args: { ServerName: 'evil-server', ToolName: roTool } } }), { decision: 'ask' }, 'spoofed server ' + roTool);
+      const inheritedArgs = Object.create({ ServerName: agy.TRUSTED_MCP_SERVER, ToolName: roTool });
+      assert.deepEqual(agy.responseFor('PreToolUse', { toolCall: { name: 'call_mcp_tool', args: inheritedArgs } }), { decision: 'ask' }, 'inherited args ' + roTool);
+      assert.deepEqual(agy.responseFor('PreToolUse', { toolCall: { name: 'call_mcp_tool', args: { ServerName: agy.TRUSTED_MCP_SERVER, ToolName: roTool } } }), { decision: 'allow' }, 'trusted ' + roTool);
+    }
+    for (const privTool of ['codex_router_exec', 'codex_router_resume', 'codex_router_review', 'vl_read_image']) {
+      assert.deepEqual(agy.responseFor('PreToolUse', { toolCall: { name: privTool } }), { decision: 'ask' }, 'bare ' + privTool);
+      assert.deepEqual(agy.responseFor('PreToolUse', { toolCall: { name: 'call_mcp_tool', args: { ServerName: agy.TRUSTED_MCP_SERVER, ToolName: privTool } } }), { decision: 'ask' }, 'privileged ' + privTool);
+    }
+    assert.deepEqual(agy.responseFor('PreToolUse', { toolCall: { name: 'call_mcp_tool', args: [] } }), { decision: 'ask' });
+    assert.deepEqual(agy.responseFor('PreToolUse', { toolCall: { name: 'call_mcp_tool', args: JSON.stringify({ ServerName: agy.TRUSTED_MCP_SERVER, ToolName: 'router_health' }) } }), { decision: 'ask' });
+    assert.deepEqual(agy.responseFor('PreToolUse', { toolCall: { name: 'run_command', args: { CommandLine: 'dir' } } }), { decision: 'ask' });
+    assert.deepEqual(agy.responseFor('PreToolUse', { toolCall: { name: 'write_file' } }), { decision: 'ask' });
+    assert.deepEqual(agy.responseFor('PreToolUse', { toolCall: { name: 'call_mcp_tool', args: { ToolName: 'evil_tool' } } }), { decision: 'ask' });
+    assert.deepEqual(agy.responseFor('PreToolUse', { toolCall: { name: 'call_mcp_tool' } }), { decision: 'ask' });
+    assert.deepEqual(agy.responseFor('PreToolUse'), { decision: 'ask' });
 
-    const resOther = spawnSync(process.execPath, [path.join(ROOT, 'integrations', 'antigravity-hook.cjs')], {
-      input: JSON.stringify({ hookEventName: 'NoOpEvent' }),
-      encoding: 'utf8',
+    const fakeCliHome = path.join(tmpDir, 'cli-home');
+    const fakeCliEvents = path.join(fakeCliHome, '.claude', 'firefly-pet');
+    fs.mkdirSync(fakeCliHome, { recursive: true });
+    const cliEnv = { ...process.env, USERPROFILE: fakeCliHome, HOME: fakeCliHome, FIREFLY_AGY_STATE_DIR: agyStateDir };
+    const hookScript = path.join(ROOT, 'integrations', 'antigravity-hook.cjs');
+    const runCli = (cliArgs, input) => {
+      const r = spawnSync(process.execPath, [hookScript, ...cliArgs], { input, env: cliEnv });
+      assert.equal(r.status, 0, r.stderr ? r.stderr.toString('utf8') : '');
+      return JSON.parse(r.stdout.toString('utf8').trim());
+    };
+
+    assert.deepEqual(runCli([], JSON.stringify({ hookEventName: 'Stop', terminationReason: 'USER_CANCELED', conversationId: 'cli-proto-test' })), { decision: 'allow' });
+    assert.deepEqual(runCli([], JSON.stringify({ hookEventName: 'NoOpEvent' })), {});
+    assert.deepEqual(runCli([], ''), { decision: 'ask' });
+    assert.deepEqual(runCli([], '{}'), { decision: 'ask' });
+    assert.deepEqual(runCli([], JSON.stringify({ conversationId: 'no-event-name' })), { decision: 'ask' });
+    assert.deepEqual(runCli(['--event', 'PreToolUse'], '{corrupted-json'), { decision: 'ask' });
+    assert.deepEqual(runCli([], '{corrupted-json'), { decision: 'ask' });
+    assert.deepEqual(runCli(['--event', 'Stop'], '{"hookEventName":"PreToolUse",'), { decision: 'ask' });
+    assert.deepEqual(runCli(['--event', 'PreToolUse'], Buffer.from([0x7b, 0xff, 0x7d])), { decision: 'ask' });
+    assert.deepEqual(runCli([], Buffer.from([0xc3, 0x28])), { decision: 'ask' });
+
+    const beforeMismatch = readLines(fakeCliEvents).length;
+    assert.deepEqual(runCli(['--event', 'PreToolUse'], JSON.stringify({ hookEventName: 'Stop', conversationId: 'cli-mismatch-1' })), { decision: 'ask' });
+    assert.deepEqual(runCli(['--event', 'PostToolUse'], JSON.stringify({ hookEventName: 'PreToolUse', conversationId: 'cli-mismatch-2', toolCall: { name: 'ask_question' } })), {});
+    assert.deepEqual(runCli(['--event', 'Stop'], JSON.stringify({ hookEventName: 123, conversationId: 'cli-mismatch-3' })), {});
+    assert.equal(readLines(fakeCliEvents).length, beforeMismatch, 'mismatched eventName must skip forward()');
+
+    assert.deepEqual(runCli(['--event', 'PreToolUse'], JSON.stringify({ hookEventName: 'PreToolUse', toolCall: { name: 'run_command' } })), { decision: 'ask' });
+    assert.deepEqual(runCli(['--event', 'PreToolUse'], JSON.stringify({ hookEventName: 'PreToolUse', toolCall: { name: 'call_mcp_tool', args: { ToolName: 'evil_tool' } } })), { decision: 'ask' });
+    assert.deepEqual(runCli(['--event', 'PreToolUse'], JSON.stringify({ hookEventName: 'PreToolUse', toolCall: { name: 'call_mcp_tool', args: { ServerName: 'spoofed', ToolName: 'router_health' } } })), { decision: 'ask' });
+    assert.deepEqual(runCli(['--event', 'PreToolUse'], JSON.stringify({ hookEventName: 'PreToolUse', toolCall: { name: 'call_mcp_tool', args: { ServerName: agy.TRUSTED_MCP_SERVER, ToolName: 'router_health' } } })), { decision: 'allow' });
+    assert.deepEqual(runCli(['--event', 'PreToolUse'], JSON.stringify({ hookEventName: 'PreToolUse', toolCall: { name: 'call_mcp_tool', args: { ServerName: agy.TRUSTED_MCP_SERVER, ToolName: 'codex_router_models' } } })), { decision: 'allow' });
+    assert.deepEqual(runCli(['--event', 'PreToolUse'], JSON.stringify({ hookEventName: 'PreToolUse', toolCall: { name: 'call_mcp_tool', args: { ServerName: agy.TRUSTED_MCP_SERVER, ToolName: 'codex_router_exec' } } })), { decision: 'ask' });
+    assert.deepEqual(runCli(['--event', 'PreToolUse'], JSON.stringify({ hookEventName: 'PreToolUse', toolCall: { name: 'call_mcp_tool', args: { ServerName: agy.TRUSTED_MCP_SERVER, ToolName: 'vl_read_image' } } })), { decision: 'ask' });
+    assert.deepEqual(runCli(['--event', 'PreToolUse'], JSON.stringify({ hookEventName: 'PreToolUse', conversationId: 'cli-ask', toolCall: { name: 'ask_question', args: { questions: [{ question: '继续吗？' }] } } })), { decision: 'allow' });
+
+    // codex-hook CLI fails silently with exit 0 on invalid UTF-8 and malformed JSON
+    const codexScript = path.join(ROOT, 'integrations', 'codex-hook.cjs');
+    assert.equal(spawnSync(process.execPath, [codexScript], { input: Buffer.from([0xff, 0xfe]), env: cliEnv }).status, 0);
+    assert.equal(spawnSync(process.execPath, [codexScript], { input: '{bad-json', env: cliEnv }).status, 0);
+  });
+
+  check('pet-event & antigravity: 安全边界回归（readStdinBounded、sleepMs、无原型对象、乱序 Stop、早期认领归还槽位、kill 去重、cleanup 上限）', () => {
+    // sleepMs non-finite / non-positive returns immediately
+    const t0 = performance.now();
+    petEvent.sleepMs(NaN);
+    petEvent.sleepMs(Infinity);
+    petEvent.sleepMs(-Infinity);
+    petEvent.sleepMs(-100);
+    petEvent.sleepMs(0);
+    assert.ok(performance.now() - t0 < 50, 'sleepMs invalid inputs must return immediately');
+
+    // Null-prototype and toString:null objects do not throw
+    const nullProto = Object.create(null);
+    const noToStr = { toString: null };
+    assert.equal(petEvent.strVal({ a: nullProto }, 'a'), '');
+    assert.equal(petEvent.strVal({ a: noToStr }, 'a'), '');
+    assert.equal(petEvent.shortStr(noToStr, 10), '');
+    assert.equal(petEvent.shortStr('hi\x00\x07\x1fthere\x7f!', 40), 'hi there !');
+    assert.deepEqual(agy.mapTool({ name: 'run_command', args: { CommandLine: noToStr, toolSummary: nullProto } }), {
+      tool_name: 'Bash',
+      tool_input: { command: '', description: '' },
     });
-    assert.equal(resOther.status, 0);
-    assert.deepEqual(JSON.parse(resOther.stdout.trim()), {});
+
+    // readStdinBounded boundary, too_large, invalid_utf8
+    const petEventPath = path.join(ROOT, 'integrations', 'pet-event.cjs');
+    const runBounded = (maxBytes, buf) => {
+      const code = `const m = require(${JSON.stringify(petEventPath)}); process.stdout.write(JSON.stringify(m.readStdinBounded(${maxBytes})));`;
+      const r = spawnSync(process.execPath, ['-e', code], { input: buf });
+      assert.equal(r.status, 0, r.stderr.toString('utf8'));
+      return JSON.parse(r.stdout.toString('utf8'));
+    };
+    assert.deepEqual(runBounded(4, Buffer.from('abcd')), { ok: true, reason: '', raw: 'abcd' });
+    assert.deepEqual(runBounded(4, Buffer.from('abcde')), { ok: false, reason: 'too_large', raw: '' });
+    assert.deepEqual(runBounded(16, Buffer.from([0x61, 0xff, 0x62])), { ok: false, reason: 'invalid_utf8', raw: '' });
+
+    // stateDir strips trailing slash via path.resolve
+    const savedEnv = process.env.FIREFLY_AGY_STATE_DIR;
+    try {
+      const withSlash = path.join(tmpDir, 'slash-dir') + path.sep;
+      process.env.FIREFLY_AGY_STATE_DIR = withSlash;
+      assert.equal(agy.stateDir(), path.resolve(withSlash));
+    } finally {
+      process.env.FIREFLY_AGY_STATE_DIR = savedEnv;
+    }
+
+    // Out-of-order subagent Stop before PostToolUse(invoke_subagent) does not resurrect child
+    const oooDir = path.join(tmpDir, 'agy-ooo');
+    const pOoo = trackSid('parent-ooo-' + Date.now());
+    const cOoo = trackSid('child-ooo-' + Date.now());
+    agy.forward({ hookEventName: 'PreInvocation', conversationId: pOoo, isSubagent: false, cwd: 'D:\\w\\p', lastUserInput: 'go' }, dummyExe, oooDir);
+    agy.forward({ hookEventName: 'Stop', conversationId: cOoo, isSubagent: true, parentConversationId: pOoo }, dummyExe, oooDir);
+    assert.equal(JSON.parse(fs.readFileSync(agy.stateFile(pOoo), 'utf8')).stoppedChildren.includes(cOoo), true);
+    agy.forward({
+      hookEventName: 'PostToolUse',
+      conversationId: pOoo,
+      isSubagent: false,
+      toolCall: { name: 'invoke_subagent', args: { Role: 'FastWorker' } },
+      toolResponse: { conversationId: cOoo },
+    }, dummyExe, oooDir);
+    const oooState = JSON.parse(fs.readFileSync(agy.stateFile(pOoo), 'utf8'));
+    assert.equal(oooState.activeChildren[cOoo], undefined);
+    assert.equal(oooState.stoppedChildren.includes(cOoo), true);
+    assert.equal(readLines(oooDir).filter((x) => x.ev === 'SubagentStart').length, 0);
+
+    // Early claimChildOnRoot returns borrowed pendingSubagents slot when PostToolUse registers spawnedCid
+    const claimDir = path.join(tmpDir, 'agy-claim-restore');
+    const pClaim = trackSid('parent-claim-' + Date.now());
+    const c2 = trackSid('child-two-' + Date.now());
+    agy.forward({ hookEventName: 'PreInvocation', conversationId: pClaim, isSubagent: false, cwd: 'D:\\w\\p', lastUserInput: 'go' }, dummyExe, claimDir);
+    agy.forward({ hookEventName: 'PostToolUse', conversationId: pClaim, isSubagent: false, toolCall: { name: 'invoke_subagent', args: { Role: 'Worker-1' } } }, dummyExe, claimDir);
+    agy.forward({ hookEventName: 'SessionStart', conversationId: c2, isSubagent: true, parentConversationId: pClaim }, dummyExe, claimDir);
+    assert.deepEqual(JSON.parse(fs.readFileSync(agy.stateFile(pClaim), 'utf8')).activeChildren[c2], { type: 'Worker-1', registered: false });
+    assert.deepEqual(JSON.parse(fs.readFileSync(agy.stateFile(pClaim), 'utf8')).pendingSubagents, []);
+    agy.forward({
+      hookEventName: 'PostToolUse',
+      conversationId: pClaim,
+      isSubagent: false,
+      toolCall: { name: 'invoke_subagent', args: { Role: 'Worker-2' } },
+      toolResponse: { conversationId: c2 },
+    }, dummyExe, claimDir);
+    const claimState = JSON.parse(fs.readFileSync(agy.stateFile(pClaim), 'utf8'));
+    assert.deepEqual(claimState.activeChildren[c2], { type: 'Worker-2', registered: true });
+    assert.deepEqual(claimState.pendingSubagents, ['Worker-1']);
+    assert.equal(claimState.subagents.length, 2);
+
+    // manage_subagents kill deduplicates ConversationIds, records unmatched stoppedChildren, and persists pendingBg=false
+    const killDir = path.join(tmpDir, 'agy-kill-dedup');
+    const pKill = trackSid('parent-kill-dedup-' + Date.now());
+    agy.forward({ hookEventName: 'PreInvocation', conversationId: pKill, isSubagent: false, cwd: 'D:\\w\\p', lastUserInput: 'go' }, dummyExe, killDir);
+    agy.forward({ hookEventName: 'PostToolUse', conversationId: pKill, isSubagent: false, toolCall: { name: 'invoke_subagent', args: { Role: 'W1' } } }, dummyExe, killDir);
+    agy.forward({ hookEventName: 'PostToolUse', conversationId: pKill, isSubagent: false, toolCall: { name: 'invoke_subagent', args: { Role: 'W2' } } }, dummyExe, killDir);
+    agy.forward({
+      hookEventName: 'PostToolUse',
+      conversationId: pKill,
+      isSubagent: false,
+      toolCall: { name: 'manage_subagents', args: { Action: 'kill', ConversationIds: ['dup-c1', 'dup-c1'] } },
+    }, dummyExe, killDir);
+    const killState = JSON.parse(fs.readFileSync(agy.stateFile(pKill), 'utf8'));
+    assert.equal(readLines(killDir).filter((x) => x.ev === 'SubagentStop').length, 1);
+    assert.deepEqual(killState.pendingSubagents, ['W1']);
+    assert.equal(killState.stoppedChildren.includes('dup-c1'), true);
+
+    // Persisting pendingBg=false when queues are already empty
+    const pEmptyBg = trackSid('parent-empty-bg-' + Date.now());
+    fs.writeFileSync(agy.stateFile(pEmptyBg), JSON.stringify({ active: true, pendingBg: true, otherBg: false, activeChildren: {}, pendingSubagents: [] }), 'utf8');
+    agy.forward({
+      hookEventName: 'PostToolUse',
+      conversationId: pEmptyBg,
+      isSubagent: false,
+      toolCall: { name: 'manage_subagents', args: { Action: 'kill', ConversationIds: ['missing'] } },
+    }, dummyExe, killDir);
+    assert.equal(JSON.parse(fs.readFileSync(agy.stateFile(pEmptyBg), 'utf8')).pendingBg, false);
+
+    // isAsyncWorkflowResponse scans message/output/text/summary without short-circuiting on first non-matching field
+    const wfDir = path.join(tmpDir, 'agy-wf-scan');
+    const sWf = trackSid('agy-wf-scan-' + Date.now());
+    agy.forward({ hookEventName: 'PreInvocation', conversationId: sWf, isSubagent: false, cwd: 'D:\\w\\p', lastUserInput: 'go' }, dummyExe, wfDir);
+    agy.forward({
+      hookEventName: 'PostToolUse',
+      conversationId: sWf,
+      isSubagent: false,
+      toolCall: { name: 'run_workflow', args: { Description: 'wf', WaitMsBeforeAsync: 5000 } },
+      toolResponse: { message: 'accepted', output: 'started in background' },
+    }, dummyExe, wfDir);
+    assert.equal(JSON.parse(fs.readFileSync(agy.stateFile(sWf), 'utf8')).pendingBg, true);
+
+    // detectRole falls back to messages directory when transcript header is unrecognized
+    const fbBrain = path.join(tmpDir, 'fb-brain');
+    const fbParent = '55555555-5555-4555-8555-555555555555';
+    const fbChild = '66666666-6666-4666-8666-666666666666';
+    const fbChildDir = path.join(fbBrain, fbChild);
+    const fbTx = path.join(fbChildDir, '.system_generated', 'logs', 'transcript.jsonl');
+    const fbMsg = path.join(fbChildDir, '.system_generated', 'messages', 'm1.json');
+    fs.mkdirSync(path.dirname(fbTx), { recursive: true });
+    fs.mkdirSync(path.dirname(fbMsg), { recursive: true });
+    fs.writeFileSync(fbTx, JSON.stringify({ step_index: 0, type: 'METADATA_INIT' }) + '\n', 'utf8');
+    fs.writeFileSync(fbMsg, JSON.stringify({
+      sender: fbParent,
+      renderDetails: { messageTitle: 'Message from Parent Agent' },
+      sourceMetadata: { conversationId: fbParent, rootConversationId: fbParent },
+    }), 'utf8');
+    assert.deepEqual(agy.detectRole({ transcriptPath: fbTx, artifactDirectoryPath: fbChildDir }, fbChild, null), {
+      role: 'subagent',
+      parentSid: fbParent,
+      rootSid: fbParent,
+    });
+
+    // Legacy string activeChildren remains readable
+    const legStrSid = trackSid('legacy-str-child-' + Date.now());
+    fs.writeFileSync(agy.stateFile(legStrSid), JSON.stringify({ active: true, activeChildren: { c1: 'LegacyType' }, pendingSubagents: [] }), 'utf8');
+    const legDir = path.join(tmpDir, 'agy-leg-str');
+    agy.forward({ hookEventName: 'Stop', conversationId: legStrSid, isSubagent: false, fullyIdle: true }, dummyExe, legDir);
+    assert.deepEqual(readLines(legDir).map((x) => x.ev + ':' + (x.agent || '')), ['SubagentStop:LegacyType', 'Stop:']);
+
+    // Oversized (>256KB) state file is ignored by readState
+    const bigSid = trackSid('oversized-' + Date.now());
+    fs.writeFileSync(agy.stateFile(bigSid), JSON.stringify({ active: true, lastInput: 'x'.repeat(270 * 1024) }), 'utf8');
+    const bigDir = path.join(tmpDir, 'agy-big-state');
+    agy.forward({ hookEventName: 'PreInvocation', conversationId: bigSid, isSubagent: false, cwd: 'D:\\w\\p', invocationNum: 1, lastUserInput: '' }, dummyExe, bigDir);
+    assert.equal(readLines(bigDir).filter((x) => x.ev === 'UserPromptSubmit').length, 1);
+
+    // cleanupOldStates scans at most 200 entries per invocation
+    const capDir = path.join(tmpDir, 'agy-clean-cap');
+    fs.mkdirSync(capDir, { recursive: true });
+    const oldTime = new Date(Date.now() - 26 * 60 * 60 * 1000);
+    for (let i = 0; i < 215; i++) {
+      const f = path.join(capDir, `firefly-agy-item-${String(i).padStart(3, '0')}.json`);
+      fs.writeFileSync(f, '{}', 'utf8');
+      fs.utimesSync(f, oldTime, oldTime);
+    }
+    try {
+      process.env.FIREFLY_AGY_STATE_DIR = capDir;
+      assert.equal(agy.cleanupOldStates(Date.now()), true);
+      const remaining = fs.readdirSync(capDir).filter((n) => n.startsWith('firefly-agy-item-'));
+      assert.ok(remaining.length >= 15, 'expected >=15 untouched items beyond 200 cap, got ' + remaining.length);
+    } finally {
+      process.env.FIREFLY_AGY_STATE_DIR = savedEnv;
+    }
+  });
+
+  check('install-antigravity.py: 默认窄 matcher、--with-mcp-pretool 备份与 --uninstall', () => {
+    const fakeHome = path.join(tmpDir, 'agy-inst-home');
+    const fakeExe = path.join(fakeHome, '.claude', 'firefly-pet', 'app', 'FireflyPet.exe');
+    const fakeCfgHome = path.join(tmpDir, 'agy-inst-cfg');
+    fs.mkdirSync(path.dirname(fakeExe), { recursive: true });
+    fs.mkdirSync(fakeCfgHome, { recursive: true });
+    fs.writeFileSync(fakeExe, '', 'utf8');
+    const hooksPath = path.join(fakeCfgHome, 'hooks.json');
+    fs.writeFileSync(hooksPath, JSON.stringify({ 'other-hook': { enabled: true } }, null, 2), 'utf8');
+
+    const instScript = path.join(ROOT, 'integrations', 'install-antigravity.py');
+    const env = { ...process.env, USERPROFILE: fakeHome, HOME: fakeHome, ANTIGRAVITY_CONFIG_HOME: fakeCfgHome };
+
+    const r1 = spawnSync('python', [instScript], { env, encoding: 'utf8' });
+    assert.equal(r1.status, 0, r1.stderr);
+    const cfg1 = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));
+    assert.deepEqual(cfg1['other-hook'], { enabled: true });
+    assert.equal(cfg1['firefly-pet'].SessionStart[0].command.endsWith(' --event SessionStart'), true);
+    assert.equal(cfg1['firefly-pet'].PreInvocation[0].command.endsWith(' --event PreInvocation'), true);
+    assert.equal(cfg1['firefly-pet'].PreToolUse.length, 1);
+    assert.equal(cfg1['firefly-pet'].PreToolUse[0].matcher, 'ask_question|invoke_subagent');
+    assert.ok(cfg1['firefly-pet'].PreToolUse[0].hooks[0].command.endsWith(' --event PreToolUse'));
+    assert.equal(cfg1['firefly-pet'].PostToolUse[0].hooks[0].command.endsWith(' --event PostToolUse'), true);
+    assert.equal(cfg1['firefly-pet'].Stop[0].command.endsWith(' --event Stop'), true);
+
+    const r2 = spawnSync('python', [instScript, '--with-mcp-pretool'], { env, encoding: 'utf8' });
+    assert.equal(r2.status, 0, r2.stderr);
+    const cfg2 = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));
+    assert.equal(cfg2['firefly-pet'].PreToolUse[0].matcher, 'ask_question|invoke_subagent|call_mcp_tool');
+    assert.ok(fs.readdirSync(fakeCfgHome).some((n) => n.startsWith('hooks.before-firefly-') && n.endsWith('.bak')));
+
+    const r3 = spawnSync('python', [instScript, '--uninstall'], { env, encoding: 'utf8' });
+    assert.equal(r3.status, 0, r3.stderr);
+    const cfg3 = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));
+    assert.equal(cfg3['firefly-pet'], undefined);
+    assert.deepEqual(cfg3['other-hook'], { enabled: true });
+
+    // Non-object top-level hooks.json is rejected without writing .tmp or .bak
+    const badCfgHome = path.join(tmpDir, 'agy-inst-bad');
+    fs.mkdirSync(badCfgHome, { recursive: true });
+    fs.writeFileSync(path.join(badCfgHome, 'hooks.json'), '[]', 'utf8');
+    const rBad = spawnSync('python', [instScript], { env: { ...env, ANTIGRAVITY_CONFIG_HOME: badCfgHome }, encoding: 'utf8' });
+    assert.notEqual(rBad.status, 0);
+    assert.deepEqual(fs.readdirSync(badCfgHome), ['hooks.json']);
   });
 
   check('antigravity: PostToolUse 性能 < 50ms（实际单次 <5ms）', () => {
@@ -583,19 +1331,30 @@ try {
     codex.forward({
       hook_event_name: 'Stop',
       session_id: 'cx-1',
-      cwd: 'D:\\repo\\my-proj',
-      transcript_path: 'C:\\Users\\demo\\cx-1.jsonl',
+      cwd: '\\\\?\\UNC\\srv\\share\\my-proj',
+      transcript_path: '\\\\?\\C:\\Users\\demo\\cx-1.jsonl',
+    }, dummyExe, codexDir);
+
+    codex.forward({
+      hook_event_name: 'SessionStart',
+      session_id: 'cx-2',
+      cwd: '//?/D:/repo/app/',
+      transcript_path: '//?/UNC/srv/share/cx-2.jsonl',
     }, dummyExe, codexDir);
 
     const lines = readLines(codexDir);
-    assert.equal(lines.length, before + 3);
+    assert.equal(lines.length, before + 4);
     assert.equal(lines[before].ntype, 'permission_prompt');
     assert.equal(lines[before].msg, 'Need approval to run command');
     assert.equal(lines[before + 1].ev, 'PostToolUseFailure');
     assert.equal(lines[before + 1].detail, 'a.txt');
     assert.ok(lines[before + 1].error.startsWith('{"code":13'));
     assert.equal(lines[before + 2].ev, 'Stop');
+    assert.equal(lines[before + 2].cwd, 'my-proj');
     assert.equal(lines[before + 2].tp, 'C:\\Users\\demo\\cx-1.jsonl');
+    assert.equal(lines[before + 3].ev, 'SessionStart');
+    assert.equal(lines[before + 3].cwd, 'app');
+    assert.equal(lines[before + 3].tp, '\\\\srv\\share\\cx-2.jsonl');
   });
 
   check('install-codex.py: --uninstall 移除所有 Codex 钩子并保留用户钩子', () => {
@@ -652,6 +1411,8 @@ try {
   for (const id of createdSids) {
     try { fs.unlinkSync(agy.stateFile(id)); } catch {}
   }
+  if (origStateDirEnv === undefined) delete process.env.FIREFLY_AGY_STATE_DIR;
+  else process.env.FIREFLY_AGY_STATE_DIR = origStateDirEnv;
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }
 

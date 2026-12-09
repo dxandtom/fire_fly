@@ -63,6 +63,12 @@ namespace FireflyPet
                     if (DateTime.TryParse(args[++i], CultureInfo.InvariantCulture, DateTimeStyles.None, out td)) TestDate = td.Date;
                 }
                 else if (args[i] == "--focus-claude") return Desk.FocusClaude();
+                else if (args[i] == "--focus-app" && i + 1 < args.Length)
+                {
+                    string focusApp = args[++i];
+                    string focusProj = (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal)) ? args[++i] : "";
+                    return Desk.FocusApp(focusApp, focusProj);
+                }
                 else if (args[i] == "--quit") return Quit();
             }
             Directory.CreateDirectory(DataDir);
@@ -158,6 +164,28 @@ namespace FireflyPet
             Process.Start(new ProcessStartInfo(exe, "--data \"" + DataDir + "\"") { UseShellExecute = false });
         }
 
+        static void CleanOldBinaries()
+        {
+            var dirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (!string.IsNullOrEmpty(AppDir)) dirs.Add(AppDir.TrimEnd('\\', '/'));
+            if (!string.IsNullOrEmpty(AppDomain.CurrentDomain.BaseDirectory))
+                dirs.Add(AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/'));
+            if (!string.IsNullOrEmpty(DataDir))
+                dirs.Add(System.IO.Path.Combine(DataDir, "app"));
+            foreach (string dir in dirs)
+            {
+                try
+                {
+                    if (!Directory.Exists(dir)) continue;
+                    foreach (string f in Directory.GetFiles(dir, "FireflyPet.exe*.old"))
+                    {
+                        try { File.Delete(f); } catch { }
+                    }
+                }
+                catch { }
+            }
+        }
+
         // 单独成方法：守护模式不会因 JIT 编译 Main 而加载 WPF
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         static int RunPet(bool demo)
@@ -166,6 +194,7 @@ namespace FireflyPet
             using (var mutex = new Mutex(true, PetMutex, out created))
             {
                 if (!created) return 0;
+                CleanOldBinaries();
                 string pidFile = System.IO.Path.Combine(DataDir, "pet.pid");
                 try { File.WriteAllText(pidFile, Process.GetCurrentProcess().Id.ToString()); } catch { }
 
@@ -232,7 +261,7 @@ namespace FireflyPet
                 var quit = new EventWaitHandle(false, EventResetMode.AutoReset, Program.WatchQuit);
                 while (!Program.NewerInstalled())
                 {
-                    bool up = ClaudeDesktopRunning();
+                    bool up = AnyHostDesktopRunning();
                     // 只在"桌面端刚启动"时拉起：用户手动退出桌宠后，不会被立刻拉回来
                     if (up && !was && Json.Load<Config>(cfgFile).FollowClaude)
                     {
@@ -273,8 +302,66 @@ namespace FireflyPet
 
         public static bool IsDesktopPath(string path)
         {
-            path = path.ToLowerInvariant();
+            path = (path ?? "").ToLowerInvariant();
             return path.EndsWith("\\claude.exe") && !path.Contains("\\claude-code\\") && !path.Contains("\\.local\\") && !path.Contains("\\npm\\");
+        }
+
+        public static bool IsAntigravityDesktopPath(string path)
+        {
+            path = (path ?? "").ToLowerInvariant();
+            return path.EndsWith("\\antigravity.exe") && !path.Contains("\\node_modules\\") && !path.Contains("\\npm\\");
+        }
+
+        public static bool IsCodexDesktopPath(string path)
+        {
+            path = (path ?? "").ToLowerInvariant();
+            if (!path.EndsWith("\\codex.exe")) return false;
+            if (path.Contains("\\npm\\") || path.Contains("\\node_modules\\") || path.Contains("\\.local\\")
+                || path.Contains("\\.cargo\\") || path.Contains("\\scoop\\") || path.Contains("\\winget\\links\\")
+                || path.Contains("\\resources\\") || path.Contains("\\vendor\\"))
+                return false;
+            return true;
+        }
+
+        public static bool IsHostDesktopPath(string path)
+        {
+            return IsDesktopPath(path) || IsAntigravityDesktopPath(path) || IsCodexDesktopPath(path);
+        }
+
+        static volatile int knownHostDesktop;
+        static readonly Dictionary<int, bool> hostCache = new Dictionary<int, bool>();
+        static readonly string[] HostExes = { "claude.exe", "antigravity.exe", "codex.exe" };
+
+        // 检测 Claude / Antigravity / Codex 任意桌面端是否在运行：优先复查已缓存 PID，失效时单次快照扫描
+        public static bool AnyHostDesktopRunning()
+        {
+            int pid = knownHostDesktop;
+            if (pid != 0 && IsHostDesktopPath(ImagePath(pid, true))) return true;
+            pid = HostDesktopPids().FirstOrDefault();
+            knownHostDesktop = pid;
+            return pid != 0;
+        }
+
+        public static HashSet<int> HostDesktopPids()
+        {
+            var pids = new HashSet<int>();
+            lock (hostCache)
+            {
+                var alive = PidsNamedAny(HostExes);
+                foreach (int pid in hostCache.Keys.Where(k => !alive.Contains(k)).ToList()) hostCache.Remove(pid);
+                foreach (int pid in alive)
+                {
+                    bool desk;
+                    if (!hostCache.TryGetValue(pid, out desk))
+                    {
+                        string path = ImagePath(pid);
+                        desk = IsHostDesktopPath(path);
+                        if (path.Length > 0) hostCache[pid] = desk;
+                    }
+                    if (desk) pids.Add(pid);
+                }
+            }
+            return pids;
         }
 
         // 每个 claude.exe 是不是桌面端只查一次路径；进程列表用轻量快照（Process.GetProcessesByName 每次约 10ms）
@@ -304,6 +391,11 @@ namespace FireflyPet
 
         static HashSet<int> PidsNamed(string exe)
         {
+            return PidsNamedAny(new[] { exe });
+        }
+
+        static HashSet<int> PidsNamedAny(string[] exes)
+        {
             var pids = new HashSet<int>();
             IntPtr snap = CreateToolhelp32Snapshot(2 /* TH32CS_SNAPPROCESS */, 0);
             if (snap == IntPtr.Zero || snap == new IntPtr(-1)) return pids;
@@ -311,7 +403,16 @@ namespace FireflyPet
             {
                 var e = new PROCESSENTRY32 { dwSize = Marshal.SizeOf(typeof(PROCESSENTRY32)) };
                 for (bool ok = Process32First(snap, ref e); ok; ok = Process32Next(snap, ref e))
-                    if (string.Equals(e.szExeFile, exe, StringComparison.OrdinalIgnoreCase)) pids.Add(e.th32ProcessID);
+                {
+                    for (int i = 0; i < exes.Length; i++)
+                    {
+                        if (string.Equals(e.szExeFile, exes[i], StringComparison.OrdinalIgnoreCase))
+                        {
+                            pids.Add(e.th32ProcessID);
+                            break;
+                        }
+                    }
+                }
             }
             finally { CloseHandle(snap); }
             return pids;
