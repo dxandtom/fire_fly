@@ -53,11 +53,19 @@ namespace FireflyPet
         void ThrowBall()
         {
             if (!IsVisible || perched || gameOn) return;
+            if (perchReturning) FinishPerchReturn(false);
             var wa = MyWorkArea();
             if (ball == null)
             {
                 ball = new FloatWin(new Ellipse { Width = BallSize, Height = BallSize, Fill = BallInk }, BallSize, false) { Cursor = Cursors.Hand };
-                ball.MouseLeftButtonDown += (s, e) => { ballHeld = true; ballTrail.Clear(); ball.CaptureMouse(); e.Handled = true; };
+                ball.MouseLeftButtonDown += (s, e) => { ballTrail.Clear(); ballHeld = ball.CaptureMouse(); e.Handled = true; };
+                ball.LostMouseCapture += (s, e) =>
+                {
+                    if (!ballHeld) return;
+                    ballHeld = false;
+                    ballTrail.Clear(); // 捕获被打断，原地松开，不沿用拖动速度
+                    FlingBall();
+                };
                 ball.MouseMove += (s, e) =>
                 {
                     if (!ballHeld) return;
@@ -103,12 +111,12 @@ namespace FireflyPet
         void UpdateBall(double dt)
         {
             if (!ballOn) return;
-            ballAge += dt;
             var wa = MyWorkArea();
             ballFloor = Math.Min(FeetY, wa.Bottom) - BallSize / 2; // 随当前位置与屏幕动态更新地面高度
             double minX = wa.Left + spriteW * 0.5, maxX = wa.Right - spriteW * 0.5; // 光球不滚到她够不着的屏幕边
             if (!ballHeld)
             {
+                ballAge += dt;
                 bvy += 0.0025 * dt;
                 bx += bvx * dt; by += bvy * dt;
                 if (bx < minX) { bx = minX; bvx = Math.Abs(bvx) * 0.7; }
@@ -145,7 +153,7 @@ namespace FireflyPet
             }
             bool low = by > Top + BubbleArea + spriteH * 0.3 && by < FeetY + BallSize;
             if (!ballHeld && !dragging && Math.Abs(PetCenterX - bx) < spriteW * 0.22 && low && ballAge > 400) { CatchBall(); return; }
-            if (ballAge > 25000) { EndBall(); Say("光球跑丢了…再扔一个？", 1, 2500, true); }
+            if (!ballHeld && ballAge > 25000) { EndBall(); Say("光球跑丢了…再扔一个？", 1, 2500, true); }
         }
 
         void CatchBall()
@@ -192,6 +200,7 @@ namespace FireflyPet
         void StartGame()
         {
             if (gameOn || !IsVisible || perched) return;
+            if (perchReturning) FinishPerchReturn(false);
             EndBall();
             gamePoolReleaseAt = 0;
             gameOn = true; gameScore = 0; lastGameSec = -1; walking = false;

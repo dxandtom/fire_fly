@@ -156,6 +156,20 @@ function commandKind(cmd) {
   return '';
 }
 
+// Match HookRunner.TurnId. Invocation/tool IDs and timestamps change within a turn.
+function turnId(d) {
+  for (const key of ['turn_id', 'turnId', 'turnID', 'turn-id', 'turn']) {
+    const v = d[key];
+    if (typeof v === 'string') {
+      const id = v.trim();
+      if (id && id.length <= 256) return id;
+    } else if (Number.isSafeInteger(v)) {
+      return String(v);
+    }
+  }
+  return '';
+}
+
 function buildEvent(record, tsMs) {
   const d = (record && typeof record === 'object') ? record : {};
   const ev = strVal(d, 'hook_event_name') || 'Unknown';
@@ -164,6 +178,8 @@ function buildEvent(record, tsMs) {
     ev,
     sid: strVal(d, 'session_id').slice(0, 36),
   };
+  const turn = turnId(d);
+  if (turn) rec.turn = turn;
   const cwd = normalizeWinPath(strVal(d, 'cwd'));
   if (cwd) rec.cwd = baseName(cwd);
   const app = strVal(d, 'app');
@@ -220,29 +236,102 @@ function buildEvent(record, tsMs) {
   return rec;
 }
 
-function trimEvents(file) {
-  let fd = null;
+function staleLock(path) {
+  const st = fs.lstatSync(path);
+  return st.isFile() && Date.now() - st.mtimeMs > 30000;
+}
+
+// Recheck under a separate recovery claim. Two waiters observing one abandoned
+// lock must not unlink each other's fresh lock. This runs only on contention.
+function recoverEventLock(lock) {
+  if (!staleLock(lock)) return;
+  const claim = lock + '.recover';
+  let fd;
   try {
-    const stat = fs.statSync(file);
-    if (stat.size <= MAX_EVENTS_BYTES) return;
-    fd = fs.openSync(file, 'r+');
-    const curSize = fs.fstatSync(fd).size;
-    if (curSize <= MAX_EVENTS_BYTES) return;
-    const keep = Math.min(KEEP_EVENTS_BYTES, curSize);
-    const tail = Buffer.allocUnsafe(keep);
-    const read = fs.readSync(fd, tail, 0, keep, curSize - keep);
-    const slice = tail.subarray(0, read);
-    const nl = slice.indexOf(0x0a);
-    const out = nl >= 0 ? slice.subarray(nl + 1) : Buffer.alloc(0);
-    fs.ftruncateSync(fd, 0);
-    if (out.length > 0) fs.writeSync(fd, out, 0, out.length, 0);
+    fd = fs.openSync(claim, 'wx', 0o600);
   } catch {
-    // Ignore missing or transiently locked file
+    if (staleLock(claim)) fs.unlinkSync(claim);
+    return;
+  }
+  try {
+    if (staleLock(lock)) fs.unlinkSync(lock);
   } finally {
-    if (fd !== null) {
-      try { fs.closeSync(fd); } catch {}
+    try { fs.closeSync(fd); } catch {}
+    try { fs.unlinkSync(claim); } catch {}
+  }
+}
+
+// Same protocol as HookRunner.AppendEvent. Exclusive creation covers *all*
+// writers, including small appends that race a large queue's compaction.
+function withEventLock(file, action) {
+  const lock = file + '.lock';
+  const deadline = Date.now() + 500;
+  let fd;
+  let delay = 1;
+  for (;;) {
+    try {
+      fd = fs.openSync(lock, 'wx', 0o600);
+      break;
+    } catch (err) {
+      if (!['EEXIST', 'EACCES', 'EBUSY', 'EPERM'].includes(err.code) || Date.now() >= deadline) return false;
+      // Only a crashed Node writer leaves a lock. C# uses DeleteOnClose.
+      try { recoverEventLock(lock); } catch {}
+      sleepMs(delay);
+      delay = Math.min(12, delay * 2);
     }
   }
+  try {
+    return action();
+  } catch {
+    return false;
+  } finally {
+    try { fs.closeSync(fd); } catch {}
+    try { fs.unlinkSync(lock); } catch {}
+  }
+}
+
+function compactLocked(file) {
+  // A desktop rename and this rename are mutually exclusive. Never rewrite a
+  // handle the reader may already have moved to events.processing.jsonl.
+  const work = file + '.compacting';
+  if (fs.existsSync(work) && !fs.existsSync(file)) fs.renameSync(work, file);
+  try {
+    if (fs.statSync(file).size <= MAX_EVENTS_BYTES) return;
+    fs.renameSync(file, work);
+  } catch (err) {
+    if (err.code === 'ENOENT') return; // reader won
+    throw err;
+  }
+  try {
+    const fd = fs.openSync(work, 'r+');
+    try {
+      const size = fs.fstatSync(fd).size;
+      if (size <= MAX_EVENTS_BYTES) return;
+      // Include the byte before the retained region to preserve an exact line boundary.
+      const tail = Buffer.allocUnsafe(KEEP_EVENTS_BYTES + 1);
+      for (let n = 0; n < tail.length;) {
+        const count = fs.readSync(fd, tail, n, tail.length - n, size - tail.length + n);
+        if (!count) return;
+        n += count;
+      }
+      const nl = tail.indexOf(0x0a);
+      const out = nl < 0 ? Buffer.alloc(0) : tail.subarray(nl + 1);
+      for (let n = 0; n < out.length;) {
+        const count = fs.writeSync(fd, out, n, out.length - n, n);
+        if (!count) throw new Error('Short event queue write');
+        n += count;
+      }
+      fs.ftruncateSync(fd, out.length);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } finally {
+    fs.renameSync(work, file);
+  }
+}
+
+function trimEvents(file) {
+  return withEventLock(file, () => compactLocked(file));
 }
 
 function isProcessAlive(pid) {
@@ -303,21 +392,18 @@ function appendEvents(records, options) {
   const baseTs = Number.isFinite(opts.ts) ? Math.floor(opts.ts) : Date.now();
   const payload = list.map((rec, i) => JSON.stringify(buildEvent(rec, baseTs + i)) + '\n').join('');
 
-  trimEvents(file);
-  let wrote = false;
-  for (let i = 0; i < 10; i++) {
-    try {
-      fs.appendFileSync(file, payload, 'utf8');
-      wrote = true;
-      break;
-    } catch (err) {
-      if (err && (err.code === 'EBUSY' || err.code === 'EPERM' || err.code === 'EACCES') && i < 9) {
+  const wrote = withEventLock(file, () => {
+    for (let i = 0; i < 10; i++) {
+      try {
+        compactLocked(file);
+        fs.appendFileSync(file, payload, 'utf8');
+        return true;
+      } catch (err) {
+        if (!['EBUSY', 'EPERM', 'EACCES'].includes(err.code) || i === 9) return false;
         sleepMs(15);
-        continue;
       }
-      return false;
     }
-  }
+  });
   if (!wrote) return false;
 
   if (!isTestData && opts.allowWake !== false) {
@@ -347,6 +433,7 @@ module.exports = {
   baseName,
   toolDetail,
   commandKind,
+  turnId,
   buildEvent,
   trimEvents,
   appendEvents,

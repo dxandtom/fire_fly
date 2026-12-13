@@ -65,6 +65,28 @@ namespace FireflyPet
             }
         }
 
+        // 与 pet-event.cjs 对齐。只传真实轮次，不从会话、提示词或工具调用推算。
+        static string TurnId(Dictionary<string, object> d)
+        {
+            foreach (string key in new[] { "turn_id", "turnId", "turnID", "turn-id", "turn" })
+            {
+                object v;
+                if (!d.TryGetValue(key, out v)) continue;
+                if (v is string)
+                {
+                    string id = ((string)v).Trim();
+                    if (id.Length > 0 && id.Length <= 256) return id;
+                }
+                else if (v is long || v is double)
+                {
+                    double n = Convert.ToDouble(v, CultureInfo.InvariantCulture);
+                    if (Math.Abs(n) <= 9007199254740991d && n == Math.Truncate(n))
+                        return ((long)n).ToString(CultureInfo.InvariantCulture);
+                }
+            }
+            return "";
+        }
+
         static string Str(Dictionary<string, object> d, string k)
         {
             object v;
@@ -86,34 +108,95 @@ namespace FireflyPet
 
         // 桌宠没在运行时没人取走事件，文件会一直变大；超过上限就只留最近的一段
         const long MaxEventsBytes = 1024 * 1024, KeepEventsBytes = 128 * 1024;
-        const string TrimMutexName = @"Local\FireflyClaudePetTrim";
+
+        static FileStream CreateEventLock(string path)
+        {
+            return new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
+        }
+
+        static bool IsStaleLock(string path)
+        {
+            var info = new FileInfo(path);
+            return info.Exists && (info.Attributes & FileAttributes.ReparsePoint) == 0 &&
+                DateTime.UtcNow - info.LastWriteTimeUtc > TimeSpan.FromSeconds(30);
+        }
+
+        // 与 pet-event.cjs 的 wx 互斥。锁只保护裁剪与追加，不包含启动、安装或读取输入。
+        static FileStream AcquireEventLock(string path)
+        {
+            var watch = Stopwatch.StartNew();
+            int delay = 1;
+            while (true)
+            {
+                try
+                {
+                    return CreateEventLock(path);
+                }
+                catch (Exception e)
+                {
+                    if (!(e is IOException || e is UnauthorizedAccessException) || watch.ElapsedMilliseconds >= 500) throw;
+                }
+                try
+                {
+                    if (IsStaleLock(path))
+                    {
+                        // 二次检查，防止多个写入端同时清理 Node 异常退出遗留的旧锁时误删新锁。
+                        string claim = path + ".recover";
+                        if (IsStaleLock(claim)) File.Delete(claim);
+                        using (CreateEventLock(claim))
+                            if (IsStaleLock(path)) File.Delete(path);
+                    }
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                Thread.Sleep(delay);
+                delay = Math.Min(12, delay * 2);
+            }
+        }
 
         static void TrimEvents(string file)
         {
-            using (var m = new Mutex(false, TrimMutexName))
+            string work = file + ".compacting";
+            if (File.Exists(work) && !File.Exists(file)) File.Move(work, file);
+            var info = new FileInfo(file);
+            if (!info.Exists || info.Length <= MaxEventsBytes) return;
+            // FileShare.None 禁止桌宠在裁剪中途改名。若桌宠先取走文件，则本次无需裁剪。
+            try
             {
-                bool locked = false;
-                try
+                using (var fs = new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
                 {
-                    try { locked = m.WaitOne(50); }
-                    catch (AbandonedMutexException) { locked = true; }
-                    if (!locked) return;
-                    using (var fs = new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
-                    {
-                        if (fs.Length <= MaxEventsBytes) return;
-                        var tail = new byte[KeepEventsBytes];
-                        fs.Seek(-KeepEventsBytes, SeekOrigin.End);
-                        int n = 0, r;
-                        while (n < tail.Length && (r = fs.Read(tail, n, tail.Length - n)) > 0) n += r;
-                        int idx = Array.IndexOf(tail, (byte)'\n', 0, n);
-                        fs.SetLength(0);
-                        if (idx >= 0 && idx + 1 < n)
-                            fs.Write(tail, idx + 1, n - (idx + 1)); // 从完整的一行开始；无换行则丢弃残缺半行
-                    }
+                    if (fs.Length <= MaxEventsBytes) return;
+                    var tail = new byte[KeepEventsBytes + 1];
+                    fs.Seek(-tail.Length, SeekOrigin.End);
+                    int n = 0, r;
+                    while (n < tail.Length && (r = fs.Read(tail, n, tail.Length - n)) > 0) n += r;
+                    if (n != tail.Length) return;
+                    int idx = Array.IndexOf(tail, (byte)'\n');
+                    fs.Position = 0;
+                    if (idx >= 0 && idx + 1 < n) fs.Write(tail, idx + 1, n - (idx + 1));
+                    fs.SetLength(fs.Position);
                 }
-                finally
+            }
+            catch (FileNotFoundException) { }
+        }
+
+        static void AppendEvent(string file, string line)
+        {
+            using (AcquireEventLock(file + ".lock"))
+            {
+                for (int i = 0; ; i++)
                 {
-                    if (locked) { try { m.ReleaseMutex(); } catch { } }
+                    try
+                    {
+                        TrimEvents(file);
+                        File.AppendAllText(file, line, new UTF8Encoding(false));
+                        return;
+                    }
+                    catch (IOException)
+                    {
+                        if (i >= 9) throw;
+                        Thread.Sleep(15);
+                    }
                 }
             }
         }
@@ -143,6 +226,8 @@ namespace FireflyPet
             rec["ev"] = ev;
             string sid = Str(d, "session_id");
             rec["sid"] = sid.Length > 36 ? sid.Substring(0, 36) : sid;
+            string turn = TurnId(d);
+            if (turn != "") rec["turn"] = turn;
             if (Str(d, "cwd") != "") rec["cwd"] = Base(Str(d, "cwd"));
             if (Str(d, "app") != "") rec["app"] = Str(d, "app");
             string tool = Str(d, "tool_name");
@@ -179,13 +264,8 @@ namespace FireflyPet
 
             string line = MiniJson.Write(rec) + "\n";
             string file = System.IO.Path.Combine(Program.DataDir, "events.jsonl");
-            try { if (new FileInfo(file).Length > MaxEventsBytes) TrimEvents(file); }
-            catch (Exception e) { if (!(e is FileNotFoundException)) Program.Log("裁剪事件文件失败: " + e.Message); }
-            for (int i = 0; i < 10; i++) // 桌宠正把文件改名取走时会短暂占用
-            {
-                try { File.AppendAllText(file, line, new UTF8Encoding(false)); break; }
-                catch (IOException) { Thread.Sleep(30); }
-            }
+            try { AppendEvent(file, line); }
+            catch (Exception e) { Program.Log("写入事件文件失败: " + e.Message); }
 
             if (ev == "SessionStart" || ev == "UserPromptSubmit")
             {

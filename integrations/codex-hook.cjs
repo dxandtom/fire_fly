@@ -1,5 +1,5 @@
 // Codex sends one event on stdin. Write directly to events.jsonl (<5ms).
-const { appendEvents, defaultExe, baseName, normalizeWinPath, readStdinBounded } = require('./pet-event.cjs');
+const { appendEvents, defaultExe, baseName, normalizeWinPath, readStdinBounded, turnId } = require('./pet-event.cjs');
 
 const STRING_FIELDS = [
   'hook_event_name',
@@ -19,6 +19,7 @@ function forward(event, exe, data) {
   const record = {
     cwd: baseName(rawCwd) || '会话',
     app: 'codex',
+    turn: turnId(ev),
   };
   for (const key of STRING_FIELDS) {
     if (typeof ev[key] === 'string' && ev[key] !== '') {

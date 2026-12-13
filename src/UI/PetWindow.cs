@@ -25,7 +25,7 @@ namespace FireflyPet
 {
     public partial class PetWindow : Window
     {
-        const int CellW = 192, CellH = 208, BubbleArea = 70, BadgeArea = 22;
+        const int CellW = 192, CellH = 208, BubbleArea = 80, BadgeArea = 25;
 
         static readonly Dictionary<string, Anim> Anims = new Dictionary<string, Anim>
         {
@@ -125,9 +125,11 @@ namespace FireflyPet
             public readonly string Text;
             public readonly int Importance;
             public readonly int DurationMs;
-            public BubbleItem(string text, int importance, int durationMs)
+            public readonly SpeechTag Tag;
+            public BubbleItem(string text, int importance, int durationMs, SpeechTag tag)
             {
                 Text = text; Importance = importance; DurationMs = durationMs;
+                Tag = tag;
             }
         }
         readonly Queue<BubbleItem> bubbleQueue = new Queue<BubbleItem>();
@@ -172,7 +174,8 @@ namespace FireflyPet
         static readonly Brush BadgeBg = Growth.Frozen(Color.FromArgb(0xB0, 0x1E, 0x26, 0x2C));
         static readonly SolidColorBrush BadgeBorderDefault = Growth.Frozen(Colors.Transparent);
         static readonly Brush BadgeBarBg = Growth.Frozen(Color.FromArgb(0x55, 0xFF, 0xFF, 0xFF));
-        static readonly Brush ChipWaitBg = Growth.Frozen(Color.FromArgb(0xE0, 0xF0, 0x9A, 0x3E));
+        static readonly Brush ChipWaitBg = Growth.Frozen(Color.FromRgb(0xFF, 0xCA, 0x77));
+        static readonly Brush ChipWaitFg = Growth.Frozen(Color.FromRgb(0x2B, 0x1E, 0x0F));
         static readonly Brush ChipNormalBg = Growth.Frozen(Color.FromArgb(0xB0, 0x1E, 0x26, 0x2C));
 
         public PetWindow(bool demo)
@@ -185,8 +188,10 @@ namespace FireflyPet
             statsFile = System.IO.Path.Combine(Program.DataDir, "stats.json");
             cfg = Json.Load<Config>(configFile);
             cfg.Sanitize();
+            configSnapshot = ConfigMap(cfg);
             Desk.SetExtraApps(cfg.ExtraApps);
             stats = Json.Load<Stats>(statsFile);
+            PrepareJournal();
             curLevel = Growth.Level(stats.Xp);
             if (!File.Exists(configFile)) SaveConfig();
             else { try { lastConfigWriteUtc = File.GetLastWriteTimeUtc(configFile); } catch { } }
@@ -370,7 +375,7 @@ namespace FireflyPet
         {
             if (curAnim != "idle" || baseState != "idle") return false;
             if (overlay.HasValue || overlays.Count > 0) return false;
-            if (walking || throwing || dragging || pressed || perchReturning || ballOn || gameOn) return false;
+            if (walking || throwing || dragging || pressed || perchReturning || perchArriving || ballOn || gameOn) return false;
             if (perched && clock.Elapsed.TotalMilliseconds - lastPerchMoveMs <= 500) return false;
             if (sparks.Count > 0 || orbiters.Count > 0 || squashOn) return false;
             if (looking || lookIdx >= 0) return false;
@@ -391,7 +396,7 @@ namespace FireflyPet
             else if (ShouldSlowIdle(t, baseState))
                 want = IdleTickSpan;
             else if (baseState == "waiting" && !overlay.HasValue && overlays.Count == 0 &&
-                !walking && !throwing && !dragging && !pressed && !perchReturning && !ballOn && !gameOn &&
+                !walking && !throwing && !dragging && !pressed && !perchReturning && !perchArriving && !ballOn && !gameOn &&
                 sparks.Count == 0 && orbiters.Count == 0 && !squashOn &&
                 (!perched || clock.Elapsed.TotalMilliseconds - lastPerchMoveMs > 500) &&
                 bubbleAlpha == ((bubbleSticky || (bubbleHover && (bubbleAlpha > 0 || bubbleRemainMs > 0)) || t < bubbleUntil) ? 1 : 0))
@@ -407,7 +412,7 @@ namespace FireflyPet
 
         bool QuietNow()
         {
-            return BaseState() == "idle" && !dragging && !throwing && !ballOn && !gameOn && !walking && !perchReturning &&
+            return BaseState() == "idle" && !dragging && !throwing && !ballOn && !gameOn && !walking && !perchReturning && !perchArriving &&
                 featQueue.Count == 0 && announce.Count == 0 && bubbleQueue.Count == 0 && !bubbleHover &&
                 !bubbleSticky && DateTime.Now >= bubbleUntil &&
                 (handbook == null || !handbook.IsVisible) && report == null && (sessionsWin == null || !sessionsWin.IsVisible);
@@ -580,13 +585,13 @@ namespace FireflyPet
             };
             bubble = new Border
             {
-                Child = bubbleText,
+                Child = BuildSpeechContent(),
                 Background = BubbleBg[AlphaSteps],
                 BorderBrush = BubbleLine[AlphaSteps],
                 BorderThickness = new Thickness(1.5),
-                CornerRadius = new CornerRadius(10),
-                Padding = new Thickness(9, 4, 9, 5),
-                MaxWidth = 220,
+                CornerRadius = new CornerRadius(13),
+                Padding = new Thickness(11, 5, 11, 6),
+                MaxWidth = 230,
             };
             bubbleTail = new Polygon
             {
@@ -619,6 +624,8 @@ namespace FireflyPet
             spriteHost.Children.Add(nightGlow);
             spriteHost.Children.Add(sprite);
             spriteHost.Children.Add(fx);
+            BuildActionLayer(spriteHost);
+            BuildLifeLayer(spriteHost);
             Grid.SetRow(spriteHost, 1);
             root.Children.Add(spriteHost);
 
@@ -653,12 +660,12 @@ namespace FireflyPet
             root.Children.Add(badge);
 
             // 同时有几个会话时，徽章右边出现「N 个会话」，点开一览
-            chipText = new TextBlock { FontFamily = new FontFamily("Microsoft YaHei UI"), FontSize = 10, FontWeight = FontWeights.Bold, Foreground = Brushes.White };
+            chipText = new TextBlock { FontFamily = new FontFamily("Microsoft YaHei UI"), FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, TextTrimming = TextTrimming.CharacterEllipsis };
             chip = new Border
             {
-                Child = chipText, CornerRadius = new CornerRadius(7), Padding = new Thickness(6, 1, 6, 2),
+                Child = chipText, CornerRadius = new CornerRadius(8), Padding = new Thickness(7, 2, 7, 2), MaxWidth = 79,
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top,
-                RenderTransform = new TranslateTransform(58, 0), Visibility = Visibility.Collapsed,
+                RenderTransform = new TranslateTransform(73, 0), Visibility = Visibility.Collapsed,
                 Cursor = Cursors.Hand, ToolTip = "同时有几个会话在进行，点我看一览",
             };
             chip.MouseLeftButtonUp += (s, e) => { OpenSessions(); e.Handled = true; };
@@ -719,7 +726,8 @@ namespace FireflyPet
             {
                 Left += (oldW - w) / 2;
                 Top += oldH - h;
-                SavePos();
+                if (perched || perchArriving || perchReturning) SaveConfig();
+                else SavePos();
             }
         }
 
@@ -752,7 +760,7 @@ namespace FireflyPet
 
         void ResetPosition()
         {
-            perched = false; perchReturning = false;
+            perched = perchArriving = perchReturning = false;
             var wa = SystemParameters.WorkArea;
             Left = wa.Right - Width - 24;
             Top = wa.Bottom - Height + 4;
@@ -761,6 +769,7 @@ namespace FireflyPet
 
         void SavePos()
         {
+            if (perched || perchArriving || perchReturning) return;
             RefreshDipScale();
             cfg.HasPos = true; cfg.Left = Left; cfg.Top = Top;
             SaveConfig();
@@ -772,7 +781,7 @@ namespace FireflyPet
             try
             {
                 lastConfigSelfWriteUtc = DateTime.UtcNow;
-                Json.Save(configFile, cfg);
+                if (!WriteConfigChanges()) return;
                 try
                 {
                     if (File.Exists(configFile))
@@ -921,8 +930,9 @@ namespace FireflyPet
                     try
                     {
                         string app, proj;
+                        if (DateTime.UtcNow < ambiguousToastUntil) { OpenSessions(); return; }
                         ResolveNotifyTarget(out app, out proj);
-                        Desk.FocusApp(app, proj);
+                        if (Desk.FocusApp(app, proj) == Desk.FocusNotFound) OpenSessions();
                     }
                     catch { }
                 };
@@ -981,10 +991,14 @@ namespace FireflyPet
             {
                 double v = p.Value;
                 var it = new MenuItem { Header = p.Key, IsCheckable = true, IsChecked = Math.Abs(cfg.Scale - v) < 0.01 };
-                it.Click += (s, e) => { cfg.Scale = v; ApplyScale(v, true); SaveConfig(); };
+                it.Click += (s, e) => { cfg.Scale = v; ApplyScale(v, true); };
                 size.Items.Add(it);
             }
             appearance.Items.Add(size);
+            var motion = new MenuItem { Header = "丰富动作（工作道具、坐姿与庆祝）", IsCheckable = true, IsChecked = cfg.RichMotion };
+            motion.Click += (s, e) => { cfg.RichMotion = motion.IsChecked; WakeFrameRate(); SaveConfig(); };
+            appearance.Items.Add(motion);
+            appearance.Items.Add(BuildLifeMenu());
 
             var skinMenu = new MenuItem { Header = "外观 / 皮肤" };
             var skins = ScanSkins();
@@ -1020,7 +1034,7 @@ namespace FireflyPet
             {
                 string v = p.Value;
                 var it = new MenuItem { Header = p.Key, IsCheckable = true, IsChecked = cfg.Bubbles == v };
-                it.Click += (s, e) => { cfg.Bubbles = v; SaveConfig(); };
+                it.Click += (s, e) => { cfg.Bubbles = v; SyncBubbleMode(); SaveConfig(); };
                 bub.Items.Add(it);
             }
             appearance.Items.Add(bub);
@@ -1137,6 +1151,8 @@ namespace FireflyPet
             UpdateWaitRing(baseState);
             UpdateAmbient(baseState);
             UpdateSquash();
+            UpdateLife(now, dt, baseState);
+            UpdateActions(now, dt, baseState);
             if (gamePoolReleaseAt > 0 && !gameOn && now >= gamePoolReleaseAt) ReleaseGamePools();
 
             string want;
@@ -1204,6 +1220,7 @@ namespace FireflyPet
                 bubble.Background = bubbleTail.Fill = bg;
                 bubble.BorderBrush = bubbleTail.Stroke = Step(BubbleLine, a);
                 bubbleText.Foreground = Step(BubbleInk, a);
+                TintSpeechHeader(a);
             }
             bool visible = a > 0;
             bubbleWrap.Visibility = visible ? Visibility.Visible : Visibility.Hidden;
@@ -1251,10 +1268,10 @@ namespace FireflyPet
             lastQueuedBubbleText = null;
         }
 
-        void ShowBubbleNow(string text, int importance, int ms)
+        void ShowBubbleNow(string text, int importance, int ms, SpeechTag tag)
         {
             bubbleText.Text = text;
-            bubble.ToolTip = text;
+            SetSpeechHeader(tag, text);
             bubbleImportance = importance;
             bubbleSticky = ms <= 0;
             if (!bubbleSticky) stickySid = "";
@@ -1276,7 +1293,7 @@ namespace FireflyPet
             {
                 var next = bubbleQueue.Dequeue();
                 if (bubbleQueue.Count == 0) lastQueuedBubbleText = null;
-                ShowBubbleNow(next.Text, next.Importance, next.DurationMs);
+                ShowBubbleNow(next.Text, next.Importance, next.DurationMs, next.Tag);
             }
             else
             {
@@ -1289,17 +1306,22 @@ namespace FireflyPet
         // importance：0 工具动态，1 一般，2 需要注意；force 为用户主动交互
         void Say(string text, int importance, int ms, bool force)
         {
+            SayTagged(text, importance, ms, force, null);
+        }
+
+        void SayTagged(string text, int importance, int ms, bool force, SpeechTag tag)
+        {
             if (string.IsNullOrEmpty(text)) return;
             if (!force)
             {
                 if (cfg.Bubbles == "off") return;
                 if (cfg.Bubbles == "brief" && importance < 1) return;
             }
-            if (bubbleSticky && ms > 0 && importance < 2 && !force) return; // 等待确认的提示不被普通消息覆盖
+            if (bubbleSticky && ms > 0 && !force) return;
             if (force || ms <= 0)
             {
                 ClearBubbleQueue();
-                ShowBubbleNow(text, importance, ms);
+                ShowBubbleNow(text, importance, ms, tag);
                 return;
             }
             DateTime now = DateTime.Now;
@@ -1307,19 +1329,20 @@ namespace FireflyPet
             if (importance <= 0)
             {
                 if (active && bubbleImportance >= 1) return; // 工具动态不顶掉正在显示的重要气泡
-                ShowBubbleNow(text, 0, ms);
+                ShowBubbleNow(text, 0, ms, tag);
                 return;
             }
             if (!active || bubbleImportance <= 0 || bubbleSticky || importance > bubbleImportance)
             {
-                ShowBubbleNow(text, importance, ms);
+                ShowBubbleNow(text, importance, ms, tag);
                 return;
             }
-            if (string.Equals(bubbleText.Text, text, StringComparison.Ordinal)) return;
-            if (bubbleQueue.Count > 0 && string.Equals(lastQueuedBubbleText, text, StringComparison.Ordinal)) return;
+            string key = SpeechKey(tag, text);
+            if (SpeechKey(activeTag, bubbleText.Text) == key) return;
+            if (bubbleQueue.Count > 0 && lastQueuedBubbleText == key) return;
             while (bubbleQueue.Count >= MaxBubbleQueue) bubbleQueue.Dequeue();
-            bubbleQueue.Enqueue(new BubbleItem(text, importance, ms));
-            lastQueuedBubbleText = text;
+            bubbleQueue.Enqueue(new BubbleItem(text, importance, ms, tag));
+            lastQueuedBubbleText = key;
         }
 
         string StatusLine()

@@ -69,7 +69,7 @@ namespace FireflyPet
                     ByAppCompletes = Stats.CloneAppMap(stats.TodayByAppCompletes),
                     ByAppTools = Stats.CloneAppMap(stats.TodayByAppTools)
                 });
-                if (stats.History.Count > 400) stats.History.RemoveRange(0, stats.History.Count - 400); // 够画「今年」
+                TrimJournal();
             }
             stats.Today = today; stats.TodayCompletes = 0; stats.TodayPats = 0; stats.TodayPlayXp = 0; stats.TodayPrompts = 0; stats.TodayTools = 0; stats.TodayClaudeSeconds = 0;
             stats.TodayByAppCompletes = new Dictionary<string, int>();
@@ -122,6 +122,11 @@ namespace FireflyPet
 
         Session TargetSession(string preferredState)
         {
+            Session shown;
+            if (preferredState == "waiting" && bubbleSticky && sessions.TryGetValue(stickySid, out shown) && shown.State == "waiting")
+                return shown;
+            if (preferredState == "review" && activeTag != null && DateTime.Now < bubbleUntil &&
+                sessions.TryGetValue(activeTag.Sid, out shown) && shown.State == "review") return shown;
             return sessions.Values
                 .Where(x => preferredState == null || x.State == preferredState)
                 .OrderByDescending(x => Priority[x.State])
@@ -148,10 +153,7 @@ namespace FireflyPet
             if (!cfg.SystemNotify || tray == null) return;
             if (IsVisible && Desk.IdleSeconds() < 60) return;
             // 授权请求和对应的通知会接连到达，只弹一次；不同内容（比如紧接着"任务完成"）照常弹
-            if (title == lastNotifyTitle && (DateTime.Now - lastNotify).TotalSeconds < 5) return;
-            lastNotify = DateTime.Now; lastNotifyTitle = title;
-            lastNotifyApp = source != null ? (source.App ?? "") : "";
-            lastNotifyProject = source != null ? (source.Project ?? "") : "";
+            if (!BeginNotice(title, source, DateTime.UtcNow)) return;
             ShowToast(title, text);
         }
 
@@ -191,6 +193,7 @@ namespace FireflyPet
             var def = Feats.All.FirstOrDefault(x => x.Id == id);
             if (def == null) return;
             stats.Achievements.Add(id);
+            MarkMilestone("feat:" + id);
             statsDirty = true; statsUrgent = true;
             if (!live) return;
             featQueue.Add(def); // 等当前气泡（比如"完成啦"）说完再宣布
@@ -359,6 +362,9 @@ namespace FireflyPet
                 }
             }
             if (staleKeys != null) foreach (var k in staleKeys) sessions.Remove(k);
+            Session pending;
+            if (bubbleSticky && stickySid != "" && (!sessions.TryGetValue(stickySid, out pending) || pending.State != "waiting"))
+                ReleaseWaitingBubble(stickySid, true, true);
             PruneEndedSessions(t);
             RollDay();
             TrackClaudeTime(t);
@@ -381,7 +387,7 @@ namespace FireflyPet
                     ? ProjectTag(s) + "后台任务跑了挺久，要去看一眼吗？（已 " + limitMin + " 分钟）"
                     : ProjectTag(s) + "已经 " + limitMin + " 分钟没动静了，是在跑很久的命令，还是卡住了？去看看吧～";
                 Overlay("waiting", 1);
-                Say(msg, 1, 10000, true);
+                if (!bubbleSticky) Say(msg, 1, 10000, true);
                 Notify(longTask ? "后台任务耗时较长" : "是不是卡住了？", msg, s);
             }
             FlushDirtyStats(false);
@@ -477,6 +483,34 @@ namespace FireflyPet
             processingCreationUtc = DateTime.MinValue;
         }
 
+        // Node 打开文件时允许重命名，读方要等一批完整写完才能取走，界面线程不等待锁。
+        bool TryClaimEventBatch()
+        {
+            if (!File.Exists(eventsFile) || new FileInfo(eventsFile).Length == 0) return false;
+            string gate = eventsFile + ".lock";
+            try
+            {
+                using (new FileStream(gate, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose))
+                {
+                    if (!File.Exists(eventsFile) || File.Exists(processingFile)) return false;
+                    File.Move(eventsFile, processingFile);
+                    return true;
+                }
+            }
+            catch (IOException)
+            {
+                if (File.Exists(gate) && DateTime.UtcNow - File.GetLastWriteTimeUtc(gate) > TimeSpan.FromSeconds(30))
+                {
+                    // 仅回收崩溃遗留且无持有者的锁。正在使用的句柄会使独占打开失败。
+                    try { using (new FileStream(gate, FileMode.Open, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose)) { } }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+                return false;
+            }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
         void PollEvents()
         {
             try
@@ -484,15 +518,13 @@ namespace FireflyPet
                 if (!File.Exists(processingFile))
                 {
                     ResetProcessingOffset();
-                    if (!File.Exists(eventsFile) || new FileInfo(eventsFile).Length == 0) return;
-                    File.Move(eventsFile, processingFile); // hook 之后会自动新建 events.jsonl
+                    if (!TryClaimEventBatch()) return;
                 }
                 else if (new FileInfo(processingFile).Length == 0)
                 {
                     ResetProcessingOffset();
                     try { File.Delete(processingFile); } catch { return; }
-                    if (!File.Exists(eventsFile) || new FileInfo(eventsFile).Length == 0) return;
-                    File.Move(eventsFile, processingFile);
+                    if (!TryClaimEventBatch()) return;
                 }
                 DateTime createdUtc = File.GetCreationTimeUtc(processingFile);
                 string text = null;
@@ -591,6 +623,7 @@ namespace FireflyPet
                 bubbleSticky = false;
                 stickySid = "";
                 bubbleUntil = DateTime.Now.AddMilliseconds(400);
+                RestorePendingWait(sid);
             }
         }
 
@@ -598,22 +631,33 @@ namespace FireflyPet
         {
             string prevBase = BaseState();
             string ev = Json.Str(d, "ev"), sid = Json.Str(d, "sid"), tool = Json.Str(d, "tool"), detail = Json.Str(d, "detail");
+            string ntKind = Json.Str(d, "ntype");
+            if (ev == "Stop" && (ntKind == "permission_prompt" || ntKind == "elicitation_dialog"))
+                ev = "Notification";
             DateTime when = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddMilliseconds(ts).ToLocalTime();
             if (ev == "SessionStart") endedSessions.Remove(sid);
             bool ended = endedSessions.ContainsKey(sid);
             Session s;
-            if (!sessions.TryGetValue(sid, out s)) { s = new Session { Last = when }; if (!ended) sessions[sid] = s; }
-            if (when > s.Last) s.Last = when;
+            bool created = !sessions.TryGetValue(sid, out s);
+            if (created) s = new Session { Last = when };
+            string sourceApp = Json.Str(d, "app");
+            string turn = Json.Str(d, "turn");
+            // 旧轮次结束回调可能比新请求到得更晚，只结算旧轮次，不打断当前工作。
+            bool otherTurn = (ev == "Stop" || ev == "StopFailure" || ev == "TaskCanceled") &&
+                !s.TurnClosed && s.CurrentTurn.Length > 0 && turn.Length > 0 && turn != s.CurrentTurn;
+            if (!AcceptTurn(s, ev, sid, sourceApp.Length == 0 ? s.App : sourceApp, turn, ts)) return;
+            if (created && !ended) sessions[sid] = s;
+            if (!otherTurn && when > s.Last) s.Last = when;
             // 异步 hook 可能晚到：比这个会话已处理过的事件更早的，只记统计和经验，不改状态、不说话
-            bool fresh = !ended && ts >= s.StateTs;
+            bool fresh = !ended && !otherTurn && ts >= s.StateTs;
             if (fresh) s.StateTs = ts;
             bool recent = fresh && (DateTime.Now - when).TotalMinutes < 60;
             bool talk = live && fresh;
             RollDay();
             bool today = when.ToString("yyyy-MM-dd") == stats.Today;
-            if (Json.Str(d, "cwd") != "") s.Project = Json.Str(d, "cwd");
-            if (Json.Str(d, "app") != "") s.App = Json.Str(d, "app").ToLowerInvariant();
-            if (Json.Str(d, "tp") != "") s.Transcript = Json.Str(d, "tp");
+            if ((fresh || s.Project == "") && Json.Str(d, "cwd") != "") s.Project = Json.Str(d, "cwd");
+            if ((fresh || s.App == "") && sourceApp != "") s.App = sourceApp.ToLowerInvariant();
+            if ((fresh || s.Transcript == "") && Json.Str(d, "tp") != "") s.Transcript = Json.Str(d, "tp");
             if (fresh) s.StuckWarned = false;
             if (live || fresh) WakeFrameRate();
             bool wasWaiting = s.State == "waiting";
@@ -642,14 +686,13 @@ namespace FireflyPet
                     if (fresh) s.PromptAt = when;
                     if (fresh) { s.Files.Clear(); s.Commands = 0; s.Subagents = 0; s.LastTool = ""; }
                     GainXp(Growth.XpPrompt, live);
-                    if (talk) Say("收到～让我想想…", 1, 2500);
+                    if (talk) Tell(s, sid, "思考中", "收到～让我想想…", 1, 2500);
                     break;
                 case "PreToolUse":
                     if (recent) s.State = "running";
                     ReleaseWaitingBubble(sid, recent, wasWaiting);
                     if (fresh && tool != "") s.LastTool = tool;
-                    if (talk) Say(ToolText(tool, detail), 0, 3000);
-                    if (talk) Beat();
+                    if (talk) { Tell(s, sid, "工作中", ToolText(tool, detail), 0, 3000); Beat(); ActionBeat(tool); }
                     break;
                 case "PostToolUse":
                     stats.Tools++;
@@ -660,7 +703,12 @@ namespace FireflyPet
                     ReleaseWaitingBubble(sid, recent, wasWaiting);
                     if (fresh) s.LastTool = null;
                     GainXp(Growth.XpTool, live);
-                    if (talk && Json.Str(d, "kind") != "") ToolResult(Json.Str(d, "kind"), Json.Num(d, "fail") != 0);
+                    if (talk && Json.Str(d, "kind") != "")
+                    {
+                        bool failed = Json.Num(d, "fail") != 0;
+                        ToolResult(Json.Str(d, "kind"), failed);
+                        ActionResult(failed);
+                    }
                     break;
                 case "PostToolUseFailure":
                     stats.Tools++;
@@ -671,7 +719,7 @@ namespace FireflyPet
                     ReleaseWaitingBubble(sid, recent, wasWaiting);
                     if (fresh) s.LastTool = null;
                     if (talk && DateTime.Now >= failOverlayCooldown) PlayCue("fail");
-                    if (talk && Json.Str(d, "kind") != "") ToolResult(Json.Str(d, "kind"), true);
+                    if (talk && Json.Str(d, "kind") != "") { ToolResult(Json.Str(d, "kind"), true); ActionResult(true); }
                     else if (talk && DateTime.Now >= failOverlayCooldown)
                     {
                         failOverlayCooldown = DateTime.Now.AddSeconds(10);
@@ -684,8 +732,8 @@ namespace FireflyPet
                     if (talk)
                     {
                         Overlay("waving", 1);
-                        Say(ProjectTag(s) + "需要你确认：" + ToolText(tool, detail), 2, 0);
-                        if (bubbleSticky) stickySid = sid;
+                        PendingWait(s, sid, (tool == "Bash" || tool == "PowerShell") && detail.Length > 0
+                            ? "要运行 " + detail + " 吗？" : ToolText(tool, detail));
                         Chime();
                         Notify("需要你确认", ProjectTag(s) + ToolText(tool, detail), s);
                     }
@@ -696,10 +744,10 @@ namespace FireflyPet
                     if (nt == "permission_prompt" || nt == "elicitation_dialog")
                     {
                         if (recent) s.State = "waiting";
-                        string text = ProjectTag(s) + (Json.Str(d, "msg") == "" ? "需要你确认一下～" : Zh(Json.Str(d, "msg")));
+                        string text = Json.Str(d, "msg") == "" ? "需要你确认一下～" : Zh(Json.Str(d, "msg"));
                         if (talk) Overlay("waving", 1);
-                        if (talk && !bubbleSticky) { Say(text, 2, 0); if (bubbleSticky) stickySid = sid; }
-                        if (talk) Notify("需要你确认", text, s);
+                        if (talk && (!wasWaiting || string.IsNullOrEmpty(s.WaitMessage))) PendingWait(s, sid, text);
+                        if (talk) Notify("需要你确认", ProjectTag(s) + text, s);
                         if (talk) Chime();
                     }
                     else if (nt == "idle_prompt")
@@ -721,6 +769,18 @@ namespace FireflyPet
                     if (recent) s.State = "running";
                     if (talk) Say("整理一下记忆…", 1, 3000);
                     break;
+                case "TaskCanceled":
+                    if (!fresh) break;
+                    s.State = "idle";
+                    s.Subagents = 0;
+                    s.LastTool = "";
+                    s.PromptAt = null;
+                    s.WaitMessage = "";
+                    s.StuckWarned = false;
+                    s.Files.Clear(); s.Commands = 0;
+                    ReleaseWaitingBubble(sid, true, wasWaiting);
+                    if (talk && !bubbleSticky) Tell(s, sid, "已取消", "好，先停在这里。", 1, 2300);
+                    break;
                 case "Stop":
                 {
                     stats.Completes++;
@@ -729,10 +789,8 @@ namespace FireflyPet
                     MarkActive(when);
                     if (when.Hour < 5) Unlock("night_owl", live);
                     else if (when.Hour >= 5 && when.Hour < 8) Unlock("early_bird", live);
-                    string stopNt = Json.Str(d, "ntype");
-                    bool stopWaiting = stopNt == "permission_prompt" || stopNt == "elicitation_dialog";
-                    if (recent) s.State = stopWaiting ? "waiting" : "review";
-                    if (!stopWaiting) ReleaseWaitingBubble(sid, recent, wasWaiting);
+                    if (recent) s.State = "review";
+                    ReleaseWaitingBubble(sid, recent, wasWaiting);
                     if (recent && s.Transcript != "") RefreshCtx(s, talk);
                     var span = TimeSpan.Zero;
                     if (fresh && s.PromptAt.HasValue && when > s.PromptAt.Value)
@@ -744,27 +802,15 @@ namespace FireflyPet
                     if (fresh) { s.PromptAt = null; s.Subagents = 0; s.LastTool = ""; }
                     if (talk)
                     {
-                        if (stopWaiting)
-                        {
-                            Overlay("waving", 1);
-                            string rawMsg = Json.Str(d, "msg");
-                            string waitText = ProjectTag(s) + (rawMsg == "" ? "需要你确认一下～" : Zh(rawMsg));
-                            Say(waitText, 2, 0);
-                            if (bubbleSticky) stickySid = sid;
-                            PlayCue("waiting");
-                            Notify("需要你确认", waitText, s);
-                        }
-                        else
-                        {
-                            Overlay("jumping", 1);
-                            string[] done = { "完成啦！来看看吧～", "做好了，要检查一下吗？", "搞定～等你验收哦。" };
-                            string doneText = ProjectTag(s) + MyLine("完成", done[rnd.Next(done.Length)]) + took;
-                            Say(doneText + "  +" + Growth.XpComplete + " XP", 1, 5000);
-                            PlayCue("complete");
-                            Notify("任务完成", doneText, s);
-                            if (Growth.Level(stats.Xp) >= Growth.FirefliesLevel) Fireflies(7);
-                            if (Growth.Level(stats.Xp) >= Growth.TreasureLevel && rnd.NextDouble() < Treasures.Chance(span)) GiveTreasure();
-                        }
+                        ActionResult(false);
+                        Overlay("jumping", 1);
+                        string[] done = { "完成啦！来看看吧～", "做好了，要检查一下吗？", "搞定～等你验收哦。" };
+                        string doneText = MyLine("完成", done[rnd.Next(done.Length)]) + took;
+                        Tell(s, sid, "待验收", doneText + "  +" + Growth.XpComplete + " XP", 1, 5000);
+                        PlayCue("complete");
+                        Notify("任务完成", ProjectTag(s) + doneText, s);
+                        if (Growth.Level(stats.Xp) >= Growth.FirefliesLevel) Fireflies(7);
+                        if (Growth.Level(stats.Xp) >= Growth.TreasureLevel && rnd.NextDouble() < Treasures.Chance(span)) GiveTreasure();
                     }
                     GainXp(Growth.XpComplete, live);
                     statsUrgent = true;
@@ -774,12 +820,12 @@ namespace FireflyPet
                     stats.Failures++;
                     if (recent) s.State = "failed";
                     ReleaseWaitingBubble(sid, recent, wasWaiting);
-                    s.Subagents = 0;
-                    if (fresh) s.LastTool = "";
+                    if (fresh) { s.Subagents = 0; s.LastTool = ""; s.PromptAt = null; }
                     if (talk)
                     {
                         string err = Json.Str(d, "error");
-                        Say(ProjectTag(s) + "呜…请求失败了" + (err == "" ? "。" : "：" + err), 2, 6000);
+                        ActionResult(true);
+                        Tell(s, sid, "出错了", "呜…请求失败了" + (err == "" ? "。" : "：" + err), 2, 6000);
                         PlayCue("fail");
                         Notify("请求失败", ProjectTag(s) + (err == "" ? "请求失败了" : err), s);
                     }
@@ -788,12 +834,7 @@ namespace FireflyPet
                     sessions.Remove(sid);
                     endedSessions[sid] = DateTime.Now;
                     PruneEndedSessions(DateTime.Now);
-                    if (bubbleSticky && stickySid == sid)
-                    {
-                        bubbleSticky = false;
-                        stickySid = "";
-                        bubbleUntil = DateTime.Now.AddMilliseconds(400);
-                    }
+                    ReleaseWaitingBubble(sid, true, true);
                     if (talk) { Overlay("waving", 1); Say("下次见～", 1, 2500); }
                     break;
             }
@@ -1119,6 +1160,7 @@ namespace FireflyPet
             int n;
             stats.Treasures.TryGetValue(t.Id, out n);
             stats.Treasures[t.Id] = n + 1;
+            if (n == 0) MarkMilestone("treasure:" + t.Id);
             statsDirty = true; statsUrgent = true;
             string rare = t.Rarity > 0 ? "（" + Treasures.RarityNames[t.Rarity] + "！）" : "";
             announce.Enqueue(n == 0 ? "送你一件新收藏「" + t.Name + "」" + rare + t.Desc : "又收到一个「" + t.Name + "」，已经有 " + (n + 1) + " 个啦～");
@@ -1140,6 +1182,7 @@ namespace FireflyPet
             curLevel = after;
             statsDirty = true;
             if (after > before) statsUrgent = true;
+            for (int lv = before + 1; lv <= after; lv++) MarkMilestone("lv" + lv);
             UpdateBadge();
             if (after > before && live)
             {
@@ -1166,15 +1209,23 @@ namespace FireflyPet
         void SaveStats()
         {
             if (!statsDirty) return;
+            if (!Json.Save(statsFile, stats))
+            {
+                retryStatsAt = DateTime.UtcNow.AddSeconds(statsBackoff);
+                statsBackoff = Math.Min(60, statsBackoff * 2);
+                return;
+            }
             statsDirty = false;
             statsUrgent = false;
+            statsBackoff = 1;
+            retryStatsAt = DateTime.MinValue;
             lastStatsSave = DateTime.UtcNow;
-            Json.Save(statsFile, stats);
         }
 
         void FlushDirtyStats(bool force)
         {
             if (!statsDirty) return;
+            if (!force && DateTime.UtcNow < retryStatsAt) return;
             if (force || statsUrgent || (DateTime.UtcNow - lastStatsSave).TotalSeconds >= StatsFlushSeconds)
                 SaveStats();
         }
@@ -1535,6 +1586,7 @@ namespace FireflyPet
 
                 Config prev = cfg;
                 cfg = next;
+                configSnapshot = ConfigMap(cfg);
                 Desk.SetExtraApps(cfg.ExtraApps);
                 if (Math.Abs(scale - cfg.Scale) > 0.001)
                 {
@@ -1560,7 +1612,7 @@ namespace FireflyPet
                     festDay = null;
                 if (!cfg.Perch && perched) StartPerchReturn();
                 if (!cfg.HideInFullscreen && autoHidden) { autoHidden = false; Show(); EnsureTopmost(); }
-                if (cfg.Bubbles == "off") ClearBubbleQueue();
+                if (prev.Bubbles != cfg.Bubbles) SyncBubbleMode();
                 if (sprite != null && (sprite.ContextMenu == null || !sprite.ContextMenu.IsOpen))
                     sprite.ContextMenu = BuildMenu();
                 WakeFrameRate();
@@ -1999,12 +2051,21 @@ namespace FireflyPet
 
         void UpdateChip()
         {
-            var rows = SessionRows();
-            bool show = rows.Count >= 2;
+            int count = 0, waiting = 0;
+            DateTime since = DateTime.Now.AddMinutes(-30);
+            foreach (var s in sessions.Values)
+            {
+                if (s.State == "idle" && s.Last <= since) continue;
+                count++;
+                if (s.State == "waiting") waiting++;
+            }
+            bool show = count >= 2;
             chip.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
             if (!show) return;
-            chipText.Text = rows.Count + " 个会话";
-            bool wait = rows.Any(r => r[3] == "waiting");
+            bool wait = waiting > 0;
+            chipText.Text = (wait ? waiting + " 待确认" : count + " 个会话") + " ▾";
+            chipText.Foreground = wait ? ChipWaitFg : Brushes.White;
+            chip.ToolTip = count + " 个会话，" + waiting + " 个待确认，点开一览";
             var bg = wait ? ChipWaitBg : ChipNormalBg;
             if (chip.Background != bg) chip.Background = bg;
         }

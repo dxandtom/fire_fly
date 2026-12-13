@@ -28,22 +28,24 @@ namespace FireflyPet
     public class ReportWindow : Window
     {
         static readonly Brush Ink = Growth.Frozen(Color.FromRgb(0x2B, 0x33, 0x3A));
-        static readonly Brush Muted = Growth.Frozen(Color.FromRgb(0x7A, 0x86, 0x8C));
-        static readonly Brush Accent = Growth.Frozen(Color.FromRgb(0x3F, 0xB8, 0x9C));
+        static readonly Brush Muted = Growth.Frozen(Color.FromRgb(0x59, 0x6E, 0x73));
+        static readonly Brush Accent = Growth.Frozen(Color.FromRgb(0x10, 0x76, 0x68));
         static readonly Brush Line = Growth.Frozen(Color.FromRgb(0xE3, 0xEA, 0xE8));
         static readonly Brush PageBg = Growth.Frozen(Color.FromRgb(0xF4, 0xF8, 0xF7));
         static readonly string[] Wk = { "日", "一", "二", "三", "四", "五", "六" };
 
         readonly Stats stats;
-        readonly StackPanel tabs = new StackPanel { Orientation = Orientation.Horizontal };
+        readonly WrapPanel tabs = new WrapPanel();
+        readonly ScrollViewer scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Margin = new Thickness(0, 8, 0, 0) };
         public readonly StackPanel Body = new StackPanel();
         string period;
 
         public ReportWindow(Stats st, string name, string initial)
         {
-            stats = st; period = initial ?? "day";
+            stats = st;
             Title = name + "陪伴报告";
-            Width = 470; Height = 600;
+            Width = 618; Height = Math.Min(740, SystemParameters.WorkArea.Height);
+            MinWidth = 540; MinHeight = 320;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             Background = PageBg;
             FontFamily = new FontFamily("Microsoft YaHei UI");
@@ -51,33 +53,24 @@ namespace FireflyPet
             var root = new DockPanel { Margin = new Thickness(22, 16, 22, 20) };
             DockPanel.SetDock(tabs, Dock.Top);
             root.Children.Add(tabs);
-            root.Children.Add(new ScrollViewer { Content = Body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Margin = new Thickness(0, 12, 0, 0) });
+            scroll.Content = Body;
+            root.Children.Add(scroll);
             Content = root;
-            Refresh();
+            ShowPeriod(initial);
         }
 
-        public void ShowPeriod(string p) { period = p; Refresh(); }
+        public void ShowPeriod(string p)
+        {
+            if (p == "last7") p = "recent7";
+            period = p == "week" || p == "recent7" || p == "month" || p == "year" ? p : "day";
+            Refresh();
+            scroll.ScrollToTop();
+        }
 
-        // from..to 每天一条；今天用实时数据，没有记录的日子记 0
+        // 返回区间内有依据的记录，保留旧入口供其他调用者读取按端计数。
         public static List<DayStat> Days(Stats st, DateTime from, DateTime to)
         {
-            var hist = st.History ?? new List<DayStat>();
-            var map = new Dictionary<string, DayStat>();
-            foreach (var h in hist) if (h.Day != null) map[h.Day] = h;
-            var list = new List<DayStat>();
-            for (var d = from.Date; d <= to.Date; d = d.AddDays(1))
-            {
-                string k = d.ToString("yyyy-MM-dd");
-                DayStat x;
-                if (k == st.Today) list.Add(new DayStat
-                {
-                    Day = k, Completes = st.TodayCompletes, Tools = st.TodayTools, Prompts = st.TodayPrompts, ClaudeSeconds = st.TodayClaudeSeconds,
-                    ByAppCompletes = Stats.CloneAppMap(st.TodayByAppCompletes),
-                    ByAppTools = Stats.CloneAppMap(st.TodayByAppTools)
-                });
-                else list.Add(map.TryGetValue(k, out x) ? x : new DayStat { Day = k });
-            }
-            return list;
+            return new ReportHistory(st).Range(from, to);
         }
 
         static void MergeAppMap(Dictionary<string, int> dst, Dictionary<string, int> src)
@@ -117,44 +110,60 @@ namespace FireflyPet
         }
 
         static DateTime D(DayStat x) { return DateTime.ParseExact(x.Day, "yyyy-MM-dd", CultureInfo.InvariantCulture); }
-        static bool Active(DayStat x) { return x.Completes > 0 || x.Prompts > 0 || x.Tools > 0 || x.ClaudeSeconds >= 60; }
+        internal static Border Link(string label, bool selected, Action action)
+        {
+            var b = new Border
+            {
+                Background = selected ? Accent : Brushes.White, BorderBrush = selected ? Accent : Line,
+                BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(14), Focusable = true,
+                Padding = new Thickness(13, 4, 13, 5), Margin = new Thickness(0, 0, 7, 4), Cursor = Cursors.Hand,
+                Child = Text(label, 13, FontWeights.SemiBold, selected ? Brushes.White : Ink)
+            };
+            b.MouseEnter += (s, e) => b.BorderBrush = Accent;
+            b.MouseLeave += (s, e) => b.BorderBrush = selected || b.IsKeyboardFocused ? Accent : Line;
+            b.GotKeyboardFocus += (s, e) => b.BorderBrush = Accent;
+            b.LostKeyboardFocus += (s, e) => b.BorderBrush = selected || b.IsMouseOver ? Accent : Line;
+            b.MouseLeftButtonUp += (s, e) => action();
+            b.KeyDown += (s, e) => { if (e.Key == Key.Enter || e.Key == Key.Space) { e.Handled = true; action(); } };
+            return b;
+        }
 
         public void Refresh()
         {
             tabs.Children.Clear();
-            foreach (var t in new[] { new[] { "day", "今天" }, new[] { "week", "本周" }, new[] { "month", "本月" }, new[] { "year", "今年" } })
+            foreach (var t in new[] { new[] { "day", "今天" }, new[] { "recent7", "最近 7 天" },
+                new[] { "week", "本周" }, new[] { "month", "本月" }, new[] { "year", "今年" } })
             {
                 string key = t[0];
-                bool on = key == period;
-                var b = new Border
-                {
-                    Background = on ? Accent : Brushes.White, BorderBrush = on ? Accent : Line, BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(14), Padding = new Thickness(16, 4, 16, 5), Margin = new Thickness(0, 0, 8, 0), Cursor = Cursors.Hand,
-                    Child = new TextBlock { Text = t[1], FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = on ? Brushes.White : Ink }
-                };
-                b.MouseLeftButtonUp += (s, e) => { if (period != key) { period = key; Refresh(); } };
-                tabs.Children.Add(b);
+                tabs.Children.Add(Link(t[1], key == period, () => ShowPeriod(key)));
             }
 
             Body.Children.Clear();
-            DateTime today = Program.Today, from, prevFrom, prevTo;
+            var history = new ReportHistory(stats);
+            DateTime today = history.Today, from, prevFrom, prevTo;
             string title, prevName;
-            if (period == "week")
+            if (period == "recent7")
+            {
+                from = today.AddDays(-6);
+                prevFrom = from.AddDays(-7); prevTo = from.AddDays(-1); prevName = "前 7 天";
+                title = "最近 7 天 · " + RangeLabel(from, today) + "（含今天）";
+            }
+            else if (period == "week")
             {
                 from = today.AddDays(-(((int)today.DayOfWeek + 6) % 7)); // 周一开始
-                prevFrom = from.AddDays(-7); prevTo = from.AddDays(-1); prevName = "上周";
-                title = "本周 · " + from.ToString("M月d日") + " – " + from.AddDays(6).ToString("M月d日");
+                prevFrom = from.AddDays(-7); prevTo = today.AddDays(-7); prevName = "上周同期";
+                title = "本周 · " + RangeLabel(from, from.AddDays(6)) + "（自然周，周一起）";
             }
             else if (period == "month")
             {
                 from = new DateTime(today.Year, today.Month, 1);
-                prevFrom = from.AddMonths(-1); prevTo = from.AddDays(-1); prevName = "上个月";
+                prevFrom = from.AddMonths(-1); prevTo = today.AddMonths(-1); prevName = "上月同期";
                 title = "本月 · " + today.ToString("yyyy年M月");
             }
             else if (period == "year")
             {
                 from = new DateTime(today.Year, 1, 1);
-                prevFrom = from.AddYears(-1); prevTo = from.AddDays(-1); prevName = "去年";
+                prevFrom = from.AddYears(-1); prevTo = today.AddYears(-1); prevName = "去年同期";
                 title = "今年 · " + today.Year + " 年";
             }
             else
@@ -162,26 +171,40 @@ namespace FireflyPet
                 from = today; prevFrom = today.AddDays(-1); prevTo = prevFrom; prevName = "昨天";
                 title = "今天 · " + today.ToString("M月d日") + " 周" + Wk[(int)today.DayOfWeek];
             }
-            var days = Days(stats, from, today);
-            var prev = Days(stats, prevFrom, prevTo);
-            int done = days.Sum(x => x.Completes), prevDone = prev.Sum(x => x.Completes);
+            var days = history.Range(from, today);
+            int span = (today - from).Days + 1;
+            long done = days.Sum(x => (long)x.Completes);
+            int act = days.Count(ReportHistory.Active);
 
             Body.Children.Add(Text(title, 18, FontWeights.Bold, Ink));
+            if (days.Count < span)
+                Body.Children.Add(Text("仅汇总有记录的 " + days.Count + " / " + span + " 天，缺失日期不计入统计。", 12, FontWeights.Normal, Muted, 4));
+            else if (period != "day")
+                Body.Children.Add(Text("统计至今天 · " + RangeLabel(from, today), 12, FontWeights.Normal, Muted, 4));
 
             // 四个大数字
-            var g = new UniformGrid { Columns = 4, Margin = new Thickness(0, 10, 0, 0) };
-            g.Children.Add(Big(done, "完成任务"));
-            g.Children.Add(Big(days.Sum(x => x.Prompts), "发出消息"));
-            g.Children.Add(Big(days.Sum(x => x.Tools), "调用工具"));
+            var g = new UniformGrid { Columns = 4 };
+            g.Children.Add(Big(days.Count > 0 ? (long?)done : null, "完成任务"));
+            g.Children.Add(Big(days.Count > 0 ? (long?)days.Sum(x => (long)x.Prompts) : null, "发出消息"));
+            g.Children.Add(Big(days.Count > 0 ? (long?)days.Sum(x => (long)x.Tools) : null, "调用工具"));
             if (period == "day") g.Children.Add(Big(stats.CurrentStreak(), "连续陪伴(天)"));
-            else g.Children.Add(Big(days.Count(Active), "一起工作(天)"));
+            else g.Children.Add(Big(days.Count > 0 ? (long?)act : null, "一起工作(天)"));
             Body.Children.Add(Card(g));
 
             // 对比与亮点
             var sp = new StackPanel();
-            int diff = done - prevDone;
-            sp.Children.Add(Text(prevName + "完成了 " + prevDone + " 个任务" +
-                (diff > 0 ? "，" + title.Substring(0, 2) + "多了 " + diff + " 个" : diff < 0 ? (period == "day" ? "" : "，还差 " + (-diff) + " 个追平") : "，" + title.Substring(0, 2) + "一样多"), 12.5, FontWeights.Normal, Ink));
+            sp.Children.Add(Text(days.Count == 0 ? "这段时间还没有可用的记录。" :
+                "一起工作了 " + Growth.Duration(days.Sum(x => (long)x.ClaudeSeconds)), 13, FontWeights.SemiBold, Accent));
+            // 不能用首条活动日期推断覆盖范围。旧档没有可信起点时仅展示留存的事实。
+            if (history.Covers(from, today) && history.Covers(prevFrom, prevTo))
+            {
+                var prev = history.Range(prevFrom, prevTo);
+                long prevDone = prev.Sum(x => (long)x.Completes);
+                long diff = done - prevDone;
+                string change = diff == 0 ? "任务数持平" : (diff > 0 ? "本期多 " : "本期少 ") + Math.Abs(diff) + " 个任务";
+                sp.Children.Add(Text(prevName + "（" + RangeLabel(prevFrom, prevTo) + "）完成 " + prevDone +
+                    " 个任务，工作 " + Growth.Duration(prev.Sum(x => (long)x.ClaudeSeconds)) + " · " + change, 12.5, FontWeights.Normal, Ink, 4));
+            }
             if (period != "day")
             {
                 var best = days.OrderByDescending(x => x.Completes).FirstOrDefault();
@@ -190,14 +213,10 @@ namespace FireflyPet
                     var bd = D(best);
                     sp.Children.Add(Text("最忙的一天：" + bd.ToString("M月d日") + " 周" + Wk[(int)bd.DayOfWeek] + "，完成了 " + best.Completes + " 个任务", 12.5, FontWeights.Normal, Ink, 4));
                 }
-                long secs = days.Sum(x => (long)x.ClaudeSeconds);
-                sp.Children.Add(Text("一起工作了 " + Growth.Duration(secs) + "（" + prevName + " " + Growth.Duration(prev.Sum(x => (long)x.ClaudeSeconds)) + "）", 12.5, FontWeights.Normal, Ink, 4));
-                int act = days.Count(Active);
                 if (act > 0) sp.Children.Add(Text("一起工作的日子里，平均每天完成 " + (done / (double)act).ToString("0.#") + " 个任务", 12.5, FontWeights.Normal, Ink, 4));
             }
-            else
+            else if (stats.Today == today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))
             {
-                sp.Children.Add(Text("一起工作了 " + Growth.Duration(stats.TodayClaudeSeconds) + "（昨天 " + Growth.Duration(prev.Sum(x => x.ClaudeSeconds)) + "）", 12.5, FontWeights.Normal, Ink, 4));
                 sp.Children.Add(Text("今天摸了她 " + stats.TodayPats + " 次 · 最长连续陪伴 " + stats.BestStreak + " 天", 12.5, FontWeights.Normal, Ink, 4));
                 sp.Children.Add(Text(done == 0 ? "今天还没有完成的任务，慢慢来～" : done >= 10 ? "今天超级努力！记得早点休息～" : "今天也辛苦啦～", 12.5, FontWeights.SemiBold, Accent, 6));
             }
@@ -212,72 +231,121 @@ namespace FireflyPet
             if (byApp.Length > 0) sp.Children.Add(Text(byApp, 12, FontWeights.Normal, Muted, 4));
             Body.Children.Add(Card(sp));
 
-            // 图表：本周按天、本月按天、今年按月
-            if (period == "week")
+            if (period == "week" || period == "recent7" || period == "month")
             {
-                var all = Days(stats, from, from.AddDays(6));
+                int length = period == "month" ? DateTime.DaysInMonth(today.Year, today.Month) : 7;
                 Body.Children.Add(Heading("每天完成的任务"));
-                Body.Children.Add(Card(Bars(all.Select(x => Tuple.Create("周" + Wk[(int)D(x).DayOfWeek], D(x) > today ? -1 : x.Completes)).ToList(), true)));
-            }
-            else if (period == "month")
-            {
-                var all = Days(stats, from, from.AddMonths(1).AddDays(-1));
-                Body.Children.Add(Heading("每天完成的任务"));
-                Body.Children.Add(Card(Bars(all.Select(x => { int d = D(x).Day; return Tuple.Create(d == 1 || d % 5 == 0 ? d.ToString() : "", D(x) > today ? -1 : x.Completes); }).ToList(), false)));
+                Body.Children.Add(Card(DailyChart(history, from, length)));
+                Body.Children.Add(Text("悬停任意一列查看当天详情。短横线表示缺少记录，留白的日期还没到。", 11.5, FontWeights.Normal, Muted, 6));
             }
             else if (period == "year")
             {
-                var months = new List<Tuple<string, int>>();
+                Body.Children.Add(Heading("年度陪伴日历"));
+                Body.Children.Add(Card(YearCalendar(history)));
+                var months = new List<Column>();
                 for (int m = 1; m <= 12; m++)
                 {
                     var mf = new DateTime(today.Year, m, 1);
-                    months.Add(Tuple.Create(m + "月", mf > today ? -1 : Days(stats, mf, mf.AddMonths(1).AddDays(-1) > today ? today : mf.AddMonths(1).AddDays(-1)).Sum(x => x.Completes)));
+                    var rows = days.Where(x => D(x).Month == m).ToList();
+                    bool future = mf > today;
+                    int elapsed = m == today.Month ? today.Day : DateTime.DaysInMonth(today.Year, m);
+                    long? count = rows.Count == 0 ? null : (long?)rows.Sum(x => (long)x.Completes);
+                    string detail = future ? "尚未到来" : !count.HasValue ? "暂无记录" :
+                        "完成 " + count + " 个任务 · 有记录 " + rows.Count + " / " + elapsed + " 天";
+                    months.Add(new Column { Label = m + "月", Count = count, Future = future,
+                        Tip = mf.ToString("yyyy年M月") + " · " + detail, Partial = rows.Count > 0 && rows.Count < elapsed });
                 }
                 Body.Children.Add(Heading("每月完成的任务"));
                 Body.Children.Add(Card(Bars(months, true)));
+                if (months.Any(m => m.Partial))
+                    Body.Children.Add(Text("* 该月仅汇总留存的记录，悬停查看覆盖天数。", 11.5, FontWeights.Normal, Muted, 5));
                 var tot = new StackPanel();
-                tot.Children.Add(Text("从 " + (stats.FirstMet ?? "") + " 认识到现在：一共完成 " + stats.Completes + " 个任务、发出 " + stats.Prompts + " 条消息、调用 " + stats.Tools + " 次工具、摸头 " + stats.Pats + " 次，一起工作了 " + Growth.Duration(stats.ClaudeSeconds), 12.5, FontWeights.Normal, Ink));
+                string met = ReportHistory.Parse(stats.FirstMet).HasValue ? "从 " + stats.FirstMet + " 认识到现在，" : "";
+                tot.Children.Add(Text(met + "一共完成 " + stats.Completes + " 个任务、发出 " + stats.Prompts + " 条消息、调用 " + stats.Tools + " 次工具、摸头 " + stats.Pats + " 次，一起工作了 " + Growth.Duration(stats.ClaudeSeconds), 12.5, FontWeights.Normal, Ink));
                 string totalByApp = FormatByAppLine(Stats.CloneAppMap(stats.ByAppCompletes), Stats.CloneAppMap(stats.ByAppTools));
                 if (totalByApp.Length > 0) tot.Children.Add(Text(totalByApp, 12, FontWeights.Normal, Muted, 4));
                 Body.Children.Add(Heading("认识以来"));
                 Body.Children.Add(Card(tot));
             }
 
-            string first = (stats.History ?? new List<DayStat>()).Select(x => x.Day).Where(x => x != null).OrderBy(x => x).FirstOrDefault() ?? stats.Today;
-            Body.Children.Add(Text("按天的记录从 " + first + " 开始（v1.4.0 起才按天保存，更早的日子在这里记为 0）。" +
-                "「一起工作了」是你在用电脑、并且桌面端在前台，或终端/编辑器在前台且助手 3 分钟内有动静的时间；不读任何聊天内容。v1.4.2 起统计桌面端，v1.4.3 起计入终端。", 11, FontWeights.Normal, Muted, 14));
+            string coverage = history.HistoryFrom.HasValue ? "连续记录始于 " + history.HistoryFrom.Value.ToString("yyyy-MM-dd") + "。" : "早期记录可能不完整。";
+            Body.Children.Add(Text(coverage + "仅在两段记录都完整时显示对比。一起工作时长统计电脑使用期间桌面端在前台，或终端、编辑器在前台且助手 3 分钟内有活动的时间，不读取聊天内容。", 11.5, FontWeights.Normal, Muted, 14));
         }
 
-        // value 为 -1 表示还没到的日子，只画标签
-        UIElement Bars(List<Tuple<string, int>> items, bool showNum)
+        static string RangeLabel(DateTime first, DateTime last)
         {
-            int max = Math.Max(1, items.Max(x => x.Item2));
+            var fmt = first.Year == last.Year ? "M月d日" : "yyyy年M月d日";
+            return first.ToString(fmt) + (first == last ? "" : " – " + last.ToString(fmt));
+        }
+
+        static string Detail(DateTime day, DayStat row, DateTime today)
+        {
+            string date = day.ToString("yyyy年M月d日", CultureInfo.InvariantCulture) + " 周" + Wk[(int)day.DayOfWeek];
+            if (day > today) return date + " · 尚未到来";
+            if (row == null) return date + " · 暂无记录";
+            return date + "\n完成 " + row.Completes + " 个任务 · " + row.Prompts + " 条消息 · " +
+                row.Tools + " 次工具\n一起工作 " + Growth.Duration(row.ClaudeSeconds);
+        }
+
+        sealed class Column
+        {
+            public string Label, Tip;
+            public long? Count;
+            public bool Future, Partial;
+        }
+
+        internal static UIElement DailyChart(ReportHistory history, DateTime from, int length)
+        {
+            var columns = new List<Column>();
+            for (int i = 0; i < length; i++)
+            {
+                var date = from.AddDays(i);
+                var row = history.At(date);
+                string label = length == 7 ? (date == history.Today ? "今天" : "周" + Wk[(int)date.DayOfWeek])
+                    : date.Day == 1 || date.Day % 5 == 0 ? date.Day.ToString() : "";
+                columns.Add(new Column { Label = label, Count = row == null ? null : (long?)row.Completes,
+                    Tip = Detail(date, row, history.Today), Future = date > history.Today });
+            }
+            return Bars(columns, length == 7);
+        }
+
+        static UIElement Bars(List<Column> items, bool showNum)
+        {
+            long max = Math.Max(1L, items.Max(x => x.Count ?? 0));
             var g = new Grid { Height = 110 };
             for (int i = 0; i < items.Count; i++)
             {
                 g.ColumnDefinitions.Add(new ColumnDefinition());
                 var it = items[i];
-                var col = new DockPanel { Margin = new Thickness(items.Count > 12 ? 0.8 : 4, 0, items.Count > 12 ? 0.8 : 4, 0) };
-                var label = Text(it.Item1, 10.5, FontWeights.Normal, Muted);
+                // 整列参与命中测试，柱顶留白、零值和横轴标签也能显示提示。
+                var col = new DockPanel { Background = Brushes.Transparent, ToolTip = it.Tip };
+                ToolTipService.SetInitialShowDelay(col, 160);
+                var label = Text(it.Label, 10.5, FontWeights.Normal, Muted);
+                label.Height = 18;
                 label.TextWrapping = TextWrapping.NoWrap;
                 label.HorizontalAlignment = HorizontalAlignment.Center;
                 DockPanel.SetDock(label, Dock.Bottom);
                 col.Children.Add(label);
                 var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Bottom };
-                if (it.Item2 >= 0)
+                if (it.Count.HasValue)
                 {
+                    long value = it.Count.Value;
                     if (showNum)
                     {
-                        var num = Text(it.Item2.ToString(), 10.5, FontWeights.SemiBold, it.Item2 > 0 ? Ink : Muted);
+                        var num = Text(value.ToString() + (it.Partial ? "*" : ""), 10.5, FontWeights.SemiBold, value > 0 ? Ink : Muted);
                         num.HorizontalAlignment = HorizontalAlignment.Center;
-                        stack.Children.Add(num);
+                        num.TextWrapping = TextWrapping.NoWrap;
+                        stack.Children.Add(new Viewbox { Height = 17, StretchDirection = StretchDirection.DownOnly, Child = num });
                     }
+                    double pad = items.Count > 12 ? 1 : 5;
                     stack.Children.Add(new Border
                     {
-                        Height = Math.Max(2, 66.0 * it.Item2 / max), Background = it.Item2 > 0 ? Accent : Line,
-                        CornerRadius = new CornerRadius(2, 2, 0, 0), ToolTip = it.Item2 + " 个任务"
+                        Height = Math.Max(2, 66.0 * value / max), Background = value > 0 ? Accent : Line,
+                        CornerRadius = new CornerRadius(3, 3, 0, 0), Margin = new Thickness(pad, 0, pad, 0)
                     });
                 }
+                else if (!it.Future)
+                    stack.Children.Add(new TextBlock { Text = "–", Foreground = Muted, HorizontalAlignment = HorizontalAlignment.Center });
                 col.Children.Add(stack);
                 Grid.SetColumn(col, i);
                 g.Children.Add(col);
@@ -285,10 +353,67 @@ namespace FireflyPet
             return g;
         }
 
-        static UIElement Big(int n, string what)
+        static readonly Brush[] Heat =
+        {
+            Growth.Frozen(Color.FromRgb(0xFF, 0xEE, 0xDD)), Growth.Frozen(Color.FromRgb(0xEE, 0xF2, 0xF4)),
+            Growth.Frozen(Color.FromRgb(0xD7, 0xF4, 0xE8)), Growth.Frozen(Color.FromRgb(0x94, 0xE1, 0xC5)),
+            Growth.Frozen(Color.FromRgb(0x4F, 0xBF, 0xA6)), Accent
+        };
+        static readonly Brush TodayRing = Growth.Frozen(Color.FromRgb(0xC8, 0x77, 0x11));
+
+        static UIElement YearCalendar(ReportHistory history)
+        {
+            var panel = new StackPanel();
+            var legend = new WrapPanel();
+            string[] keys = { "缺记录", "休息", "有活动", "1–4", "5–9", "10+ 任务" };
+            for (int i = 0; i < keys.Length; i++)
+            {
+                legend.Children.Add(new Border { Width = 11, Height = 11, Background = Heat[i], CornerRadius = new CornerRadius(3) });
+                legend.Children.Add(new TextBlock { Text = keys[i], Foreground = Muted, FontSize = 11.5, Margin = new Thickness(4, 0, 10, 0) });
+            }
+            panel.Children.Add(legend);
+            panel.Children.Add(Text("金框是今天，未来日期留白。把鼠标停在某一天，看看那天一起做了什么。", 11.5, FontWeights.Normal, Muted, 5));
+            var months = new UniformGrid { Columns = 3 };
+            for (int m = 1; m <= 12; m++)
+            {
+                var month = new StackPanel { Margin = new Thickness(5, 12, 5, 0) };
+                var first = new DateTime(history.Today.Year, m, 1);
+                month.Children.Add(Text(m + " 月", 12.5, FontWeights.Bold, m == history.Today.Month ? Accent : Ink));
+                var grid = new UniformGrid { Columns = 7, Rows = 7, Height = 140 };
+                for (int i = 1; i <= 7; i++)
+                    grid.Children.Add(new TextBlock { Text = Wk[i % 7], FontSize = 10, Foreground = Muted, TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
+                for (int i = 0; i < ((int)first.DayOfWeek + 6) % 7; i++) grid.Children.Add(new Border());
+                int length = DateTime.DaysInMonth(first.Year, m);
+                for (int i = 0; i < length; i++)
+                {
+                    var date = first.AddDays(i);
+                    var row = history.At(date);
+                    int shade = row == null ? 0 : row.Completes >= 10 ? 5 : row.Completes >= 5 ? 4 :
+                        row.Completes > 0 ? 3 : ReportHistory.Active(row) ? 2 : 1;
+                    bool future = date > history.Today;
+                    var cell = new Border
+                    {
+                        Background = future ? Brushes.Transparent : Heat[shade],
+                        BorderBrush = date == history.Today ? TodayRing : Brushes.Transparent, BorderThickness = new Thickness(1),
+                        CornerRadius = new CornerRadius(4), Margin = new Thickness(1), ToolTip = Detail(date, row, history.Today),
+                        Child = new TextBlock { Text = date.Day.ToString(), TextAlignment = TextAlignment.Center,
+                            FontSize = 10, Foreground = future ? Muted : shade == 5 ? Brushes.White : Ink,
+                            VerticalAlignment = VerticalAlignment.Center }
+                    };
+                    ToolTipService.SetInitialShowDelay(cell, 160);
+                    grid.Children.Add(cell);
+                }
+                month.Children.Add(grid);
+                months.Children.Add(month);
+            }
+            panel.Children.Add(months);
+            return panel;
+        }
+
+        static UIElement Big(long? n, string what)
         {
             var sp = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
-            var a = Text(n.ToString(), 22, FontWeights.Bold, Accent); a.HorizontalAlignment = HorizontalAlignment.Center;
+            var a = Text(n.HasValue ? n.ToString() : "–", 22, FontWeights.Bold, Accent); a.HorizontalAlignment = HorizontalAlignment.Center;
             var b = Text(what, 11, FontWeights.Normal, Muted); b.HorizontalAlignment = HorizontalAlignment.Center;
             sp.Children.Add(a); sp.Children.Add(b);
             return sp;
@@ -313,8 +438,8 @@ namespace FireflyPet
     public class HandbookWindow : Window
     {
         static readonly Brush Ink = Growth.Frozen(Color.FromRgb(0x2B, 0x33, 0x3A));
-        static readonly Brush Muted = Growth.Frozen(Color.FromRgb(0x7A, 0x86, 0x8C));
-        static readonly Brush Accent = Growth.Frozen(Color.FromRgb(0x3F, 0xB8, 0x9C));
+        static readonly Brush Muted = Growth.Frozen(Color.FromRgb(0x59, 0x6E, 0x73));
+        static readonly Brush Accent = Growth.Frozen(Color.FromRgb(0x10, 0x76, 0x68));
         static readonly Brush Card = Brushes.White;
         static readonly Brush Line = Growth.Frozen(Color.FromRgb(0xE3, 0xEA, 0xE8));
         static readonly Brush PageBg = Growth.Frozen(Color.FromRgb(0xF4, 0xF8, 0xF7));
@@ -324,6 +449,8 @@ namespace FireflyPet
 
         readonly Stats stats;
         readonly string petName;
+        readonly WrapPanel sections = new WrapPanel { Margin = new Thickness(22, 14, 10, 4) };
+        readonly ScrollViewer scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         public readonly StackPanel Body;
         public Action<string> OpenReport;
 
@@ -331,21 +458,38 @@ namespace FireflyPet
         {
             stats = st; petName = name;
             Title = name + "成长手册";
-            Width = 500; Height = 680;
+            Width = 618; Height = Math.Min(740, SystemParameters.WorkArea.Height);
+            MinWidth = 540; MinHeight = 320;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             Background = PageBg;
             FontFamily = new FontFamily("Microsoft YaHei UI");
             Foreground = Ink;
-            Body = new StackPanel { Margin = new Thickness(22, 18, 22, 22) };
-            Content = new ScrollViewer { Content = Body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+            Body = new StackPanel { Margin = new Thickness(22, 8, 22, 22) };
+            var root = new DockPanel();
+            DockPanel.SetDock(sections, Dock.Top);
+            root.Children.Add(sections);
+            scroll.Content = Body;
+            root.Children.Add(scroll);
+            Content = root;
             Refresh();
+        }
+
+        void Section(string label, string heading)
+        {
+            var target = Heading(heading);
+            Body.Children.Add(target);
+            sections.Children.Add(ReportWindow.Link(label, false, () =>
+                scroll.ScrollToVerticalOffset(target.TranslatePoint(new Point(), Body).Y)));
         }
 
         public void Refresh()
         {
             Body.Children.Clear();
+            sections.Children.Clear();
+            sections.Children.Add(ReportWindow.Link("概览", false, () => scroll.ScrollToTop()));
             long into, need;
             int lv = Growth.Level(stats.Xp, out into, out need);
+            var history = new ReportHistory(stats);
 
             // 当前进度
             Body.Children.Add(Text(petName + " · Lv." + lv + "「" + Growth.Title(lv) + "」", 18, FontWeights.Bold, Ink));
@@ -356,43 +500,25 @@ namespace FireflyPet
                 ? Text("所有内容都已解锁，谢谢你一直陪着她～", 13, FontWeights.Normal, Accent, 8)
                 : Text("下一个解锁：Lv." + nx + " —— " + Growth.PerkNames(nx) + "（还差 " + (Growth.TotalXp(nx) - stats.Xp) + " 经验）", 13, FontWeights.SemiBold, Accent, 8));
 
-            // 陪伴与成就
-            Body.Children.Add(Heading("陪伴与成就"));
-            var ach = new StackPanel();
-            var got = stats.Achievements ?? new List<string>();
-            ach.Children.Add(Text("连续一起工作 " + stats.CurrentStreak() + " 天 · 最长 " + stats.BestStreak + " 天 · 今天完成 " + stats.TodayCompletes + " 个任务、调用 " + stats.TodayTools + " 次工具", 12, FontWeights.Normal, Ink));
-            ach.Children.Add(Text("已解锁 " + Feats.All.Count(x => got.Contains(x.Id)) + " / " + Feats.All.Count + " 个成就", 12, FontWeights.SemiBold, Accent, 4));
-            foreach (var def in Feats.All)
-                ach.Children.Add(XpRow((got.Contains(def.Id) ? "★ " : "☆ ") + def.Name + " —— " + def.Desc, got.Contains(def.Id) ? "已达成" : "未达成"));
-            ach.Children.Add(Text("晚上 6 点后第一次摸头，她会说说今天一起做了什么；右键「陪伴报告」随时能看今天、本周、本月和今年。", 11.5, FontWeights.Normal, Muted, 6));
-            Body.Children.Add(CardOf(ach));
-
-            // 最近 7 天
             Body.Children.Add(Heading("最近 7 天"));
-            Body.Children.Add(CardOf(WeekChart()));
-            var more = Text("查看完整的日报、周报、月报、年报 ›", 12, FontWeights.SemiBold, Accent, 6);
-            more.Cursor = Cursors.Hand;
-            more.MouseLeftButtonUp += (s, e) => { if (OpenReport != null) OpenReport("week"); };
-            Body.Children.Add(more);
-
-            // 收藏品
-            Body.Children.Add(Heading("收藏品"));
-            var tr = new StackPanel();
-            var have = stats.Treasures ?? new Dictionary<string, int>();
-            if (lv < Growth.TreasureLevel)
-                tr.Children.Add(Text("Lv." + Growth.TreasureLevel + " 解锁：之后每完成一个任务，都有机会收到一件小礼物（任务越久机会越大）。", 12, FontWeights.Normal, Muted));
-            tr.Children.Add(Text("已收集 " + Treasures.All.Count(x => have.ContainsKey(x.Id)) + " / " + Treasures.All.Count + " 件", 12, FontWeights.SemiBold, Accent, 4));
-            foreach (var t in Treasures.All)
+            Body.Children.Add(CardOf(WeekChart(history)));
+            var links = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
+            foreach (var item in new[] { new[] { "recent7", "最近 7 天报告 ›" }, new[] { "week", "本周（自然周）›" }, new[] { "year", "年度陪伴日历 ›" } })
             {
-                int n;
-                bool own = have.TryGetValue(t.Id, out n) && n > 0;
-                string rare = "（" + Treasures.RarityNames[t.Rarity] + "）";
-                tr.Children.Add(XpRow(own ? "◆ " + t.Name + rare + " —— " + t.Desc : "◇ ？？？" + rare, own ? "×" + n : "未收到"));
+                string key = item[0];
+                links.Children.Add(ReportWindow.Link(item[1], false, () => { if (OpenReport != null) OpenReport(key); }));
             }
-            Body.Children.Add(CardOf(tr));
+            Body.Children.Add(links);
+
+            Section("收藏品", "收藏品图鉴 · 展示柜");
+            Collection(lv);
+            Section("成就", "成就徽章");
+            Achievements();
+            Section("时间轴", "成长时间轴");
+            Timeline(history, lv);
 
             // 经验来源
-            Body.Children.Add(Heading("怎么获得经验"));
+            Section("升级指南", "怎么获得经验");
             var xp = new StackPanel();
             xp.Children.Add(XpRow("完成一次回复", "+" + Growth.XpComplete));
             xp.Children.Add(XpRow("你发一条消息", "+" + Growth.XpPrompt));
@@ -420,46 +546,146 @@ namespace FireflyPet
             Body.Children.Add(CardOf(bp));
         }
 
-        // 最近 7 天每天完成的任务数（今天用实时数据）
-        UIElement WeekChart()
+        UIElement WeekChart(ReportHistory history)
         {
-            var hist = stats.History ?? new List<DayStat>();
-            var days = new List<DayStat>();
-            for (int i = 6; i >= 0; i--)
-            {
-                string d = Program.Today.AddDays(-i).ToString("yyyy-MM-dd");
-                days.Add(d == stats.Today
-                    ? new DayStat { Day = d, Completes = stats.TodayCompletes, Tools = stats.TodayTools, Prompts = stats.TodayPrompts, ClaudeSeconds = stats.TodayClaudeSeconds }
-                    : hist.FirstOrDefault(h => h.Day == d) ?? new DayStat { Day = d });
-            }
-            int max = Math.Max(1, days.Max(x => x.Completes));
+            var from = history.Today.AddDays(-6);
+            var days = history.Range(from, history.Today);
             var sp = new StackPanel();
-            sp.Children.Add(Text("这 7 天一起完成了 " + days.Sum(x => x.Completes) + " 个任务、调用了 " + days.Sum(x => x.Tools) + " 次工具", 12, FontWeights.Normal, Ink));
-            var g = new Grid { Height = 96, Margin = new Thickness(0, 8, 0, 0) };
-            string[] wk = { "日", "一", "二", "三", "四", "五", "六" };
-            for (int i = 0; i < 7; i++)
-            {
-                g.ColumnDefinitions.Add(new ColumnDefinition());
-                var x = days[i];
-                var dt = DateTime.ParseExact(x.Day, "yyyy-MM-dd", CultureInfo.InvariantCulture);
-                var col = new DockPanel { Margin = new Thickness(5, 0, 5, 0) };
-                var label = Text(i == 6 ? "今天" : "周" + wk[(int)dt.DayOfWeek], 11, FontWeights.Normal, Muted);
-                label.HorizontalAlignment = HorizontalAlignment.Center;
-                DockPanel.SetDock(label, Dock.Bottom);
-                col.Children.Add(label);
-                var num = Text(x.Completes.ToString(), 11, FontWeights.SemiBold, x.Completes > 0 ? Ink : Muted);
-                num.HorizontalAlignment = HorizontalAlignment.Center;
-                var bar = new Border { Height = Math.Max(2, 56.0 * x.Completes / max), Background = x.Completes > 0 ? Accent : Line, CornerRadius = new CornerRadius(3, 3, 0, 0) };
-                var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Bottom };
-                stack.Children.Add(num);
-                stack.Children.Add(bar);
-                col.Children.Add(stack);
-                Grid.SetColumn(col, i);
-                g.Children.Add(col);
-            }
-            sp.Children.Add(g);
-            sp.Children.Add(Text("柱子是每天完成的任务数。从 v1.4.0 开始记录，更早的日子没有数据。", 11.5, FontWeights.Normal, Muted, 6));
+            string lead = days.Count == 7 ? "这 7 天" : "有记录的 " + days.Count + " 天";
+            sp.Children.Add(Text(days.Count == 0 ? "这 7 天还没有可用的记录。" : lead + "一起完成了 " +
+                days.Sum(x => (long)x.Completes) + " 个任务、调用了 " + days.Sum(x => (long)x.Tools) + " 次工具", 12.5, FontWeights.SemiBold, Ink));
+            sp.Children.Add(ReportWindow.DailyChart(history, from, 7));
+            sp.Children.Add(Text("柱子表示每天完成的任务数，短横线表示缺少记录。", 11.5, FontWeights.Normal, Muted, 4));
             return sp;
+        }
+
+        int Copies(string id)
+        {
+            int n;
+            return stats.Treasures != null && stats.Treasures.TryGetValue(id, out n) && n > 0 ? n : 0;
+        }
+
+        bool Earned(string id) { return stats.Achievements != null && stats.Achievements.Contains(id); }
+
+        DateTime? Milestone(string key)
+        {
+            string value;
+            return stats.MilestoneDates != null && stats.MilestoneDates.TryGetValue(key, out value)
+                ? ReportHistory.Parse(value) : null;
+        }
+
+        void Collection(int level)
+        {
+            int owned = Treasures.All.Count(t => Copies(t.Id) > 0);
+            long total = Treasures.All.Sum(t => (long)Copies(t.Id));
+            Body.Children.Add(Text("已收集 " + owned + " / " + Treasures.All.Count + " 种 · 共 " + total + " 件", 12.5, FontWeights.SemiBold, Accent, 4));
+            string unlock = level < Growth.TreasureLevel ? "Lv." + Growth.TreasureLevel + " 解锁收藏品。" : "";
+            Body.Children.Add(Text(unlock + "完成任务后，她有机会送你一件小礼物。任务用时越久，收到礼物的机会越大。", 11.5, FontWeights.Normal, Muted, 3));
+            var shelf = new UniformGrid { Columns = 3, Margin = new Thickness(-4, 4, -4, 0) };
+            foreach (var t in Treasures.All)
+            {
+                int n = Copies(t.Id);
+                var slot = new StackPanel();
+                var color = HandbookArt.Rarity(t.Rarity);
+                string rarity = Treasures.RarityNames[t.Rarity];
+                var label = Text(rarity + (n > 0 ? "  ×" + n : " · 未收到"), 11.5, FontWeights.SemiBold, n > 0 ? color : Muted);
+                label.HorizontalAlignment = HorizontalAlignment.Center;
+                slot.Children.Add(label);
+                slot.Children.Add(HandbookArt.Gift(t.Id, t.Rarity, n > 0));
+                var title = Text(n > 0 ? t.Name : "？？？", 13, FontWeights.Bold, n > 0 ? Ink : Muted);
+                title.HorizontalAlignment = HorizontalAlignment.Center;
+                slot.Children.Add(title);
+                if (n > 0)
+                {
+                    var desc = Text(t.Desc, 11.5, FontWeights.Normal, Muted, 4);
+                    desc.TextAlignment = TextAlignment.Center;
+                    slot.Children.Add(desc);
+                }
+                var card = CardOf(slot);
+                card.Margin = new Thickness(4);
+                card.Background = n > 0 ? HandbookArt.Tint(t.Rarity) : Card;
+                card.BorderBrush = n > 0 ? color : Line;
+                var date = Milestone("treasure:" + t.Id);
+                if (n > 0) card.ToolTip = t.Name + " · " + (date.HasValue ? "首次收到 " + date.Value.ToString("yyyy-MM-dd") : "首次收到日期未知");
+                shelf.Children.Add(card);
+            }
+            Body.Children.Add(shelf);
+        }
+
+        void Achievements()
+        {
+            Body.Children.Add(Text("已解锁 " + Feats.All.Count(x => Earned(x.Id)) + " / " + Feats.All.Count + " 个成就", 12.5, FontWeights.SemiBold, Accent, 4));
+            Body.Children.Add(Text("连续一起工作 " + stats.CurrentStreak() + " 天 · 最长 " + stats.BestStreak + " 天 · 今天完成 " + stats.TodayCompletes +
+                " 个任务、调用 " + stats.TodayTools + " 次工具", 12, FontWeights.Normal, Ink, 3));
+            var badges = new UniformGrid { Columns = 2, Margin = new Thickness(-4, 4, -4, 0) };
+            foreach (var feat in Feats.All)
+            {
+                bool got = Earned(feat.Id);
+                var row = new DockPanel();
+                var medal = HandbookArt.Medal(feat.Id, got);
+                DockPanel.SetDock(medal, Dock.Left);
+                row.Children.Add(medal);
+                var content = new StackPanel { Margin = new Thickness(9, 0, 0, 0) };
+                content.Children.Add(Text(feat.Name, 13, FontWeights.Bold, got ? Ink : Muted));
+                content.Children.Add(Text(feat.Desc, 11.5, FontWeights.Normal, Muted, 3));
+                var date = Milestone("feat:" + feat.Id);
+                string state = !got ? "未达成" : date.HasValue ? "已达成 · " + date.Value.ToString("yyyy-MM-dd") : "已达成 · 日期未知";
+                content.Children.Add(Text(state, 11, FontWeights.SemiBold, got ? Accent : Muted, 4));
+                row.Children.Add(content);
+                var card = CardOf(row);
+                card.Margin = new Thickness(4);
+                if (got) card.Background = HandbookArt.Tint(0);
+                badges.Children.Add(card);
+            }
+            Body.Children.Add(badges);
+            Body.Children.Add(Text("晚上 6 点后第一次摸头，她会说说今天一起做了什么。也可以右键打开「陪伴报告」。", 11.5, FontWeights.Normal, Muted, 6));
+        }
+
+        void Timeline(ReportHistory history, int level)
+        {
+            var entries = new List<KeyValuePair<DateTime?, string>>();
+            Action<DateTime?, string> add = (date, title) => entries.Add(new KeyValuePair<DateTime?, string>(date, title));
+            add(ReportHistory.Parse(stats.FirstMet), "与" + petName + "初次相遇");
+            var first = history.FirstActivity();
+            if (first.HasValue) add(first, "最早留存的工作记录 · 完成 " + history.At(first.Value).Completes + " 个任务");
+
+            // 旧档按等级、成就和藏品还原已达成的事实，不用相遇日或第一条活动代替解锁日。
+            var levels = new SortedSet<int>(Growth.AllPerks().Select(p => p.Level).Where(n => n > 1 && n <= level));
+            if (level > 1) levels.Add(level);
+            if (stats.MilestoneDates != null)
+                foreach (var key in stats.MilestoneDates.Keys)
+                {
+                    int n;
+                    if (key.StartsWith("lv", StringComparison.Ordinal) &&
+                        int.TryParse(key.Substring(2), NumberStyles.None, CultureInfo.InvariantCulture, out n) &&
+                        n >= 1 && n <= level) levels.Add(n);
+                }
+            foreach (int n in levels)
+                add(Milestone("lv" + n), "升到 Lv." + n + " · " + Growth.Title(n));
+            foreach (var feat in Feats.All)
+                if (Earned(feat.Id)) add(Milestone("feat:" + feat.Id), "点亮成就 · " + feat.Name);
+            foreach (var t in Treasures.All)
+                if (Copies(t.Id) > 0) add(Milestone("treasure:" + t.Id), "第一次收到 · " + t.Name);
+
+            var list = new StackPanel();
+            foreach (var group in entries.GroupBy(x => x.Key).OrderByDescending(g => g.Key))
+            {
+                bool known = group.Key.HasValue;
+                var row = new DockPanel();
+                var rail = new Grid { Width = 18, Margin = new Thickness(0, 0, 9, 0) };
+                rail.Children.Add(new Border { Width = 2, Background = Line });
+                rail.Children.Add(new Ellipse { Width = 11, Height = 11, StrokeThickness = 2,
+                    Fill = known ? Accent : Card, Stroke = known ? Accent : Muted,
+                    VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 6, 0, 0) });
+                row.Children.Add(rail);
+                var block = new StackPanel { Margin = new Thickness(0, 2, 0, 12) };
+                block.Children.Add(Text(known ? group.Key.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : "日期未知",
+                    12.5, FontWeights.Bold, known ? Accent : Muted));
+                foreach (var item in group) block.Children.Add(Text(item.Value, 12.5, FontWeights.Normal, Ink, 3));
+                row.Children.Add(block);
+                list.Children.Add(row);
+            }
+            Body.Children.Add(CardOf(list));
         }
 
         UIElement LevelCard(int level, int cur)

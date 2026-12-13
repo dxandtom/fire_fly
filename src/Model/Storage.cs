@@ -107,7 +107,7 @@ namespace FireflyPet
         }
 
         // 先完整写进 .tmp 并刷到磁盘，再原子替换；旧的那份留作 .bak。任何时刻被打断，至少有一份完整的
-        public static void Save(string file, object o)
+        public static bool Save(string file, object o)
         {
             try
             {
@@ -118,16 +118,11 @@ namespace FireflyPet
                     fs.Write(data, 0, data.Length);
                     fs.Flush(true);
                 }
-                if (!File.Exists(file)) { File.Move(tmp, file); return; }
-                try { File.Replace(tmp, file, file + ".bak", true); }
-                catch (IOException)
-                {
-                    File.Copy(file, file + ".bak", true);
-                    File.Copy(tmp, file, true);
-                    File.Delete(tmp);
-                }
+                if (!File.Exists(file)) File.Move(tmp, file);
+                else File.Replace(tmp, file, file + ".bak", true);
+                return true;
             }
-            catch (Exception e) { Program.Log("保存失败 " + file + ": " + e.Message); }
+            catch (Exception e) { Program.Log("保存失败 " + file + ": " + e.Message); return false; }
         }
     }
 
@@ -150,6 +145,10 @@ namespace FireflyPet
         public bool Sound { get; set; }            // 等你确认时轻响一声
         public bool Perch { get; set; }            // Lv.15：坐在当前窗口的顶边上
         public bool Festive { get; set; }          // 节日特效
+        public bool RichMotion { get; set; }
+        public bool LifeEnabled { get; set; }
+        public string Outfit { get; set; }
+        public string Weather { get; set; }
         public string Birthday { get; set; }       // 你的生日 MM-dd，这天她放烟花
         public bool CtxBar { get; set; }           // 会话上下文快满时提醒（名字沿用旧版，保证旧配置能读）
         public string Spritesheet { get; set; }
@@ -164,6 +163,7 @@ namespace FireflyPet
             Scale = 0.7; AutoStart = true; FollowClaude = true; Bubbles = "all"; LookAtCursor = true; HideInFullscreen = true; SystemNotify = true; BreakReminder = true; Festive = true;
             Spritesheet = "firefly-spritesheet.png"; PetName = "流萤"; CtxBar = true; ExtraApps = new List<string>();
             ContextWindow = 0; BreakMinutes = 50; StuckMinutes = 10;
+            RichMotion = true; LifeEnabled = true; Outfit = "auto"; Weather = "auto";
         }
 
         static string StripControls(string s)
@@ -246,6 +246,8 @@ namespace FireflyPet
 
             string bub = (Bubbles ?? "").Trim().ToLowerInvariant();
             Bubbles = (bub == "all" || bub == "brief" || bub == "off") ? bub : "all";
+            if (string.IsNullOrWhiteSpace(Outfit) || Outfit.Length > 48) Outfit = "auto";
+            if (string.IsNullOrWhiteSpace(Weather) || Weather.Length > 32) Weather = "auto";
 
             string name = StripControls(PetName ?? "").Trim();
             if (name.Length > 24) name = SafeTruncate(name, 24).Trim();
@@ -282,6 +284,10 @@ namespace FireflyPet
         public long Pats { get; set; }
         public long Sessions { get; set; }
         public string FirstMet { get; set; }
+        public string HistoryFrom { get; set; }
+        public Dictionary<string, string> MilestoneDates { get; set; }
+        public List<string> Accessories { get; set; }
+        public List<string> RecentTurns { get; set; }
         public string Today { get; set; }
         public int TodayCompletes { get; set; }
         public int TodayPats { get; set; }
@@ -311,6 +317,10 @@ namespace FireflyPet
         {
             FirstMet = Program.Today.ToString("yyyy-MM-dd"); Today = FirstMet; LastActiveDay = ""; SummaryDay = ""; NightCareDay = "";
             Achievements = new List<string>(); History = new List<DayStat>(); Treasures = new Dictionary<string, int>();
+            HistoryFrom = "";
+            MilestoneDates = new Dictionary<string, string>();
+            Accessories = new List<string>();
+            RecentTurns = new List<string>();
             ByAppCompletes = new Dictionary<string, int>(); ByAppTools = new Dictionary<string, int>();
             TodayByAppCompletes = new Dictionary<string, int>(); TodayByAppTools = new Dictionary<string, int>();
         }
@@ -608,6 +618,13 @@ namespace FireflyPet
     class Session
     {
         public string State = "idle";
+        public string WaitMessage = "";
+        public bool WaitVisited;
+        public string LastToastTitle = "";
+        public DateTime LastToastAt;
+        public string CurrentTurn = "";
+        public bool TurnClosed;
+        public long TurnStartTs;
         public DateTime Last;
         public long StateTs;            // 最近一次改动状态的事件时间（毫秒）；异步 hook 可能晚到，更早的事件不再改状态
         public DateTime? PromptAt;      // 这一轮任务开始的时间，用来算耗时

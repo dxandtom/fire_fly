@@ -72,9 +72,10 @@ namespace FireflyPet
 
         void UpdateWander(DateTime t, double dt, string baseState)
         {
+            if (perched || perchReturning) return; // 跳跃和停靠期间不能散步或保存途中坐标
             bool free = dodging || ballOn;
-            bool allowed = free ? !dragging && !throwing && !perched
-                : cfg.Wander && curLevel >= Growth.WanderLevel && !dragging && !throwing && !perched && baseState == "idle" && !overlay.HasValue && !gameOn;
+            bool allowed = free ? !dragging && !throwing
+                : cfg.Wander && curLevel >= Growth.WanderLevel && !dragging && !throwing && baseState == "idle" && !overlay.HasValue && !gameOn;
             if (walking)
             {
                 if (!allowed) { walking = false; dodging = false; SavePos(); return; }
@@ -100,19 +101,41 @@ namespace FireflyPet
         {
             WakeFrameRate();
             pressed = true; dragging = false;
-            dragTrail.Clear(); throwing = false; throwGrounded = false; perchReturning = false;
+            dragTrail.Clear(); throwing = false; throwGrounded = false;
+            perchPressMs = clock.Elapsed.TotalMilliseconds;
             pressCursor = CursorDip();
             pressWin = new Point(Left, Top);
             dragPrevX = pressCursor.X;
-            sprite.CaptureMouse();
+            if (sprite.CaptureMouse()) sprite.LostMouseCapture += OnPetCaptureLost;
+            else pressed = false;
             e.Handled = true;
+        }
+
+        void OnPetCaptureLost(object sender, MouseEventArgs e)
+        {
+            sprite.LostMouseCapture -= OnPetCaptureLost;
+            if (!pressed) return;
+            pressed = false;
+            if (dragging)
+            {
+                dragging = false; dragDir = 0;
+                SavePos();
+            }
+            else ResumePerchJump();
         }
 
         void OnMove(object sender, MouseEventArgs e)
         {
             if (!pressed) return;
             Point c = CursorDip();
-            if (!dragging && (c - pressCursor).Length > 4) { dragging = true; walking = false; WakeFrameRate(); }
+            if (!dragging && (c - pressCursor).Length > 4)
+            {
+                // 在越过拖动阈值时记住窗口，长按期间不让轮询抢先清掉句柄。
+                if (perched || perchReturning) perchSkip = perchWnd;
+                perched = perchArriving = perchReturning = false;
+                perchWnd = IntPtr.Zero;
+                dragging = true; walking = false; WakeFrameRate();
+            }
             if (!dragging) return;
             Left = pressWin.X + c.X - pressCursor.X;
             Top = pressWin.Y + c.Y - pressCursor.Y;
@@ -127,14 +150,14 @@ namespace FireflyPet
         {
             if (!pressed) return;
             pressed = false;
+            sprite.LostMouseCapture -= OnPetCaptureLost;
             sprite.ReleaseMouseCapture();
             if (dragging)
             {
                 dragging = false; dragDir = 0;
-                if (perched) { perchSkip = perchWnd; perched = false; } // 从窗口上拖下来：不再坐这个窗口
                 if (gameOn || !TryThrow()) SavePos(); // 小游戏里拖着她接萤火，松手不甩出去
             }
-            else OnClick();
+            else { ResumePerchJump(); OnClick(); }
             e.Handled = true;
         }
 
@@ -143,9 +166,51 @@ namespace FireflyPet
             WakeFrameRate();
             if (pressed || DateTime.Now < hoverCooldown) return;
             hoverCooldown = DateTime.Now.AddSeconds(6);
+            OnLifeEnter();
             string b = BaseState();
             if ((b == "idle" || b == "review") && !overlay.HasValue) Overlay("jumping", 1);
             if (!bubbleSticky && !bubbleHover && bubbleQueue.Count == 0 && DateTime.Now >= bubbleUntil) Say(StatusLine(), 0, 2500, true); // 每日总结只在点她时说，悬停不抢
+        }
+
+        void FocusPendingSession(string state)
+        {
+            string shownSid = bubbleSticky ? stickySid : null;
+            string sid = shownSid;
+            Session target;
+            if (string.IsNullOrEmpty(sid) || !sessions.TryGetValue(sid, out target) || target.State != "waiting")
+            {
+                target = TargetSession(state);
+                if (target == null) return;
+                // 没有常驻提示指明目标时，不能靠最近活动时间替用户选一个验收。
+                if (sessions.Values.Any(s => s != target && s.State == state))
+                {
+                    OpenSessions();
+                    return;
+                }
+                sid = sessions.First(pair => pair.Value == target).Key;
+            }
+
+            string pending = target.State;
+            long pendingTs = target.StateTs;
+            int result = Desk.FocusNotFound;
+            try { result = Desk.FocusApp(target.App, target.Project); }
+            catch (Exception e) { Program.Log("切换到 " + AppDisplayName(target.App) + " 失败: " + e.Message); }
+            if (result != Desk.FocusOk)
+            {
+                // 仅闪烁任务栏也不算跳转成功，不覆盖原来的提示。
+                if (sessions.Values.Count(s => s.State == "waiting" || s.State == "review") > 1) OpenSessions();
+                return;
+            }
+
+            Session current;
+            if (!sessions.TryGetValue(sid, out current) || current != target ||
+                current.State != pending || current.StateTs != pendingTs) return;
+            if (pending == "review") target.State = "idle";
+            Overlay("waving", 1);
+            // 切换窗口时可能收到新的请求，别清掉后来显示的提示。
+            if (stickySid == shownSid) { bubbleSticky = false; stickySid = ""; }
+            if (!RestorePendingWait(sid))
+                Say(pending == "review" ? "带你回去看看～" : "就在这里，等你确认～", 1, 2500, true);
         }
 
         void OnClick()
@@ -154,19 +219,7 @@ namespace FireflyPet
             string b = BaseState();
             if (b == "review" || b == "waiting")
             {
-                Session target = TargetSession(b) ?? TargetSession(null);
-                string app = target != null ? target.App : "";
-                string proj = target != null ? target.Project : "";
-                string appName = AppDisplayName(app);
-                int r = Desk.FocusNotFound;
-                try { r = Desk.FocusApp(app, proj); } catch (Exception e) { Program.Log("切换到 " + appName + " 失败: " + e.Message); }
-                bool jumped = r == Desk.FocusOk;
-                if (b == "review" && target != null && target.State == "review") target.State = "idle";
-                Overlay("waving", 1);
-                bubbleSticky = false; stickySid = ""; // 你已经点过来了，"需要你确认"的常驻气泡可以收起
-                if (r == Desk.FocusFlashed) Say("任务栏里闪的那个就是 " + appName + "，点它过去吧～", 1, 4000, true);
-                else if (b == "review") Say(jumped ? "带你回去看看～" : "嗯，交给你检查啦～", 1, 2500, true);
-                else Say(jumped ? "就在这里，等你确认～" : "那边在等你确认哦～", 1, 2500, true);
+                FocusPendingSession(b);
                 return;
             }
             if ((DateTime.Now - breakNagAt).TotalSeconds < 60) // 刚提醒过休息，点她表示"知道啦"
@@ -178,6 +231,7 @@ namespace FireflyPet
             }
             if (CheckPoke()) return;
             stats.Pats++;
+            OnBondPat();
             if (stats.TodayPats < Growth.PatsPerDay) { stats.TodayPats++; GainXp(Growth.XpPat, true); }
             statsDirty = true;
             TriggerSquash(1.12, 0.88, 200);
@@ -205,7 +259,7 @@ namespace FireflyPet
             pokes.Clear();
             pokeQuietUntil = now.AddMilliseconds(2500);
             Say(MyLine("连戳", PokeLines[rnd.Next(PokeLines.Length)]), 1, 2500, true);
-            if (perched || throwing || gameOn || ballOn) { Overlay("failed", 1); return true; }
+            if (perched || perchReturning || throwing || gameOn || ballOn) { Overlay("failed", 1); return true; }
             var wa = MyWorkArea();
             double minX = wa.Left - (Width - spriteW) / 2, maxX = wa.Right - Width + (Width - spriteW) / 2;
             double dir = CursorDip().X < Left + Width / 2 ? 1 : -1;
@@ -323,108 +377,176 @@ namespace FireflyPet
 
         // ------------------------------------------------------------ 坐在窗口上（Lv.15）
 
-        bool TryComputePerchPos(Rect r, out double left, out double top)
+        bool perchArriving;
+        bool perchMissed;
+        double perchPressMs, perchArcHeight, perchWidth, perchHeight;
+
+        bool TryComputePerchPos(IntPtr wnd, Rect r, out double left, out double top)
         {
             int px = (int)Math.Round(r.Left + r.Width / 2), py = (int)Math.Round(r.Top + 10);
             double k = DipScale();
             var wa = WorkAreaAt(px, py);
             double side = (Width - spriteW) / 2;
-            top = r.Top * k - (BubbleArea + spriteH * 0.96);
+            // 坐垫压住窗沿，让小腿垂在窗沿下方。关闭丰富动作时仍以脚底为落点。
+            top = r.Top * k - (BubbleArea + spriteH * (cfg.RichMotion ? SeatPivot / CellH : 0.96));
             left = r.Right * k - Width - 160; // 让开右上角的最小化 / 关闭按钮
             left = Math.Max(Math.Max(r.Left * k - side, wa.Left - side), Math.Min(left, wa.Right - Width + side));
-            return top >= wa.Top - BubbleArea * 0.6;
+            // 顶边临界处留一点迟滞，避免窗口移动一两个像素就来回起跳。
+            return top >= wa.Top - BubbleArea * 0.6 - (perched && wnd == perchWnd ? 4 : 0);
+        }
+
+        void ResumePerchJump()
+        {
+            if (perchArriving || perchReturning)
+                perchRetStart += clock.Elapsed.TotalMilliseconds - Math.Max(perchPressMs, perchRetStart);
+        }
+
+        void BeginPerchJump(double x, double y)
+        {
+            walking = false;
+            perchRetStart = clock.Elapsed.TotalMilliseconds;
+            perchRetX0 = Left; perchRetY0 = Top;
+            double distance = new Vector(x - Left, y - Top).Length;
+            perchRetDur = perchReturning ? 260 : Math.Min(420, 270 + distance * 0.15);
+            perchArcHeight = Math.Min(56, 22 + distance * 0.06);
+            lastPerchMoveMs = perchRetStart;
+            Overlay("jumping", 1);
+            WakeFrameRate();
         }
 
         void StartPerchReturn()
         {
-            perched = false; perchWnd = IntPtr.Zero;
-            if (!cfg.HasPos) return;
-            double dx = cfg.Left - Left, dy = cfg.Top - Top;
-            if (dx * dx + dy * dy < 4) { Left = cfg.Left; Top = cfg.Top; return; }
+            if (!perched) return;
+            perched = perchArriving = false;
             perchReturning = true;
-            perchRetStart = clock.Elapsed.TotalMilliseconds;
-            perchRetDur = 260;
-            perchRetX0 = Left; perchRetY0 = Top;
-            perchRetX1 = cfg.Left; perchRetY1 = cfg.Top;
-            Overlay("jumping", 1);
+            if (!IsVisible || new Vector(perchRetX1 - Left, perchRetY1 - Top).Length < 2)
+                FinishPerchReturn(false);
+            else BeginPerchJump(perchRetX1, perchRetY1);
+        }
+
+        void FinishPerchReturn(bool landed)
+        {
+            perched = perchArriving = perchReturning = false;
+            perchWnd = IntPtr.Zero;
+            Left = perchRetX1; Top = perchRetY1;
+            if (landed) TriggerSquash(1.10, 0.90, 180);
+        }
+
+        void StepPerchJump(double x, double y)
+        {
+            double now = clock.Elapsed.TotalMilliseconds;
+            lastPerchMoveMs = now;
+            double p = Math.Max(0, (now - perchRetStart) / perchRetDur);
+            if (p >= 1)
+            {
+                if (perchReturning) { FinishPerchReturn(true); return; }
+                Left = x; Top = y;
+                perchArriving = false;
+                TriggerSquash(1.07, 0.93, 160);
+                return;
+            }
+            // 起点与时钟固定，终点跟着窗口走。纵向也缓入缓出，便于看清起跳和落地。
+            double u = p * p * (3 - 2 * p);
+            Left = perchRetX0 + (x - perchRetX0) * u;
+            Top = perchRetY0 + (y - perchRetY0) * u - 4 * perchArcHeight * p * (1 - p);
+        }
+
+        void FollowPerch(IntPtr wnd, double x, double y)
+        {
+            if (!perched || wnd != perchWnd)
+            {
+                if (!perched)
+                {
+                    // 只在第一次离开时记录原位，换窗口不把上一个落点当作家。
+                    perchRetX1 = cfg.HasPos ? cfg.Left : Left;
+                    perchRetY1 = cfg.HasPos ? cfg.Top : Top;
+                    perchWidth = Width; perchHeight = Height;
+                }
+                perchWnd = wnd;
+                perched = perchArriving = true;
+                perchReturning = false;
+                BeginPerchJump(x, y);
+            }
+            if (perchArriving) { StepPerchJump(x, y); return; }
+            bool moveX = Math.Abs(Left - x) > 0.75, moveY = Math.Abs(Top - y) > 0.75;
+            if (!moveX && !moveY) return;
+            if (moveX) Left = x;
+            if (moveY) Top = y;
+            lastPerchMoveMs = clock.Elapsed.TotalMilliseconds;
+            WakeFrameRate();
+        }
+
+        void SyncPerchSize()
+        {
+            if (Width == perchWidth && Height == perchHeight) return;
+            // 与 ApplyScale 的脚底对齐位移一致，缩放不会重启跳跃。
+            double dx = (perchWidth - Width) / 2, dy = perchHeight - Height;
+            perchRetX0 += dx; perchRetY0 += dy;
+            if (pressed) pressWin = new Point(pressWin.X + dx, pressWin.Y + dy);
+            perchWidth = Width; perchHeight = Height;
+        }
+
+        bool FollowCurrentPerch()
+        {
+            Rect r;
+            double x, y;
+            if (!perched || !Desk.TryWindowRect(perchWnd, out r) || !TryComputePerchPos(perchWnd, r, out x, out y))
+                return false;
+            FollowPerch(perchWnd, x, y);
+            return true;
         }
 
         void UpdatePerch(DateTime t)
         {
-            if (perchReturning)
+            if (!perched) perchArriving = false; // 外部重置位置
+            if (perched || perchReturning)
             {
-                if (pressed || dragging || throwing || ballOn || gameOn) { perchReturning = false; return; }
-                double p = (clock.Elapsed.TotalMilliseconds - perchRetStart) / perchRetDur;
-                if (p >= 1)
-                {
-                    Left = perchRetX1; Top = perchRetY1;
-                    perchReturning = false;
-                    TriggerSquash(1.10, 0.90, 180);
-                }
-                else
-                {
-                    double e = 1.0 - Math.Pow(1.0 - p, 3);
-                    double arc = Math.Sin(p * Math.PI) * Math.Min(48, Math.Max(18, Math.Abs(perchRetX1 - perchRetX0) * 0.08));
-                    Left = perchRetX0 + (perchRetX1 - perchRetX0) * e;
-                    Top = perchRetY0 + (perchRetY1 - perchRetY0) * e - arc;
-                }
+                SyncPerchSize();
+                if (!IsVisible) { FinishPerchReturn(false); return; }
+            }
+            if (pressed || dragging || throwing || ballOn || gameOn || dodging || !IsVisible) return;
+            if (perchReturning) { StepPerchJump(perchRetX1, perchRetY1); return; }
+            if (!cfg.Perch || curLevel < Growth.PerchLevel)
+            {
+                if (perched) StartPerchReturn();
                 return;
             }
 
-            bool allowed = cfg.Perch && curLevel >= Growth.PerchLevel && IsVisible && !pressed && !dragging && !throwing && !ballOn && !gameOn && !dodging;
-            bool due = (t - lastPerchCheck).TotalMilliseconds >= 200;
-
-            // 已停靠在有效窗口上：在 33ms Tick 中轻量同步窗口移动，实现 30fps 丝滑粘滞跟随
-            if (!due)
+            try
             {
-                if (allowed && perched && perchWnd != IntPtr.Zero)
+                // 只限频前台查询。入场、跟随每帧都取新边界，旧窗口消失则立即重查。
+                if (t >= lastPerchCheck && (t - lastPerchCheck).TotalMilliseconds < 200)
                 {
-                    Rect tr;
-                    if (Desk.TryWindowRect(perchWnd, out tr))
-                    {
-                        double tl, tt;
-                        if (TryComputePerchPos(tr, out tl, out tt))
-                        {
-                            bool moved = false;
-                            if (Math.Abs(Left - tl) > 0.5) { Left = tl; moved = true; }
-                            if (Math.Abs(Top - tt) > 0.5) { Top = tt; moved = true; }
-                            if (moved) { lastPerchMoveMs = clock.Elapsed.TotalMilliseconds; WakeFrameRate(); }
-                            return;
-                        }
-                    }
-                    // 目标窗口已最小化/关闭/移出可见顶边，不等 200ms 立即走完整检测
+                    if (!perched || FollowCurrentPerch()) return;
                 }
-                else return;
-            }
-
-            lastPerchCheck = t;
-            IntPtr fg = IntPtr.Zero;
-            Rect r = Rect.Empty;
-            int kind = 0;
-            if (allowed)
-            {
-                try { kind = Desk.PerchTarget(new WindowInteropHelper(this).Handle, out fg, out r); }
-                catch (Exception e) { kind = 0; cfg.Perch = false; Program.Log("坐窗口检测失败，已关闭: " + e.Message); }
-            }
-            if (kind == 2) return; // 前台是成长手册之类自己的窗口，原地不动
-            if (kind == 1)
-            {
-                if (fg == perchSkip) { perched = false; perchWnd = IntPtr.Zero; return; } // 你把她从这个窗口上拖开了
-                perchSkip = IntPtr.Zero;
-                double left, top;
-                if (TryComputePerchPos(r, out left, out top))
+                lastPerchCheck = t;
+                IntPtr fg;
+                Rect r;
+                int kind = Desk.PerchTarget(new WindowInteropHelper(this).Handle, out fg, out r);
+                if (kind == 1)
                 {
-                    bool newlyPerched = !perched || fg != perchWnd;
-                    if (newlyPerched) { walking = false; Overlay("jumping", 1); }
-                    perched = true; perchWnd = fg;
-                    bool moved = newlyPerched;
-                    if (Math.Abs(Left - left) > 0.5) { Left = left; moved = true; }
-                    if (Math.Abs(Top - top) > 0.5) { Top = top; moved = true; }
-                    if (moved) { lastPerchMoveMs = clock.Elapsed.TotalMilliseconds; WakeFrameRate(); }
+                    double x, y;
+                    if (fg != perchSkip && TryComputePerchPos(fg, r, out x, out y))
+                    {
+                        perchSkip = IntPtr.Zero;
+                        perchMissed = false;
+                        FollowPerch(fg, x, y);
+                        return;
+                    }
+                }
+                // 自家弹窗不打断跟随。短暂失焦容忍一次，但原窗口关闭、最小化时立即返回。
+                else if ((kind == 2 || !perchMissed) && FollowCurrentPerch())
+                {
+                    perchMissed = kind != 2;
                     return;
                 }
             }
-            if (perched) StartPerchReturn(); // 没地方坐了，平滑跳回原位
+            catch (Exception e)
+            {
+                cfg.Perch = false;
+                Program.Log("坐窗口检测失败，已关闭: " + e.Message);
+            }
+            if (perched) StartPerchReturn();
         }
     }
 }

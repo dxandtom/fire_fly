@@ -126,7 +126,8 @@ namespace FireflyPet
         BitmapSource shown;
         void SetFrame(int r, int c)
         {
-            var f = frames[r, c];
+            // 动作只替换本次显示帧，原动画的计时、队列和眨眼照常推进。换肤时立即丢弃旧帧。
+            var f = actionFrame != null && actionSheetKey == frames[0, 0] ? actionFrame : frames[r, c];
             if (f != shown) { shown = f; sprite.Source = f; }
         }
 
@@ -369,6 +370,8 @@ namespace FireflyPet
         double lastBeat;
         void Beat()
         {
+            // 丰富模式由 ActionBeat 合并工具节奏，避免连发时同时创建粒子和快进原动作。
+            if (cfg.RichMotion) return;
             double now = clock.Elapsed.TotalMilliseconds;
             if (now - lastBeat < 150 || !IsVisible) return;
             lastBeat = now;

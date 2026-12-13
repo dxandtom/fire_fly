@@ -43,6 +43,13 @@ function trackSid(id) {
 }
 
 try {
+  check('三端事件桥轮次、重试及并发队列（独立合成数据）', () => {
+    const result = spawnSync(process.execPath, [path.join(__dirname, 't_event_bridge.js')], {
+      encoding: 'utf8', timeout: 30000,
+    });
+    assert.equal(result.status, 0, result.stderr || String(result.error));
+  });
+
   // 1) pet-event: normalizeWinPath & commandKind & toolDetail & trimEvents
   check('pet-event: normalizeWinPath 去除 \\\\?\\ / //?/ 与 UNC 前缀并应用于 cwd/transcript_path', () => {
     assert.equal(petEvent.normalizeWinPath('\\\\?\\C:\\Users\\demo\\tx.jsonl'), 'C:\\Users\\demo\\tx.jsonl');
@@ -291,7 +298,11 @@ try {
     assert.equal(lines[beforeFinal].ev, 'SubagentStop');
     assert.equal(lines[beforeFinal].agent, 'Worker #1');
     assert.equal(lines[beforeFinal + 1].ev, 'Stop');
-    assert.equal(fs.existsSync(agy.stateFile(s)), false, 'state file should be cleared on final Stop');
+    const done = JSON.parse(fs.readFileSync(agy.stateFile(s), 'utf8'));
+    assert.equal(done.finished, true);
+    assert.equal(done.active, false);
+    assert.equal(done.lastInput, '');
+    assert.deepEqual(done.subagents, []);
   });
 
   check('antigravity: waitingBg 期间用户发新消息正常开启新轮次', () => {
@@ -499,13 +510,13 @@ try {
   check('antigravity: Stop 取消与错误分支（含 fullyIdle=false 仍报错误）', () => {
     const before = readLines(agyDir).length;
     agy.forward({ hookEventName: 'Stop', conversationId: sid, terminationReason: 'USER_CANCELED', fullyIdle: false }, dummyExe, agyDir);
-    assert.equal(readLines(agyDir).length, before);
+    assert.deepEqual(readLines(agyDir).slice(before).map(x => x.ev), ['TaskCanceled']);
 
     agy.forward({ hookEventName: 'Stop', conversationId: sid, terminationReason: 'ERROR', error: 'API timeout', fullyIdle: false }, dummyExe, agyDir);
     const lines = readLines(agyDir);
-    assert.equal(lines.length, before + 1);
-    assert.equal(lines[before].ev, 'StopFailure');
-    assert.equal(lines[before].error, 'API timeout');
+    assert.equal(lines.length, before + 2);
+    assert.equal(lines[before + 1].ev, 'StopFailure');
+    assert.equal(lines[before + 1].error, 'API timeout');
   });
 
   check('antigravity: 状态目录隔离、默认路径与 symlink/非目录拒绝写入', () => {
@@ -1394,7 +1405,7 @@ try {
       fs.writeFileSync(path.join(hookDir, 'config.json'), '{"AutoStart":false}', 'utf8');
 
       const r1 = spawnSync(builtExe, ['--hook', '--data', hookDir], {
-        input: JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 'h1', cwd: 'D:\\p\\demo', app: 'antigravity', tool_name: 'Read', tool_input: { file_path: 'a.cs' } }),
+        input: JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 'h1', turn_id: 'turn-h1', cwd: 'D:\\p\\demo', app: 'antigravity', tool_name: 'Read', tool_input: { file_path: 'a.cs' } }),
       });
       assert.equal(r1.status, 0);
       const r2 = spawnSync(builtExe, ['--hook', '--data', hookDir], {
@@ -1404,6 +1415,8 @@ try {
       const lines = readLines(hookDir);
       assert.equal(lines.length, 2);
       assert.equal(lines[0].app, 'antigravity');
+      assert.equal(lines[0].turn, 'turn-h1');
+      assert.ok(!('turn' in lines[1]));
       assert.equal(lines[1].app, undefined);
     });
   }

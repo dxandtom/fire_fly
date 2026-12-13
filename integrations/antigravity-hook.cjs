@@ -4,7 +4,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { appendEvents, defaultExe, baseName, normalizeWinPath, readStdinBounded, safeToString, sleepMs } = require('./pet-event.cjs');
+const { appendEvents, defaultExe, baseName, normalizeWinPath, readStdinBounded, safeToString, sleepMs, turnId } = require('./pet-event.cjs');
 
 const IGNORED_TOOLS = new Set(['update_focus']);
 const SAFE_PRETOOL_NAMES = new Set(['ask_question', 'invoke_subagent']);
@@ -25,6 +25,7 @@ const STATE_TTL_MS = 24 * 60 * 60 * 1000;
 const CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
 const CLEANUP_MAX_ENTRIES = 200;
 const MAX_STATE_BYTES = 256 * 1024;
+const MAX_FINISHED_TURNS = 16;
 const LOCK_STALE_MS = 5 * 1000;
 const LOCK_CLEANUP_TTL_MS = 30 * 1000;
 const LOCK_MAX_WAIT_MS = 150;
@@ -186,6 +187,9 @@ function consumePretoolId(state, id, now) {
 function defaultState() {
   return {
     active: false,
+    activeTurn: '',
+    finished: false,
+    finishedTurns: [],
     lastInput: '',
     lastInvocationNum: null,
     project: '',
@@ -245,6 +249,11 @@ function readState(sid) {
     }
     return syncSubagents({
       active: Boolean(parsed.active),
+      activeTurn: turnId({ turn: parsed.activeTurn }),
+      finished: Boolean(parsed.finished),
+      finishedTurns: Array.isArray(parsed.finishedTurns)
+        ? parsed.finishedTurns.slice(-MAX_FINISHED_TURNS).filter(id => typeof id === 'string' && id.length <= 256)
+        : [],
       lastInput: strField(parsed.lastInput),
       lastInvocationNum: typeof parsed.lastInvocationNum === 'number' && Number.isFinite(parsed.lastInvocationNum)
         ? parsed.lastInvocationNum
@@ -1061,7 +1070,8 @@ function forward(event, exe, data) {
   const ev = strField(event.hookEventName);
   const sid = strField(event.conversationId);
   const proj = projectName(event);
-  const base = { session_id: sid, cwd: proj, app: 'antigravity' };
+  const turn = turnId(event);
+  const base = { session_id: sid, cwd: proj, app: 'antigravity', turn };
   const opts = { exe, data };
 
   if (ev === 'SessionStart') {
@@ -1114,11 +1124,14 @@ function forward(event, exe, data) {
       const cur = readState(sid);
       const curRoleChanged = applyDetectedRole(event, sid, cur) || (state.role && cur.role !== state.role);
       mergeIdentity(cur, state);
-      const inputChanged = input !== '' && input !== cur.lastInput;
+      if (turn && cur.finishedTurns.includes(turn)) return;
+      const knownTurn = Boolean(turn && cur.activeTurn);
+      const inputChanged = knownTurn ? turn !== cur.activeTurn : input !== '' && input !== cur.lastInput;
 
       // Resuming the same turn after waiting for background subagents/tasks:
       // even when invocationNum resets to 0/1, do not re-emit UserPromptSubmit unless user sent a new prompt.
       if (cur.active && cur.waitingBg && !inputChanged) {
+        if (turn) cur.activeTurn = turn;
         cur.waitingBg = false;
         cur.pendingBg = false;
         cur.otherBg = false;
@@ -1129,9 +1142,10 @@ function forward(event, exe, data) {
       }
 
       const invReset = typeof cur.lastInvocationNum === 'number' && invNum < cur.lastInvocationNum;
-      const isNewTurn = !cur.active || inputChanged || (!cur.waitingBg && invReset);
+      const isNewTurn = !cur.active || inputChanged || (!knownTurn && !cur.waitingBg && invReset);
       if (!isNewTurn) {
-        if (curRoleChanged || cur.lastInvocationNum !== invNum || cur.project !== proj) {
+        if (curRoleChanged || cur.lastInvocationNum !== invNum || cur.project !== proj || (turn && !cur.activeTurn)) {
+          if (turn) cur.activeTurn = turn;
           cur.lastInvocationNum = invNum;
           cur.project = proj;
           writeState(sid, cur);
@@ -1141,6 +1155,8 @@ function forward(event, exe, data) {
 
       const wasActive = cur.active;
       cur.active = true;
+      cur.activeTurn = turn;
+      cur.finished = false;
       cur.waitingBg = false;
       cur.pendingBg = false;
       cur.otherBg = false;
@@ -1178,8 +1194,8 @@ function forward(event, exe, data) {
     }
 
     const targetBase = isSub
-      ? { session_id: targetSid, cwd: targetState.project || proj, app: 'antigravity' }
-      : base;
+      ? { session_id: targetSid, cwd: targetState.project || proj, app: 'antigravity', turn: targetState.activeTurn }
+      : { ...base, turn: turn || state.activeTurn };
     const args = (tc.args && typeof tc.args === 'object') ? tc.args : {};
 
     if (tc.name === 'ask_question') {
@@ -1261,8 +1277,8 @@ function forward(event, exe, data) {
     }
 
     const targetBase = isSub
-      ? { session_id: targetSid, cwd: targetState.project || proj, app: 'antigravity' }
-      : base;
+      ? { session_id: targetSid, cwd: targetState.project || proj, app: 'antigravity', turn: targetState.activeTurn }
+      : { ...base, turn: turn || state.activeTurn };
     const mapped = mapTool(tc);
     const toolResp = mapped.tool_name === 'Bash' ? extractToolResponse(event) : undefined;
 
@@ -1515,6 +1531,7 @@ function forward(event, exe, data) {
               batch.push({
                 session_id: targetSid,
                 cwd: rootState.project || proj,
+                turn: rootState.activeTurn,
                 app: 'antigravity',
                 hook_event_name: 'SubagentStop',
                 agent_type: agentType,
@@ -1535,28 +1552,14 @@ function forward(event, exe, data) {
       return batch.length > 0 ? appendEvents(batch, opts) : true;
     }
 
-    let batch = null;
-    withStateLock(sid, () => {
+    return withStateLock(sid, () => {
       const cur = readState(sid);
       mergeIdentity(cur, state);
-      if (isCanceled) {
-        clearState(sid);
-        return;
-      }
-      if (isError) {
-        clearState(sid);
-        batch = allSubagentTypes(cur).map((agentType) => ({
-          ...base,
-          hook_event_name: 'SubagentStop',
-          agent_type: agentType,
-        }));
-        batch.push({
-          ...base,
-          hook_event_name: 'StopFailure',
-          error: event.error || event.terminationReason || '执行出错',
-        });
-        return;
-      }
+      // Ignore a late terminal event before it can clear a newer turn's background work.
+      if (turn && cur.finishedTurns.includes(turn)) return true;
+      if (turn && cur.activeTurn && turn !== cur.activeTurn) return true;
+      if (!turn && sid && cur.finished && !cur.active && !isCanceled && !isError) return true;
+      base.turn = turn || cur.activeTurn;
 
       const curBgFresh = !cur.lastBgAt || (now - cur.lastBgAt < BG_WAIT_TTL_MS);
       // Proto3 protojson may omit fullyIdle when false; fall back to pendingBg / remaining active children.
@@ -1564,26 +1567,38 @@ function forward(event, exe, data) {
       const inferredWaiting = !hasExplicitFullyIdle && curBgFresh && (
         cur.pendingBg || (cur.sawChildStop && totalSubagents(cur) > 0)
       );
-      if (event.fullyIdle === false || inferredWaiting) {
+      if (!isCanceled && !isError && (event.fullyIdle === false || inferredWaiting)) {
         cur.active = true;
+        cur.activeTurn = base.turn;
         cur.waitingBg = true;
         cur.project = cur.project || proj;
         writeState(sid, cur);
-        return;
+        return true;
       }
 
-      clearState(sid);
-      batch = allSubagentTypes(cur).map((agentType) => ({
+      const batch = isCanceled ? [] : allSubagentTypes(cur).map((agentType) => ({
         ...base,
         hook_event_name: 'SubagentStop',
         agent_type: agentType,
       }));
-      const stopRec = { ...base, hook_event_name: 'Stop' };
-      const tp = resolveTranscriptPath(event);
-      if (tp) stopRec.transcript_path = tp;
-      batch.push(stopRec);
+      if (isCanceled) {
+        batch.push({ ...base, hook_event_name: 'TaskCanceled' });
+      } else if (isError) {
+        batch.push({ ...base, hook_event_name: 'StopFailure', error: event.error || event.terminationReason || '执行出错' });
+      } else {
+        const stopRec = { ...base, hook_event_name: 'Stop' };
+        const tp = resolveTranscriptPath(event);
+        if (tp) stopRec.transcript_path = tp;
+        batch.push(stopRec);
+      }
+
+      // Persist completion only after delivery. Drop prompt, tools and child state.
+      if (!appendEvents(batch, opts)) return false;
+      const finishedTurns = cur.finishedTurns;
+      if (base.turn) finishedTurns.push(base.turn);
+      writeState(sid, { ...defaultState(), finished: true, finishedTurns: finishedTurns.slice(-MAX_FINISHED_TURNS) });
+      return true;
     });
-    return batch ? appendEvents(batch, opts) : true;
   }
 
   return true;
