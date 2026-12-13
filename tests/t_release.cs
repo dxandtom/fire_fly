@@ -164,6 +164,35 @@ namespace FireflyPet
                 ActionResult(false); UpdateActions(300,33,"review");
                 ActionResult(true); UpdateActions(400,33,"failed");
             }
+            CheckWorkMotion();
+        }
+
+        void CheckWorkMotion()
+        {
+            // 不显示窗口或加载皮肤，直接检查站立、默认坐姿和自定义坐姿的变换。
+            double sy = spriteH / CellH;
+            foreach (string mode in new[] { "standing", "sitting", "custom" })
+            {
+                bool sitting = mode != "standing", custom = mode == "custom";
+                DrawActionPose(WorkPose.Start, 93, sitting, custom, 1, sy);
+                Matrix start = actionBody.Matrix;
+                AssertCase(start.M12 == 0 && start.M21 == 0, "upright start " + mode);
+                foreach (WorkPose pose in new[] { WorkPose.Think, WorkPose.Read, WorkPose.Type })
+                {
+                    DrawActionPose(WorkPose.Spin, 270, sitting, custom, 1, sy);
+                    ActionPart prop = pose == WorkPose.Think ? thought : pose == WorkPose.Read ? book : leftPaw;
+                    DrawActionPose(pose, 0, sitting, custom, 0, sy);
+                    Matrix before = prop.RenderTransform.Value;
+                    bool stable = actionBody.Matrix.IsIdentity, moving = false;
+                    for (int ms = 33; ms <= 3300; ms += 33)
+                    {
+                        DrawActionPose(pose, ms, sitting, custom, ms * FullTurn / 1820, sy);
+                        stable &= actionBody.Matrix.IsIdentity;
+                        moving |= prop.RenderTransform.Value != before;
+                    }
+                    AssertCase(stable && moving, "steady body and animated prop " + mode + " " + pose);
+                }
+            }
         }
 
         [STAThread]

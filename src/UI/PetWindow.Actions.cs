@@ -383,7 +383,11 @@ namespace FireflyPet
             else if (sitting && overlay.HasValue && overlay.Value.Key == "jumping")
                 actionFrame = frames[0, 0]; // 坐稳后跳跃帧的腰线会离开坐垫
             UpdateSeat(sitting && !custom, phase, sx, sy);
+            DrawActionPose(pose, age, sitting, custom, phase, sy);
+        }
 
+        void DrawActionPose(WorkPose pose, double age, bool sitting, bool custom, double phase, double sy)
+        {
             bool reading = pose == WorkPose.Read, typing = pose == WorkPose.Type;
             bool waving = pose == WorkPose.Wave && age % 4800 < 760;
             bool rally = pose == WorkPose.Rally, spin = pose == WorkPose.Spin;
@@ -415,7 +419,6 @@ namespace FireflyPet
                     height += 0.043 * up - 0.072 * dip;
                     width += 0.045 * dip - 0.025 * up;
                     lift = 9 * up;
-                    tilt = 4 * dip - 3 * up;
                     double size = 0.6 + 0.54 * up;
                     flash.Place(153, 54 - 12 * up, 16 - 10 * up, size, size);
                     break;
@@ -426,8 +429,6 @@ namespace FireflyPet
                     double page = Math.Min(1, Math.Max(0, (beat - 845) / 625));
                     double flick = Math.Sin(page * Math.PI);
                     double scan = Math.Sin(beat * FullTurn / 1640);
-                    tilt = 2.6 * scan;
-                    height -= 0.016 * flick;
                     book.Place(96, (sitting ? 142 : 150) - 2 * flick, -1.5 * scan);
                     leaf.Show(page > 0 && page < 1);
                     if (page > 0 && page < 1)
@@ -437,8 +438,6 @@ namespace FireflyPet
                 case WorkPose.Type:
                 {
                     double beat = Math.Sin(age * FullTurn / 390);
-                    tilt = 1.1 * beat;
-                    height -= 0.011 * Math.Abs(beat);
                     keyboard.Place(96, sitting ? 149 : 160, -1.8);
                     leftPaw.Place(-16 + 4 * beat, -7 + 5 * beat, 6 * beat);
                     rightPaw.Place(16 + 4 * beat, -7 - 5 * beat, 6 * beat, -1);
@@ -447,7 +446,6 @@ namespace FireflyPet
                 case WorkPose.Think:
                 {
                     double ponder = Math.Sin(age * FullTurn / 3250);
-                    tilt = -2.8 - 2.3 * ponder;
                     thought.Place(158, 51 - 4 * ponder, 9 + 5 * ponder);
                     rays.Show(age % 3250 > 2040);
                     break;
@@ -504,7 +502,9 @@ namespace FireflyPet
             {
                 tilt *= 0.68;
                 lift *= 0.3;
-                if (custom) tilt += looking && lookIdx >= 0 ? 2.4 * Math.Sin(lookIdx * FullTurn / 16) : 1.6 * Math.Sin(phase / 2);
+                // 工作时只动道具，避免自定义坐姿把整个人带歪。
+                if (custom && pose != WorkPose.Start && !IsWorkingPose(pose))
+                    tilt += looking && lookIdx >= 0 ? 2.4 * Math.Sin(lookIdx * FullTurn / 16) : 1.6 * Math.Sin(phase / 2);
             }
             double pivot = (sitting ? SeatPivot : 196) * sy;
             Matrix body = Matrix.Identity;

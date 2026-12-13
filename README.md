@@ -31,6 +31,10 @@ Windows 上安装并启动一次流萤后，在本仓库根目录运行 `python 
 
 会话开始、发送消息、全量工具调用（全 5 个事件均显式携带 `--event <EventName>`；`PreToolUse` 默认仅挂载 `ask_question|invoke_subagent` 以实时招手唤人，可选 `--with-mcp-pretool` 额外挂载 `call_mcp_tool`，仅对 `agy-model-router_agy-model-router` 的纯只读工具 `router_health`、`codex_router_models` 返回 `allow`，其余 MCP 工具含 `codex_router_exec`/`resume`/`review`、`vl_read_image` 上报状态提示但返回 `ask`，仍尊重用户 Always Allow 缓存；MCP 摘要仅提取低敏元信息 `title`/`summary`/`description`/`task` 或 `title`/`name`/`action`，`vl_read_image` 仅记录文件名，不落盘原始 `prompt`/`query`；`PostToolUse` 含测试/编译命令识别、文件修改与命令计数、子代理绕飞萤火、出错反馈）和任务完成/失败事件直写事件流（单次 <5ms），共用现有桌宠与成长数据。多会话和会话一览以 `[AGY·项目]` 标识项目，支持 Antigravity 前台工作时长统计与点击桌宠/会话一览精准切回 Antigravity 窗口。
 
+## v1.9.1 动作调整
+
+流萤开始工作时不再左右倾斜。思考、读书和打字时身体保持平稳，思考提示、翻页和敲键盘的动作照常播放，坐在窗沿时也一样。
+
 ## v1.9.0 主要更新
 
 - **多会话分行气泡**　第一行标明应用和项目，第二行说明要做什么。多处等待确认时，点击优先处理当前气泡对应的会话，下一项会接着显示。通知来源重叠时可从会话一览选择。
