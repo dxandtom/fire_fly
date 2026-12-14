@@ -223,6 +223,148 @@ namespace FireflyPet
             }
         }
 
+        void ExpireBubble()
+        {
+            bubbleHover = false;
+            bubbleUntil = DateTime.MinValue;
+            AdvanceBubbleQueue(DateTime.Now);
+        }
+
+        void CheckInteractions()
+        {
+            Program.TestHour = 12;
+            cfg.Bubbles = "all";
+            SendCase("UserPromptSubmit", "work", "one");
+            SendCase("PermissionRequest", "work", "one");
+            var s = sessions["work"];
+            string waiting = bubbleText.Text;
+            FinishPendingFocus("work", s, "waiting", s.StateTs);
+            Say("普通点击", 1, 1000, true);
+            AssertCase(bubbleSticky && stickySid == "work" && bubbleText.Text == waiting, "navigation does not approve");
+            SendCase("UserPromptSubmit", "other", "b1");
+            SendCase("Stop", "other", "b1");
+            AssertCase(bubbleSticky && bubbleQueue.Count == 1, "preserve other completion during wait");
+            SendCase("PostToolUse", "work", "one");
+            ExpireBubble();
+            var other = sessions["other"];
+            var until = bubbleUntil;
+            string completed = bubbleText.Text;
+            FinishPendingFocus("other", other, "review", other.StateTs);
+            OnClick();
+            AssertCase(other.State == "idle" && bubbleText.Text == completed && bubbleUntil == until &&
+                activeTag.Sid == "other" && speechState.Text.Contains("XP"), "review stays readable after focus and repeat click");
+            ExpireBubble();
+            SendCase("StopFailure", "work", "one");
+            string error = bubbleText.Text;
+            OnClick();
+            AssertCase(!bubbleSticky && bubbleText.Text == error && activeTag.Status == "出错了", "failure survives pat");
+            SessionFocused(new[] { "", "", "", "review", "", "", "work", "1" });
+            AssertCase(s.State == "failed", "old row cannot acknowledge a later event");
+
+            Program.TestHour = 19;
+            AssertCase(!MaybeSummary() && string.IsNullOrEmpty(stats.SummaryDay), "do not consume hidden summary");
+            ExpireBubble();
+            OnClick();
+            string summary = bubbleText.Text;
+            OnClick();
+            AssertCase(summary.Contains("辛苦啦") && bubbleText.Text == summary, "daily summary survives repeated clicks");
+            ExpireBubble();
+            stats.TodayPats = Growth.PatsPerDay - 1;
+            OnClick();
+            AssertCase(stats.TodayPats == Growth.PatsPerDay && bubbleText.Text.Contains("拿满"), "last rewarded pat");
+            ExpireBubble();
+            OnClick();
+            AssertCase(!bubbleText.Text.Contains("拿满"), "pat cap only once");
+
+            SendCase("UserPromptSubmit", "work", "two");
+            ClearBubbleQueue();
+            ExpireBubble();
+            for (int i = 0; i < 8; i++) NoteTool(s, "work", "Read", "demo.cs");
+            AssertCase(toolBurst.Count == 8 && bubbleText.Text.Contains("demo.cs"), "first tool is immediate");
+            FlushToolBurst(toolBurst.Next + 1);
+            AssertCase(bubbleText.Text.Contains("8 次") && !toolBurst.Pending, "group recent tools without counting unique files");
+            NoteTool(s, "work", "Bash", "sample");
+            AssertCase(bubbleText.Text.Contains("8 次") && toolBurst.Pending, "tool changes respect the same display interval");
+            NoteTool(s, "work", "Read", "later.cs");
+            SendCase("PermissionRequest", "work", "two");
+            AssertCase(bubbleSticky && toolBurst == null, "stop deferred progress at permission");
+            ToggleFocus();
+            AssertCase(FocusQuiet && bubbleSticky, "focus keeps authorization");
+            SendCase("PostToolUse", "work", "two");
+            ExpireBubble();
+            string prior = bubbleText.Text;
+            SendCase("PreToolUse", "work", "two");
+            AssertCase(bubbleText.Text == prior && toolBurst == null, "focus suppresses progress");
+            SendCase("Stop", "work", "two");
+            AssertCase(activeTag.Status == "待验收" && bubbleText.Text.Contains("1 条命令"), "focus keeps completion and work details");
+            AssertCase(activityTasks.Count == 3 && activityTasks[0].Commands == 1 && activityTasks[1].Outcome == "出错了",
+                "record recent results before resetting work counters");
+            SessionFocused(SessionRows().First(r => r[6] == "work"));
+            AssertCase(s.State == "idle", "successful session row acknowledges current review");
+            focusUntilUtc = DateTime.UtcNow.AddSeconds(-1);
+            AssertCase(!FocusQuiet && cfg.Bubbles == "all", "focus expires without changing preferences");
+
+            var utc = DateTime.UtcNow;
+            stepAsideUntilUtc = utc.AddSeconds(10);
+            AssertCase(AwaitingReturn(false, utc) && AwaitingReturn(true, utc.AddSeconds(11)) && !autoHidden, "do not interrupt full screen");
+            AssertCase(!AwaitingReturn(false, utc.AddSeconds(12)) && autoHidden, "restore after fullscreen");
+            AssertCase(SnapAxis(-1915, -1920, -236) == -1920 && SnapAxis(-212, -1920, -236) == -212, "snap only within ten DIP");
+            tickTimer = new System.Windows.Threading.DispatcherTimer();
+            overlay = null; overlays.Clear(); sparks.Clear(); squashOn = false;
+            workPose = WorkPose.Think;
+            toolUntil = 0;
+            ExpireBubble();
+            UpdateTickInterval(DateTime.Now, 0, "running");
+            AssertCase(tickTimer.Interval == WaitingTickSpan, "steady thought runs at reduced rate");
+            WakeFrameRate();
+            AssertCase(tickTimer.Interval == ActiveTickSpan, "input restores full rate");
+
+            AddWorkSeconds(new DateTime(2026, 12, 14, 11, 0, 2), 6);
+            AssertCase(stats.TodayHourSeconds[10] == 4 && stats.TodayHourSeconds[11] == 2, "split hourly sample");
+            string oldDay = stats.Today;
+            Program.TestDate = Program.Today.AddDays(1);
+            RollDay();
+            AssertCase(stats.TodayHourSeconds == null && stats.History.Last(x => x.Day == oldDay).HourSeconds.Sum() == 6,
+                "hour totals archived independently");
+            Program.TestDate = null;
+            Program.TestHour = -1;
+            CheckActivityViews();
+        }
+
+        void CheckActivityViews()
+        {
+            int pulseCount = activityPulses.Count(p => p.Event != null);
+            long xp = stats.Xp;
+            AssertCase(ActivityView.CheckSample() && activityPulses.Count(p => p.Event != null) == pulseCount && stats.Xp == xp,
+                "sample diagnostics leave real activity untouched");
+            for (int i = 0; i < 20; i++)
+                RememberTask("codex", @"C:\private\example", "已完成", DateTime.Now.AddMinutes(i), null, 0, i);
+            AssertCase(activityTasks.Count == 16 && activityTasks[0].Project == "example", "bounded recent history without paths");
+            var view = new ActivityView(this);
+            view.SelectPage(false);
+            view.SelectPage(true);
+            var fields = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+            string reportText = (string)typeof(ActivityView).GetField("report", fields).GetValue(view);
+            AssertCase(!reportText.Contains("example") && !reportText.Contains("private") && reportText.Contains("Codex"),
+                "copy includes status and omits projects and paths");
+            view.Close();
+            int outcome = Desk.FocusNotFound, acknowledgments = 0;
+            var win = new SessionsWindow(SessionRows, data => acknowledgments++, (app, project) => outcome);
+            var list = (StackPanel)typeof(SessionsWindow).GetField("list", fields).GetValue(win);
+            var old = list.Children[0];
+            typeof(SessionsWindow).GetMethod("Fill", fields).Invoke(win, null);
+            AssertCase(list.Children.Count == sessions.Count && old == list.Children[0], "session row reused");
+            var hint = (TextBlock)typeof(SessionsWindow).GetField("hint", fields).GetValue(win);
+            old.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            AssertCase(acknowledgments == 0 && hint.Text.Contains("未找到"), "missing window remains retryable");
+            outcome = Desk.FocusFlashed;
+            old.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            AssertCase(acknowledgments == 0 && hint.Text.Contains("闪烁"), "taskbar flash alone never acknowledges");
+            outcome = Desk.FocusOk;
+            old.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            AssertCase(acknowledgments == 1, "retry success acknowledges once");
+        }
+
         [STAThread]
         public static int Main()
         {
@@ -232,6 +374,7 @@ namespace FireflyPet
             {
                 var w = new PetWindow(temp);
                 w.CheckRelease();
+                new PetWindow(temp).CheckInteractions();
                 Console.WriteLine("PASS " + checks + " checks");
                 return 0;
             }

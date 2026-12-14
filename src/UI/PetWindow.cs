@@ -256,11 +256,12 @@ namespace FireflyPet
                 DisposeEventWatcher();
                 DisposeConfigWatcher();
                 DisposeCuePlayer();
+                CloseActivity();
                 SaveStats();
                 if (tray != null) { var ic = tray.Icon; tray.Visible = false; tray.Dispose(); if (ic != null) ic.Dispose(); }
             };
 
-            // 画面活跃时 33ms（30fps）、静态空闲降到 120ms（~8fps）、离开 5 分钟以上降到 250ms（4fps），隐藏时停掉
+            // 交互 33ms，平稳思考或等待 66ms，空闲 120ms，离开时 250ms，隐藏时停帧。
             tickTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = ActiveTickSpan };
             tickTimer.Tick += (s, e) => Tick();
             tickTimer.Start();
@@ -395,7 +396,9 @@ namespace FireflyPet
                 want = AwayTickSpan;
             else if (ShouldSlowIdle(t, baseState))
                 want = IdleTickSpan;
-            else if (baseState == "waiting" && !overlay.HasValue && overlays.Count == 0 &&
+            else if ((baseState == "waiting" || (baseState == "running" &&
+                (!cfg.RichMotion || workPose == WorkPose.Think) && clock.Elapsed.TotalMilliseconds >= toolUntil)) &&
+                !overlay.HasValue && overlays.Count == 0 &&
                 !walking && !throwing && !dragging && !pressed && !perchReturning && !perchArriving && !ballOn && !gameOn &&
                 sparks.Count == 0 && orbiters.Count == 0 && !squashOn &&
                 (!perched || clock.Elapsed.TotalMilliseconds - lastPerchMoveMs > 500) &&
@@ -415,7 +418,8 @@ namespace FireflyPet
             return BaseState() == "idle" && !dragging && !throwing && !ballOn && !gameOn && !walking && !perchReturning && !perchArriving &&
                 featQueue.Count == 0 && announce.Count == 0 && bubbleQueue.Count == 0 && !bubbleHover &&
                 !bubbleSticky && DateTime.Now >= bubbleUntil &&
-                (handbook == null || !handbook.IsVisible) && report == null && (sessionsWin == null || !sessionsWin.IsVisible);
+                (handbook == null || !handbook.IsVisible) && report == null && (sessionsWin == null || !sessionsWin.IsVisible) &&
+                activityView == null && stepAsideUntilUtc == DateTime.MinValue;
         }
         bool autoHidden; // 因为全屏被自动藏起来（用户手动隐藏的不算）
 
@@ -424,6 +428,7 @@ namespace FireflyPet
             bool full = false;
             try { full = cfg.HideInFullscreen && Desk.ForegroundFullscreen(new WindowInteropHelper(this).Handle); }
             catch (Exception e) { Program.Log("全屏检测失败: " + e.Message); }
+            if (AwaitingReturn(full, DateTime.UtcNow)) return;
             if (full && IsVisible && !dragging) { autoHidden = true; Hide(); }
             else if (!full && autoHidden) { autoHidden = false; Show(); Topmost = false; Topmost = true; }
         }
@@ -632,6 +637,12 @@ namespace FireflyPet
             sprite.MouseLeftButtonDown += OnDown;
             sprite.MouseMove += OnMove;
             sprite.MouseLeftButtonUp += OnUp;
+            sprite.MouseDown += (s, e) =>
+            {
+                if (e.ChangedButton != MouseButton.Middle || !CanStepAside()) return;
+                e.Handled = true;
+                StepAside();
+            };
             sprite.MouseEnter += OnEnter;
             sprite.ContextMenuOpening += (s, e) => { sprite.ContextMenu = BuildMenu(); };
             sprite.ContextMenu = BuildMenu();
@@ -920,6 +931,10 @@ namespace FireflyPet
                 menu.Items.Add("成长手册…", null, (s, e) => OpenHandbook());
                 menu.Items.Add("陪伴报告…", null, (s, e) => OpenReport("day"));
                 menu.Items.Add("会话一览…", null, (s, e) => OpenSessions());
+                menu.Items.Add("最近任务…", null, (s, e) => OpenActivity(false));
+                menu.Items.Add("运行状态…", null, (s, e) => OpenActivity(true));
+                var focus = menu.Items.Add(FocusLabel(), null, (s, e) => ToggleFocus());
+                menu.Opening += (s, e) => focus.Text = FocusLabel();
                 menu.Items.Add("演示全部动作", null, (s, e) => { Show(); RunDemo(); });
                 menu.Items.Add("-");
                 menu.Items.Add("退出", null, (s, e) => Close());
@@ -942,6 +957,7 @@ namespace FireflyPet
 
         void ToggleVisible()
         {
+            stepAsideUntilUtc = DateTime.MinValue;
             autoHidden = false;
             if (IsVisible) Hide(); else { Show(); Topmost = false; Topmost = true; }
         }
@@ -965,6 +981,7 @@ namespace FireflyPet
             var sess = new MenuItem { Header = "会话一览（" + SessionRows().Count + " 个进行中）…" };
             sess.Click += (s, e) => OpenSessions();
             m.Items.Add(sess);
+            AddActivityMenu(m);
             var play = new MenuItem { Header = "陪她玩" };
             var ballItem = new MenuItem { Header = perched ? "扔个光球（坐在窗口上时不行）" : "扔个光球给她（也可以拖着光球甩）", IsEnabled = !perched && !gameOn };
             ballItem.Click += (s, e) => ThrowBall();
@@ -1112,11 +1129,17 @@ namespace FireflyPet
             var demo = new MenuItem { Header = "演示全部动作" };
             demo.Click += (s, e) => RunDemo();
             m.Items.Add(demo);
+            var health = new MenuItem { Header = "运行状态…" };
+            health.Click += (s, e) => OpenActivity(true);
+            m.Items.Add(health);
             var reset = new MenuItem { Header = "回到右下角" };
             reset.Click += (s, e) => ResetPosition();
             m.Items.Add(reset);
+            var avoid = new MenuItem { Header = "暂时让开 10 秒（鼠标中键）", IsEnabled = CanStepAside() };
+            avoid.Click += (s, e) => StepAside();
+            m.Items.Add(avoid);
             var hide = new MenuItem { Header = "隐藏（托盘图标可唤回）" };
-            hide.Click += (s, e) => Hide();
+            hide.Click += (s, e) => { stepAsideUntilUtc = DateTime.MinValue; autoHidden = false; Hide(); };
             m.Items.Add(hide);
             var quit = new MenuItem { Header = "退出" };
             quit.Click += (s, e) => Close();
@@ -1179,6 +1202,7 @@ namespace FireflyPet
                 ResumeBubbleAfterHover();
             if (bubbleSticky && baseState != "waiting") { bubbleSticky = false; stickySid = ""; bubbleUntil = t; }
             AdvanceBubbleQueue(t);
+            if (toolBurst != null) FlushToolBurst(now);
             bool showBubble = bubbleSticky || (bubbleHover && (bubbleAlpha > 0 || bubbleRemainMs > 0)) || t < bubbleUntil;
             double target = showBubble ? 1 : 0;
             if (bubbleAlpha != target)
@@ -1188,8 +1212,9 @@ namespace FireflyPet
             }
             if (lastIdleSeconds < AwaySeconds)
             {
-                if (want != "idle" && want != "waiting") WakeFrameRate();
-                else if (want == "waiting" && tickTimer != null && tickTimer.Interval > WaitingTickSpan) tickTimer.Interval = WaitingTickSpan;
+                if (want != "idle" && want != "waiting" && want != "running") WakeFrameRate();
+                else if ((want == "waiting" || want == "running") && tickTimer != null && tickTimer.Interval > WaitingTickSpan)
+                    tickTimer.Interval = WaitingTickSpan;
             }
         }
 
@@ -1289,16 +1314,15 @@ namespace FireflyPet
                 return;
             }
             if (bubbleSticky || bubbleHover || t < bubbleUntil) return;
-            if (bubbleQueue.Count > 0)
+            while (bubbleQueue.Count > 0)
             {
                 var next = bubbleQueue.Dequeue();
                 if (bubbleQueue.Count == 0) lastQueuedBubbleText = null;
+                if (!StillRelevant(next.Tag) || (FocusQuiet && next.Importance < 2)) continue;
                 ShowBubbleNow(next.Text, next.Importance, next.DurationMs, next.Tag);
+                return;
             }
-            else
-            {
-                bubbleImportance = 0;
-            }
+            bubbleImportance = 0;
         }
 
         void Say(string text, int importance, int ms) { Say(text, importance, ms, false); }
@@ -1315,16 +1339,19 @@ namespace FireflyPet
             if (!force)
             {
                 if (cfg.Bubbles == "off") return;
+                if (FocusQuiet && importance < 2) return;
                 if (cfg.Bubbles == "brief" && importance < 1) return;
             }
-            if (bubbleSticky && ms > 0 && !force) return;
-            if (force || ms <= 0)
+            DateTime now = DateTime.Now;
+            // force 允许用户主动交互越过精简模式，不允许它清空关键提醒。
+            if (ms <= 0 || (force && !ReadingImportant(now)))
             {
-                ClearBubbleQueue();
+                KeepImportantQueue();
+                if (ms > 0 && importance < 2 && bubbleQueue.Count > 0) return;
                 ShowBubbleNow(text, importance, ms, tag);
                 return;
             }
-            DateTime now = DateTime.Now;
+            if (ReadingImportant(now) && importance < 2) return;
             bool active = bubbleSticky || (bubbleHover && (bubbleAlpha > 0 || bubbleRemainMs > 0)) || now < bubbleUntil;
             if (importance <= 0)
             {
@@ -1332,14 +1359,17 @@ namespace FireflyPet
                 ShowBubbleNow(text, 0, ms, tag);
                 return;
             }
-            if (!active || bubbleImportance <= 0 || bubbleSticky || importance > bubbleImportance)
+            if (!bubbleSticky && (!active || bubbleImportance <= 0 || importance > bubbleImportance))
             {
+                if (importance >= 2) KeepImportantQueue();
                 ShowBubbleNow(text, importance, ms, tag);
                 return;
             }
             string key = SpeechKey(tag, text);
             if (SpeechKey(activeTag, bubbleText.Text) == key) return;
             if (bubbleQueue.Count > 0 && lastQueuedBubbleText == key) return;
+            if (importance >= 2) KeepImportantQueue();
+            else if (bubbleQueue.Count >= MaxBubbleQueue && bubbleQueue.Any(x => x.Importance >= 2)) return;
             while (bubbleQueue.Count >= MaxBubbleQueue) bubbleQueue.Dequeue();
             bubbleQueue.Enqueue(new BubbleItem(text, importance, ms, tag));
             lastQueuedBubbleText = key;

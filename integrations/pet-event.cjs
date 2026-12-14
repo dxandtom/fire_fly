@@ -294,16 +294,21 @@ function compactLocked(file) {
   // A desktop rename and this rename are mutually exclusive. Never rewrite a
   // handle the reader may already have moved to events.processing.jsonl.
   const work = file + '.compacting';
-  if (fs.existsSync(work) && !fs.existsSync(file)) fs.renameSync(work, file);
-  try {
-    if (fs.statSync(file).size <= MAX_EVENTS_BYTES) return;
-    fs.renameSync(file, work);
-  } catch (err) {
-    if (err.code === 'ENOENT') return; // reader won
-    throw err;
+  const pending = fs.existsSync(work);
+  // Resume a claimed queue without briefly exposing an oversized original.
+  if (!pending || fs.existsSync(file)) {
+    try {
+      if (fs.statSync(file).size <= MAX_EVENTS_BYTES) return;
+      if (pending) throw new Error('Unrecovered event queue');
+      fs.renameSync(file, work);
+    } catch (err) {
+      if (err.code === 'ENOENT') return; // reader won
+      throw err;
+    }
   }
   try {
-    const fd = fs.openSync(work, 'r+');
+    const fd = fs.openSync(work, 'r');
+    let out;
     try {
       const size = fs.fstatSync(fd).size;
       if (size <= MAX_EVENTS_BYTES) return;
@@ -311,19 +316,33 @@ function compactLocked(file) {
       const tail = Buffer.allocUnsafe(KEEP_EVENTS_BYTES + 1);
       for (let n = 0; n < tail.length;) {
         const count = fs.readSync(fd, tail, n, tail.length - n, size - tail.length + n);
-        if (!count) return;
+        if (!count) throw new Error('Short event queue read');
         n += count;
       }
-      const nl = tail.indexOf(0x0a);
-      const out = nl < 0 ? Buffer.alloc(0) : tail.subarray(nl + 1);
-      for (let n = 0; n < out.length;) {
-        const count = fs.writeSync(fd, out, n, out.length - n, n);
-        if (!count) throw new Error('Short event queue write');
-        n += count;
-      }
-      fs.ftruncateSync(fd, out.length);
+      const first = tail.indexOf(0x0a);
+      const last = tail.lastIndexOf(0x0a);
+      out = tail.subarray(first + 1, last + 1);
     } finally {
       fs.closeSync(fd);
+    }
+    // Only a closed, complete stage can replace the recoverable queue.
+    const stage = work + '.tmp';
+    try { fs.unlinkSync(stage); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+    const dest = fs.openSync(stage, 'wx', 0o600);
+    try {
+      try {
+        for (let n = 0; n < out.length;) {
+          const count = fs.writeSync(dest, out, n, out.length - n);
+          if (!count) throw new Error('Short event queue write');
+          n += count;
+        }
+      } finally {
+        fs.closeSync(dest);
+      }
+      fs.renameSync(stage, work);
+    } catch (err) {
+      try { fs.unlinkSync(stage); } catch {}
+      throw err;
     }
   } finally {
     fs.renameSync(work, file);

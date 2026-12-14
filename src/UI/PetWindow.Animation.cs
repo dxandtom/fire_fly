@@ -392,7 +392,7 @@ namespace FireflyPet
                 if (DateTime.Now < failOverlayCooldown) return;
                 failOverlayCooldown = DateTime.Now.AddSeconds(10);
                 Overlay("failed", 1);
-                Say(what + "没过…别急，一起看看哪里不对。", 1, 3500);
+                Say(what + "没过…别急，一起看看哪里不对。", 2, 3500);
                 return;
             }
             if (DateTime.Now < passCooldown) return;

@@ -157,27 +157,49 @@ namespace FireflyPet
         static void TrimEvents(string file)
         {
             string work = file + ".compacting";
-            if (File.Exists(work) && !File.Exists(file)) File.Move(work, file);
-            var info = new FileInfo(file);
-            if (!info.Exists || info.Length <= MaxEventsBytes) return;
-            // FileShare.None 禁止桌宠在裁剪中途改名。若桌宠先取走文件，则本次无需裁剪。
+            // 若上次已取得队列，直接继续裁剪，避免提前发布原件。
+            if (!File.Exists(work) || File.Exists(file))
+            {
+                var info = new FileInfo(file);
+                if (!info.Exists || info.Length <= MaxEventsBytes) return;
+                try { File.Move(file, work); }
+                catch (FileNotFoundException) { return; } // 桌宠先取走了队列。
+            }
+            string stage = work + ".tmp";
             try
             {
-                using (var fs = new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                byte[] tail;
+                using (var fs = new FileStream(work, FileMode.Open, FileAccess.Read, FileShare.None))
                 {
                     if (fs.Length <= MaxEventsBytes) return;
-                    var tail = new byte[KeepEventsBytes + 1];
+                    tail = new byte[KeepEventsBytes + 1];
                     fs.Seek(-tail.Length, SeekOrigin.End);
                     int n = 0, r;
                     while (n < tail.Length && (r = fs.Read(tail, n, tail.Length - n)) > 0) n += r;
-                    if (n != tail.Length) return;
-                    int idx = Array.IndexOf(tail, (byte)'\n');
-                    fs.Position = 0;
-                    if (idx >= 0 && idx + 1 < n) fs.Write(tail, idx + 1, n - (idx + 1));
-                    fs.SetLength(fs.Position);
+                    if (n != tail.Length) throw new EndOfStreamException();
+                }
+                int first = Array.IndexOf(tail, (byte)'\n');
+                int last = Array.LastIndexOf(tail, (byte)'\n');
+                // 崩溃残留的临时文件不能用于恢复。完整写入并关闭后才替换原件。
+                File.Delete(stage);
+                try
+                {
+                    using (var output = new FileStream(stage, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        output.Write(tail, first + 1, last - first);
+                    // 同目录临时文件已继承目录权限，受限写者可跳过元数据合并错误。
+                    File.Replace(stage, work, null, true);
+                }
+                catch
+                {
+                    try { File.Delete(stage); } catch { }
+                    throw;
                 }
             }
-            catch (FileNotFoundException) { }
+            finally
+            {
+                // 失败时恢复未改动的原件。若改名本身失败，下一位写者可恢复 work。
+                File.Move(work, file);
+            }
         }
 
         static void AppendEvent(string file, string line)

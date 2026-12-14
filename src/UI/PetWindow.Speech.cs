@@ -11,6 +11,7 @@ namespace FireflyPet
         sealed class SpeechTag
         {
             public string Sid, Label, Status;
+            public long StateTs;
         }
         SpeechTag activeTag;
         Grid speechHeader;
@@ -55,11 +56,12 @@ namespace FireflyPet
             speechHeader.Visibility = tag == null ? Visibility.Collapsed : Visibility.Visible;
             bubbleText.TextAlignment = tag == null ? TextAlignment.Center : TextAlignment.Left;
             bubbleText.MaxHeight = tag == null ? 52 : 36;
-            bubbleText.FontSize = tag == null ? 12 : 13;
+            bool finished = tag != null && tag.Status == "待验收";
+            bubbleText.FontSize = tag == null || finished ? 12 : 13;
             bubble.ToolTip = tag == null ? text : tag.Label + " · " + tag.Status + Environment.NewLine + text;
             if (tag == null) return;
             speechProject.Text = tag.Label;
-            speechState.Text = tag.Status;
+            speechState.Text = finished ? tag.Status + "  +" + Growth.XpComplete + " XP" : tag.Status;
             TintSpeechHeader(bubbleAlpha);
         }
 
@@ -73,7 +75,7 @@ namespace FireflyPet
             string project = s.Project ?? "";
             string label = project.StartsWith("[", StringComparison.Ordinal) ? FormatProject(s, true) :
                 AppDisplayName(s.App) + (project.Length == 0 ? "" : " · " + project);
-            SayTagged(text, importance, ms, false, new SpeechTag { Sid = sid, Label = label, Status = status });
+            SayTagged(text, importance, ms, false, new SpeechTag { Sid = sid, Label = label, Status = status, StateTs = s.StateTs });
         }
 
         void SyncBubbleMode()

@@ -155,7 +155,8 @@ namespace FireflyPet
             if (dragging)
             {
                 dragging = false; dragDir = 0;
-                if (gameOn || !TryThrow()) SavePos(); // 小游戏里拖着她接萤火，松手不甩出去
+                if (gameOn) SavePos();
+                else if (!TryThrow()) { SnapAfterDrag(); SavePos(); }
             }
             else { ResumePerchJump(); OnClick(); }
             e.Handled = true;
@@ -202,15 +203,19 @@ namespace FireflyPet
                 return;
             }
 
+            FinishPendingFocus(sid, target, pending, pendingTs);
+        }
+
+        void FinishPendingFocus(string sid, Session target, string pending, long pendingTs)
+        {
             Session current;
             if (!sessions.TryGetValue(sid, out current) || current != target ||
                 current.State != pending || current.StateTs != pendingTs) return;
             if (pending == "review") target.State = "idle";
             Overlay("waving", 1);
-            // 切换窗口时可能收到新的请求，别清掉后来显示的提示。
-            if (stickySid == shownSid) { bubbleSticky = false; stickySid = ""; }
-            if (!RestorePendingWait(sid))
-                Say(pending == "review" ? "带你回去看看～" : "就在这里，等你确认～", 1, 2500, true);
+            // 切回应用只做导航。授权仍需原会话确认，完成摘要也按原时长显示。
+            if (pending == "review" && !ReadingImportant(DateTime.Now) && !RestorePendingWait(null))
+                Say("带你回去看看～", 1, 2500, true);
         }
 
         void OnClick()
@@ -232,11 +237,16 @@ namespace FireflyPet
             if (CheckPoke()) return;
             stats.Pats++;
             OnBondPat();
+            bool lastReward = stats.TodayPats == Growth.PatsPerDay - 1;
             if (stats.TodayPats < Growth.PatsPerDay) { stats.TodayPats++; GainXp(Growth.XpPat, true); }
             statsDirty = true;
             TriggerSquash(1.12, 0.88, 200);
             Overlay("jumping", 1);
-            if (!MaybeSummary()) Say(MyLine("摸头", Growth.RandomLine(curLevel, rnd)), 1, 3000, true);
+            bool summary = MaybeSummary();
+            if (lastReward && !FocusQuiet)
+                Say("今天的摸头经验拿满啦，明天再来吧～", 2, 3200, true);
+            else if (!summary && !ReadingImportant(DateTime.Now))
+                Say(MyLine("摸头", Growth.RandomLine(curLevel, rnd)), 1, 3000, true);
             CheckFeats(true);
         }
 

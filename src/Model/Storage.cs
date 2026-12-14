@@ -109,10 +109,16 @@ namespace FireflyPet
         // 先完整写进 .tmp 并刷到磁盘，再原子替换；旧的那份留作 .bak。任何时刻被打断，至少有一份完整的
         public static bool Save(string file, object o)
         {
+            try { return SaveText(file, S.Serialize(o)); }
+            catch (Exception e) { Program.Log("保存失败 " + file + ": " + e.Message); return false; }
+        }
+
+        public static bool SaveText(string file, string json)
+        {
             try
             {
                 string tmp = file + ".tmp";
-                byte[] data = new UTF8Encoding(false).GetBytes(S.Serialize(o));
+                byte[] data = new UTF8Encoding(false).GetBytes(json);
                 using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
                 {
                     fs.Write(data, 0, data.Length);
@@ -299,6 +305,7 @@ namespace FireflyPet
         public int BestStreak { get; set; }
         public long ClaudeSeconds { get; set; }       // 和 Claude 一起的时长（桌面端在前台，或终端里的 Claude Code 正在活动；你在用电脑）
         public int TodayClaudeSeconds { get; set; }
+        public int[] TodayHourSeconds { get; set; }  // 本地 0–23 时累计秒数，未采集时为 null
         public string SummaryDay { get; set; }     // 哪天已经做过每日总结
         public List<string> Achievements { get; set; }
         public List<DayStat> History { get; set; }            // 以前每天的数据，成长手册画最近 7 天
@@ -390,6 +397,7 @@ namespace FireflyPet
     {
         public string Day { get; set; }
         public int ClaudeSeconds { get; set; }
+        public int[] HourSeconds { get; set; }  // 旧版记录没有分时数据，保留 null
         public int Completes { get; set; }
         public int Tools { get; set; }
         public int Prompts { get; set; }

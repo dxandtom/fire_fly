@@ -29,17 +29,25 @@ const csc = path.join(fw, 'csc.exe');
 if (!fs.existsSync(csc)) { console.error('✗ 找不到 .NET Framework 4 编译器：' + csc); process.exit(1); }
 
 const wpf = (n) => '-r:' + path.join(fw, 'WPF', n);
+const { version } = require('./plugins/firefly-pet/.claude-plugin/plugin.json');
+if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('插件版本号应为三段数字');
+const versionDir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'firefly-build-'));
+const versionFile = path.join(versionDir, 'Version.cs');
 const args = ['-nologo', '-target:winexe', '-optimize+', '-codepage:65001', '-out:' + OUT,
   wpf('PresentationFramework.dll'), wpf('PresentationCore.dll'), wpf('WindowsBase.dll'),
   '-r:System.Xaml.dll', '-r:System.Web.Extensions.dll', '-r:System.Drawing.dll', '-r:System.Windows.Forms.dll', '-r:System.Core.dll',
-  ...sources];
+  ...sources, versionFile];
 try {
+  fs.writeFileSync(versionFile, '[assembly: System.Reflection.AssemblyVersion("' + version + '.0")]\n');
   execFileSync(csc, args, { stdio: 'pipe' });
 } catch (e) {
   const msg = Buffer.concat([e.stdout || Buffer.alloc(0), e.stderr || Buffer.alloc(0)]);
   let text;
   try { text = new TextDecoder('gbk').decode(msg); } catch (x) { text = msg.toString(); }
   console.error('✗ 编译失败：\n' + text);
-  process.exit(1);
+  process.exitCode = 1;
+} finally {
+  if (fs.existsSync(versionFile)) fs.unlinkSync(versionFile);
+  fs.rmdirSync(versionDir);
 }
-console.log('✓ 编译完成：' + path.relative(HERE, OUT));
+if (!process.exitCode) console.log('✓ 编译完成：' + path.relative(HERE, OUT));
