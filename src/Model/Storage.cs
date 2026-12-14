@@ -147,6 +147,7 @@ namespace FireflyPet
         public bool Festive { get; set; }          // 节日特效
         public bool RichMotion { get; set; }
         public bool LifeEnabled { get; set; }
+        public bool PatHearts { get; set; }       // 摸头爱心，旧配置未设置时也默认关闭
         public string Outfit { get; set; }
         public string Weather { get; set; }
         public string Birthday { get; set; }       // 你的生日 MM-dd，这天她放烟花

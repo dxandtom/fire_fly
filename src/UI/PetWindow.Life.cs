@@ -145,7 +145,7 @@ namespace FireflyPet
             SyncLifeRecord();
             var menu = new MenuItem { Header = "生活与换装" };
             var enabled = new MenuItem { Header = "开启生活与换装", IsCheckable = true, IsChecked = cfg.LifeEnabled,
-                ToolTip = "开启丰富动效后，停靠时偶尔探头，午间 12 点到 16 点空闲时小憩。鼠标靠近就会醒来。\n累计摸头 10 次、50 次会出现更多爱心。" };
+                ToolTip = "开启丰富动作后，停靠时偶尔探头，午间 12 点到 16 点空闲时小憩。鼠标靠近就会醒来。" };
             enabled.Click += (s, e) =>
             {
                 cfg.LifeEnabled = enabled.IsChecked;
@@ -154,6 +154,15 @@ namespace FireflyPet
                 SaveConfig();
             };
             menu.Items.Add(enabled);
+            var hearts = new MenuItem { Header = "摸头爱心", IsCheckable = true, IsChecked = cfg.PatHearts,
+                ToolTip = "开启生活与换装和丰富动作后，摸头时会冒出爱心。累计摸头 10 次、50 次后爱心会增多。\n关闭不影响摸头经验和亲密度。" };
+            hearts.Click += (s, e) =>
+            {
+                cfg.PatHearts = hearts.IsChecked;
+                if (!cfg.PatHearts) ClearPatHearts();
+                SaveConfig();
+            };
+            menu.Items.Add(hearts);
             menu.Items.Add(LifeOptions(true));
             menu.Items.Add(LifeOptions(false));
             menu.Items.Add(new Separator());
@@ -232,17 +241,22 @@ namespace FireflyPet
         {
             OnLifeEnter();
             if (lifeFrame == null) return;
-            lifePatEnd = 0;
-            PaintLife(lifePat, null);
+            ClearPatHearts();
             PaintLife(lifeWeather, null);
             PaintLife(lifeGift, null);
+        }
+
+        void ClearPatHearts()
+        {
+            lifePatEnd = 0;
+            PaintLife(lifePat, null);
         }
 
         const double LifePatMs = 960;
         void OnBondPat()
         {
             OnLifeEnter();
-            if (!cfg.LifeEnabled || !cfg.RichMotion || lifeFrame == null || BaseState() != "idle") return;
+            if (!cfg.PatHearts || !cfg.LifeEnabled || !cfg.RichMotion || lifeFrame == null || BaseState() != "idle") return;
             PrepareLifeFrames();
             lifePatEnd = clock.Elapsed.TotalMilliseconds + LifePatMs;
             lifePat.RenderTransform = lifePatFrames[0];
@@ -320,11 +334,8 @@ namespace FireflyPet
             // 摸头爱心可以和跳跃叠加，衣饰只跟随站立或看向鼠标的帧。
             if (lifePatEnd > 0)
             {
-                if (!cfg.RichMotion || now >= lifePatEnd)
-                {
-                    lifePatEnd = 0;
-                    PaintLife(lifePat, null);
-                }
+                if (!cfg.PatHearts || !cfg.RichMotion || now >= lifePatEnd)
+                    ClearPatHearts();
                 else
                 {
                     PrepareLifeFrames();

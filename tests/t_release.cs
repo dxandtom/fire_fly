@@ -165,6 +165,34 @@ namespace FireflyPet
                 ActionResult(true); UpdateActions(400,33,"failed");
             }
             CheckWorkMotion();
+            CheckPatHearts();
+        }
+
+        void CheckPatHearts()
+        {
+            sessions.Clear();
+            RollDay();
+            stats.TodayPats = 0;
+            var old = Json.S.Deserialize<Config>("{\"LifeEnabled\":true,\"RichMotion\":true}");
+            var hearts = BuildLifeMenu().Items.OfType<MenuItem>().Single(i => (string)i.Header == "摸头爱心");
+            AssertCase(!old.PatHearts && !cfg.PatHearts && hearts.IsCheckable && !hearts.IsChecked, "hearts opt-in for old and new settings");
+            var pats = stats.Pats;
+            var xp = stats.Xp;
+            OnClick();
+            AssertCase(lifePatEnd == 0 && lifePat.Background == null && stats.Pats == pats + 1 &&
+                stats.TodayPats == 1 && stats.Xp == xp + Growth.XpPat, "click without hearts still counts and grants XP");
+
+            hearts.IsChecked = true;
+            hearts.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            AssertCase(Json.Load<Config>(configFile).PatHearts, "hearts preference saved");
+            OnClick();
+            AssertCase(lifePatEnd > 0 && lifePat.Background != null, "click with hearts");
+            hearts.IsChecked = false;
+            hearts.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            AssertCase(lifePatEnd == 0 && lifePat.Background == null && !Json.Load<Config>(configFile).PatHearts &&
+                cfg.RichMotion && cfg.LifeEnabled, "switch clears only hearts and saves off");
+            OnClick();
+            AssertCase(lifePatEnd == 0 && stats.Pats == pats + 3 && stats.TodayPats == 3, "hearts stay off on next pat");
         }
 
         void CheckWorkMotion()
