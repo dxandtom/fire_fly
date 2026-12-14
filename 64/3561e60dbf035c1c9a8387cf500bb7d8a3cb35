@@ -1,0 +1,60 @@
+README.md
+  h_f7f0ea5d4240cc 34-50,79-80,143,155-158
+build.js
+  h_f7f0ea5d4240cc 32-35,39,41,48-51,53
+integrations/pet-event.cjs
+  h_f7f0ea5d4240cc 297-307,310-311,319,322-324,328-346
+plugins/firefly-pet/.claude-plugin/plugin.json
+  h_f7f0ea5d4240cc 3
+src/Hook/HookRunner.cs
+  h_f7f0ea5d4240cc 160-168,171-172,175,179-190,192-201
+src/Model/Storage.cs
+  h_f7f0ea5d4240cc 111-116,121,308,400
+src/UI/PetWindow.Activity.cs
+  h_f7f0ea5d4240cc 1-423
+src/UI/PetWindow.Animation.cs
+  h_f7f0ea5d4240cc 395
+src/UI/PetWindow.Events.cs
+  h_f7f0ea5d4240cc 48,71-72,79,83-92,221,225,231,244,253,282,324,400,406,499,519,540-549,559,581,595,612,686,694-697,726,777-785,1084,1121,1137,1143,1866,1876,1880-1883,1885-1891,1916,1926,1937-1939
+src/UI/PetWindow.Interaction.cs
+  h_f7f0ea5d4240cc 1-173
+src/UI/PetWindow.Physics.cs
+  h_f7f0ea5d4240cc 158-159,206-210,216-218,240,245-249
+src/UI/PetWindow.Pipeline.cs
+  h_f7f0ea5d4240cc 1-409
+src/UI/PetWindow.Speech.cs
+  h_f7f0ea5d4240cc 14,59-60,64,78
+src/UI/PetWindow.cs
+  h_f7f0ea5d4240cc 259,264,399-401,421-422,431,640-645,934-937,960,984,1132-1134,1138-1140,1142,1205,1215-1217,1317,1321,1323,1325,1342,1345-1347,1349-1350,1354,1362,1364,1371-1372
+src/UI/ReportHistory.cs
+  h_f7f0ea5d4240cc 12-13,42,83-117
+src/UI/ReportInsights.cs
+  h_f7f0ea5d4240cc 1-239
+src/UI/SessionsWindow.cs
+  h_f7f0ea5d4240cc 1-283
+src/UI/Windows.cs
+  h_f7f0ea5d4240cc 28,92-104,114,119,121,189-190,192,204,211,213,215-217,220-221,226-227,234,237,240-246,249,270-276,302,309,314-318,328,331,334,337,356,358-362,364-365,592,671
+tests/pipeline_async.cs
+  h_f7f0ea5d4240cc 1-213
+tests/pipeline_async.ps1
+  h_f7f0ea5d4240cc 1-18
+tests/queue_trim.ps1
+  h_f7f0ea5d4240cc 1-79
+tests/t_event_bridge.js
+  h_f7f0ea5d4240cc 113-188,219-220
+tests/t_release.cs
+  h_f7f0ea5d4240cc 226-367,377
+tests/t_report_insights.ps1
+  h_f7f0ea5d4240cc 1-99
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "643561e60dbf035c1c9a8387cf500bb7d8a3cb35",
+  "prompts": {},
+  "humans": {
+    "h_f7f0ea5d4240cc": {
+      "author": "dxandtom <x7730716@gmail.com>"
+    }
+  }
+}
