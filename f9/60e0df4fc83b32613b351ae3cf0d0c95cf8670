@@ -1,0 +1,22 @@
+README.md
+  h_f7f0ea5d4240cc 34-37,46
+plugins/firefly-pet/.claude-plugin/plugin.json
+  h_f7f0ea5d4240cc 3
+src/Model/Storage.cs
+  h_f7f0ea5d4240cc 150
+src/UI/PetWindow.Life.cs
+  h_f7f0ea5d4240cc 148,157-165,244,249-254,259,337-338
+tests/t_release.cs
+  h_f7f0ea5d4240cc 168-195
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "f960e0df4fc83b32613b351ae3cf0d0c95cf8670",
+  "prompts": {},
+  "humans": {
+    "h_f7f0ea5d4240cc": {
+      "author": "dxandtom <x7730716@gmail.com>"
+    }
+  }
+}
