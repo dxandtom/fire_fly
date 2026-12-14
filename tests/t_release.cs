@@ -38,8 +38,9 @@ namespace FireflyPet
         void SendCase(string ev, string sid, string turn, string nt = "")
         {
             Apply(new Dictionary<string,object> {
-                {"ev",ev}, {"sid",sid}, {"turn",turn}, {"ntype",nt}, {"app",sid == "A" ? "codex" : "antigravity"},
-                {"cwd","演示项目" + sid}, {"tool","Bash"}, {"detail","git status"}
+                {"ev",ev}, {"sid",sid}, {"turn",turn}, {"ntype",nt}, {"app",sid == "A" ? "codex" : sid == "C" ? "claude" : "antigravity"},
+                {"cwd","演示项目" + sid}, {"tool","Bash"}, {"detail","git status"},
+                {"msg",nt == "permission_prompt" ? "要运行 git status 吗？" : ""}
             }, ++at, true);
         }
 
@@ -52,7 +53,7 @@ namespace FireflyPet
             AssertCase(TryClaimEventBatch() && File.Exists(processingFile), "claim when writer finishes");
             ClearProcessingFile();
             SendCase("UserPromptSubmit","A","a1");
-            SendCase("PermissionRequest","A","a1");
+            SendCase("Notification","A","a1","permission_prompt");
             SendCase("UserPromptSubmit","B","b1");
             SendCase("Notification","B","b1","permission_prompt");
             AssertCase(stickySid == "A" && TargetSession("waiting") == sessions["A"], "first wait owns click");
@@ -149,7 +150,7 @@ namespace FireflyPet
             foreach (double k in new[] { 0.3, 0.7, 1.5, 2.0 })
             {
                 ApplyScale(k, false);
-                SendCase("PermissionRequest", "Q", "q");
+                SendCase("Notification", "Q", "q", "permission_prompt");
                 SetBubbleAlpha(1);
                 UpdateChip();
                 root.Measure(new Size(Width,Height));
@@ -230,12 +231,100 @@ namespace FireflyPet
             AdvanceBubbleQueue(DateTime.Now);
         }
 
+        void CheckApprovalSignals()
+        {
+            cfg.Bubbles = "all";
+            SendCase("UserPromptSubmit", "A", "first");
+            SendCase("PreToolUse", "A", "first");
+            SendCase("PermissionRequest", "A", "first");
+            var s = sessions["A"];
+            AssertCase(!bubbleSticky && s.State == "running" && TargetSession("waiting") == null,
+                "an automatic check is not a user prompt");
+            SendCase("PostToolUse", "A", "first");
+            AssertCase(!bubbleSticky && s.State == "running" && !s.PermissionCheck, "quick approval stays quiet");
+            ClearBubbleQueue(); ExpireBubble();
+            SendCase("PermissionRequest", "A", "first");
+            CheckPermissionHint("A", s, s.Last.AddMilliseconds(7999));
+            AssertCase(s.PermissionCheck && !bubbleSticky && bubbleUntil == DateTime.MinValue, "grace period is silent");
+            CheckPermissionHint("A", s, s.Last.AddSeconds(8));
+            AssertCase(!s.PermissionCheck && !bubbleSticky && activeTag.Status == "权限检查" &&
+                s.State == "running" && !ReadingImportant(DateTime.Now), "slow check gives only a nonblocking hint");
+            var hintUntil = bubbleUntil;
+            CheckPermissionHint("A", s, s.Last.AddSeconds(9));
+            AssertCase(bubbleUntil == hintUntil, "hint is not repeated");
+            SendCase("PostToolUse", "A", "first");
+            AssertCase(bubbleUntil <= DateTime.Now && !bubbleSticky, "tool progress withdraws the hint");
+            SendCase("PermissionRequest", "A", "first");
+            CheckPermissionHint("A", s, s.Last.AddMinutes(1));
+            AssertCase(!s.PermissionCheck && bubbleUntil <= DateTime.Now, "no delayed hint after resume");
+            SendCase("PermissionRequest", "A", "first");
+            Say("重要提醒", 2, 5000, true);
+            CheckPermissionHint("A", s, s.Last.AddSeconds(8));
+            AssertCase(bubbleText.Text == "重要提醒" && bubbleQueue.Count == 0, "hint never displaces or follows a protected bubble");
+            ExpireBubble();
+            SendCase("PermissionRequest", "A", "first");
+            SendCase("Notification", "A", "first", "permission_prompt");
+            AssertCase(bubbleSticky && stickySid == "A" && s.State == "waiting" && !s.PermissionCheck, "explicit authorization takes priority");
+            SendCase("PermissionRequest", "A", "first");
+            AssertCase(bubbleSticky && stickySid == "A" && s.State == "waiting", "late check cannot erase a real prompt");
+            SendCase("PostToolUseFailure", "A", "first");
+            AssertCase(!bubbleSticky && s.State == "running", "execution failure resolves authorization");
+            SendCase("TaskCanceled", "A", "first");
+            SendCase("Notification", "A", "first", "permission_prompt");
+            AssertCase(!bubbleSticky && s.State == "idle", "late prompt cannot reopen a cancelled turn");
+            SendCase("UserPromptSubmit", "A", "second");
+            SendCase("Stop", "A", "first", "elicitation_dialog");
+            AssertCase(!bubbleSticky && s.State == "running", "old question cannot interrupt the new turn");
+            Apply(new Dictionary<string,object> { {"ev","Notification"}, {"sid","A"}, {"ntype","permission_prompt"} },
+                ++at, false);
+            AssertCase(s.State == "running" && !bubbleSticky, "replayed prompt does not restore a stale wait");
+            SendCase("Notification", "A", "second", "elicitation_dialog");
+            SendCase("SessionStart", "A", "third");
+            AssertCase(!bubbleSticky && s.State == "idle", "new session clears previous question");
+            SendCase("UserPromptSubmit", "C", "third");
+            SendCase("PermissionRequest", "C", "third");
+            AssertCase(!sessions["C"].PermissionCheck && sessions["C"].State == "running", "Claude waits for its prompt notification");
+            SendCase("Notification", "C", "third", "permission_prompt");
+            AssertCase(stickySid == "C" && sessions["C"].State == "waiting", "real authorization is still actionable");
+            OnBubbleMouseEnter(null, null);
+            SendCase("PreCompact", "C", "third");
+            AssertCase(!bubbleSticky && !bubbleHover && sessions["C"].State == "running", "resuming clears a hovered wait");
+        }
+
+        void CheckPatLimit()
+        {
+            Program.TestHour = 12;
+            cfg.Bubbles = "all";
+            stats.TodayPats = Growth.PatsPerDay - 1;
+            OnClick();
+            long xp = stats.Xp;
+            AssertCase(bubbleText.Text.Contains("拿满") && pokes.Count == 0, "rewarded pat does not count as a poke");
+            for (int i = 0; i < 4; i++) OnClick();
+            AssertCase(bubbleText.Text.Contains("拿满") && !dodging, "four extra pats keep the cap notice");
+            OnClick();
+            string line = bubbleText.Text;
+            AssertCase(PokeLines.Contains(line) && dodging, "fifth extra pat replaces the cap with the dodge line");
+            OnClick();
+            AssertCase(bubbleText.Text == line && stats.Xp == xp && pokes.Count == 0, "extra click preserves dodge and XP cap");
+            dodging = false; pokeQuietUntil = DateTime.MinValue;
+            Say("重要提醒", 2, 5000, true);
+            for (int i = 0; i < 5; i++) OnClick();
+            AssertCase(bubbleText.Text == "重要提醒", "dodge cannot displace other important bubbles");
+            dodging = false; pokeQuietUntil = DateTime.MinValue;
+            stats.TodayPats = Growth.PatsPerDay - 1;
+            OnClick();
+            AssertCase(bubbleText.Text == "重要提醒" && bubbleQueue.Count == 1, "pat limit queues behind a critical notice");
+            ExpireBubble();
+            for (int i = 0; i < 5; i++) OnClick();
+            AssertCase(PokeLines.Contains(bubbleText.Text), "queued pat limit also yields to a dodge");
+        }
+
         void CheckInteractions()
         {
             Program.TestHour = 12;
             cfg.Bubbles = "all";
             SendCase("UserPromptSubmit", "work", "one");
-            SendCase("PermissionRequest", "work", "one");
+            SendCase("Notification", "work", "one", "permission_prompt");
             var s = sessions["work"];
             string waiting = bubbleText.Text;
             FinishPendingFocus("work", s, "waiting", s.StateTs);
@@ -286,7 +375,7 @@ namespace FireflyPet
             NoteTool(s, "work", "Bash", "sample");
             AssertCase(bubbleText.Text.Contains("8 次") && toolBurst.Pending, "tool changes respect the same display interval");
             NoteTool(s, "work", "Read", "later.cs");
-            SendCase("PermissionRequest", "work", "two");
+            SendCase("Notification", "work", "two", "permission_prompt");
             AssertCase(bubbleSticky && toolBurst == null, "stop deferred progress at permission");
             ToggleFocus();
             AssertCase(FocusQuiet && bubbleSticky, "focus keeps authorization");
@@ -374,6 +463,8 @@ namespace FireflyPet
             {
                 var w = new PetWindow(temp);
                 w.CheckRelease();
+                new PetWindow(temp).CheckApprovalSignals();
+                new PetWindow(temp).CheckPatLimit();
                 new PetWindow(temp).CheckInteractions();
                 Console.WriteLine("PASS " + checks + " checks");
                 return 0;

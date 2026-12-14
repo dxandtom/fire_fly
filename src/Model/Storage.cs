@@ -629,6 +629,7 @@ namespace FireflyPet
         public string State = "idle";
         public string WaitMessage = "";
         public bool WaitVisited;
+        public bool PermissionCheck;  // 只在内存里等 Codex 下一条进展，不是人工确认
         public string LastToastTitle = "";
         public DateTime LastToastAt;
         public string CurrentTurn = "";

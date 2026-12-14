@@ -364,6 +364,7 @@ namespace FireflyPet
             foreach (var kv in sessions)
             {
                 var s = kv.Value;
+                if (s.PermissionCheck && IsVisible) CheckPermissionHint(kv.Key, s, t);
                 double min = (t - s.Last).TotalMinutes;
                 if ((s.State == "failed" && min > 0.33) || (s.State == "review" && min > 20) ||
                     (s.State == "running" && min > hardRunningMin) || (s.State == "waiting" && min > 60))
@@ -490,6 +491,20 @@ namespace FireflyPet
             catch { Interlocked.Exchange(ref eventWatchPending, 0); }
         }
 
+        const string PermissionHint = "权限检查";
+
+        // Codex 的 PermissionRequest 发生在审批决定之前，可能全程自动处理。
+        // 只在会话安静了 8 秒后轻提示一次，不排队、响铃、抢点击或升级成待确认。
+        void CheckPermissionHint(string sid, Session s, DateTime now)
+        {
+            double age = (now - s.Last).TotalSeconds;
+            if (!s.PermissionCheck || age < 8) return;
+            s.PermissionCheck = false;
+            if (age >= 12 || s.State != "running" || cfg.Bubbles != "all" || FocusQuiet ||
+                bubbleHover || bubbleSticky || bubbleQueue.Count != 0 || now < bubbleUntil) return;
+            Tell(s, sid, PermissionHint, "还没收到执行结果，可以看一眼 Codex。", 0, 3200);
+        }
+
         void ReleaseWaitingBubble(string sid, bool recent, bool wasWaiting)
         {
             if (recent && wasWaiting && bubbleSticky && (string.IsNullOrEmpty(stickySid) || stickySid == sid))
@@ -498,7 +513,12 @@ namespace FireflyPet
                 stickySid = "";
                 bubbleImportance = 0;
                 bubbleUntil = DateTime.Now.AddMilliseconds(400);
-                RestorePendingWait(sid);
+                if (!RestorePendingWait(sid))
+                {
+                    // 请求已处理，鼠标刚好停在旧提示上也不应一直显示「待确认」。
+                    bubbleHover = false;
+                    bubbleRemainMs = 0;
+                }
             }
         }
 
@@ -507,8 +527,9 @@ namespace FireflyPet
             string prevBase = BaseState();
             string ev = Json.Str(d, "ev"), sid = Json.Str(d, "sid"), tool = Json.Str(d, "tool"), detail = Json.Str(d, "detail");
             string ntKind = Json.Str(d, "ntype");
-            if (ev == "Stop" && (ntKind == "permission_prompt" || ntKind == "elicitation_dialog"))
-                ev = "Notification";
+            bool prompt = (ev == "Notification" || ev == "Stop" || ev == "PermissionRequest") &&
+                (ntKind == "permission_prompt" || ntKind == "elicitation_dialog");
+            if (prompt) ev = "Notification";
             DateTime when = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddMilliseconds(ts).ToLocalTime();
             if (ev == "SessionStart") endedSessions.Remove(sid);
             bool ended = endedSessions.ContainsKey(sid);
@@ -518,6 +539,16 @@ namespace FireflyPet
             string sourceApp = Json.Str(d, "app");
             RecordPulse(sourceApp.Length == 0 ? s.App : sourceApp, ev, when);
             string turn = Json.Str(d, "turn");
+            if (prompt || ev == "PermissionRequest")
+            {
+                // 回放、已结束或上一轮迟到的请求，不能让会话重新进入等待。
+                string app = sourceApp.Length == 0 ? s.App : sourceApp;
+                if (!live || ended || sid.Length == 0 || ts < s.StateTs || s.TurnClosed ||
+                    (turn.Length > 0 && (s.CurrentTurn.Length > 0 ? turn != s.CurrentTurn :
+                        stats.RecentTurns.Contains(TurnDigest(app, sid, turn))))) return;
+                // Claude Code 会另发 permission_prompt，明确的提问也走 Notification。
+                if (!prompt && (s.State == "waiting" || !string.Equals(app, "codex", StringComparison.OrdinalIgnoreCase))) return;
+            }
             // 旧轮次结束回调可能比新请求到得更晚，只结算旧轮次，不打断当前工作。
             bool otherTurn = (ev == "Stop" || ev == "StopFailure" || ev == "TaskCanceled") &&
                 !s.TurnClosed && s.CurrentTurn.Length > 0 && turn.Length > 0 && turn != s.CurrentTurn;
@@ -526,7 +557,17 @@ namespace FireflyPet
             if (!otherTurn && when > s.Last) s.Last = when;
             // 异步 hook 可能晚到：比这个会话已处理过的事件更早的，只记统计和经验，不改状态、不说话
             bool fresh = !ended && !otherTurn && ts >= s.StateTs;
-            if (fresh) s.StateTs = ts;
+            if (fresh)
+            {
+                s.StateTs = ts;
+                s.PermissionCheck = false;
+                if (activeTag != null && activeTag.Status == PermissionHint && activeTag.Sid == sid)
+                {
+                    bubbleHover = false;
+                    bubbleRemainMs = 0;
+                    bubbleUntil = DateTime.MinValue;
+                }
+            }
             bool recent = fresh && (DateTime.Now - when).TotalMinutes < 60;
             bool talk = live && fresh;
             RollDay();
@@ -539,7 +580,7 @@ namespace FireflyPet
             bool wasWaiting = s.State == "waiting";
             if (fresh && toolBurst != null && toolBurst.Owner == s &&
                 (ev == "UserPromptSubmit" || ev == "SessionStart" || ev == "Stop" || ev == "StopFailure" ||
-                 ev == "TaskCanceled" || ev == "SessionEnd" || ev == "PermissionRequest"))
+                 ev == "TaskCanceled" || ev == "SessionEnd" || ev == "PermissionRequest" || prompt))
                 toolBurst = null;
             if (fresh && (ev == "Stop" || ev == "TaskCanceled" || ev == "StopFailure"))
             {
@@ -556,6 +597,7 @@ namespace FireflyPet
                     if (src == "startup") stats.Sessions++;
                     if (fresh && (src == "compact" || src == "clear")) { s.CtxTokens = 0; s.CtxLimit = 0; s.CtxWarned = false; s.CtxGen++; }
                     if (recent) s.State = "idle";
+                    ReleaseWaitingBubble(sid, recent, wasWaiting);
                     if (talk && src != "compact" && !FocusQuiet)
                     {
                         Overlay("waving", 2);
@@ -613,27 +655,20 @@ namespace FireflyPet
                     }
                     break;
                 case "PermissionRequest":
-                    if (recent) s.State = "waiting";
-                    if (talk)
-                    {
-                        Overlay("waving", 1);
-                        PendingWait(s, sid, (tool == "Bash" || tool == "PowerShell") && detail.Length > 0
-                            ? "要运行 " + detail + " 吗？" : ToolText(tool, detail));
-                        Chime();
-                        Notify("需要你确认", ProjectTag(s) + ToolText(tool, detail), s);
-                    }
+                    s.PermissionCheck = talk && s.State == "running";
                     break;
                 case "Notification":
                 {
                     string nt = Json.Str(d, "ntype");
-                    if (nt == "permission_prompt" || nt == "elicitation_dialog")
+                    if (prompt)
                     {
                         if (recent) s.State = "waiting";
                         string text = Json.Str(d, "msg") == "" ? "需要你确认一下～" : Zh(Json.Str(d, "msg"));
-                        if (talk) Overlay("waving", 1);
-                        if (talk && (!wasWaiting || string.IsNullOrEmpty(s.WaitMessage))) PendingWait(s, sid, text);
-                        if (talk) Notify("需要你确认", ProjectTag(s) + text, s);
-                        if (talk) Chime();
+                        if (!talk || (wasWaiting && s.WaitMessage == text)) break;
+                        Overlay("waving", 1);
+                        PendingWait(s, sid, text);
+                        Notify("需要你确认", ProjectTag(s) + text, s);
+                        Chime();
                     }
                     else if (nt == "idle_prompt")
                     {
@@ -652,6 +687,7 @@ namespace FireflyPet
                     break;
                 case "PreCompact":
                     if (recent) s.State = "running";
+                    ReleaseWaitingBubble(sid, recent, wasWaiting);
                     if (talk) Say("整理一下记忆…", 1, 3000);
                     break;
                 case "TaskCanceled":

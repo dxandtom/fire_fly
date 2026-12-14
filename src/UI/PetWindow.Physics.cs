@@ -244,7 +244,7 @@ namespace FireflyPet
             Overlay("jumping", 1);
             bool summary = MaybeSummary();
             if (lastReward && !FocusQuiet)
-                Say("今天的摸头经验拿满啦，明天再来吧～", 2, 3200, true);
+                SayTagged("今天的摸头经验拿满啦，明天再来吧～", 2, 3200, true, null, patLimit: true);
             else if (!summary && !ReadingImportant(DateTime.Now))
                 Say(MyLine("摸头", Growth.RandomLine(curLevel, rnd)), 1, 3000, true);
             CheckFeats(true);
@@ -268,7 +268,11 @@ namespace FireflyPet
             if (pokes.Count < 5) return false;
             pokes.Clear();
             pokeQuietUntil = now.AddMilliseconds(2500);
-            Say(MyLine("连戳", PokeLines[rnd.Next(PokeLines.Length)]), 1, 2500, true);
+            string line = MyLine("连戳", PokeLines[rnd.Next(PokeLines.Length)]);
+            // 只接替同一段摸头互动的满额提示，保留其他关键提醒及排队顺序。
+            if (showingPatLimit && !bubbleSticky && ReadingImportant(now))
+                ShowBubbleNow(new BubbleItem(line, 1, 2500, null));
+            else Say(line, 1, 2500, true);
             if (perched || perchReturning || throwing || gameOn || ballOn) { Overlay("failed", 1); return true; }
             var wa = MyWorkArea();
             double minX = wa.Left - (Width - spriteW) / 2, maxX = wa.Right - Width + (Width - spriteW) / 2;

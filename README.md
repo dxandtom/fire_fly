@@ -31,6 +31,12 @@ Windows 上安装并启动一次流萤后，在本仓库根目录运行 `python 
 
 会话开始、发送消息、全量工具调用（全 5 个事件均显式携带 `--event <EventName>`；`PreToolUse` 默认仅挂载 `ask_question|invoke_subagent` 以实时招手唤人，可选 `--with-mcp-pretool` 额外挂载 `call_mcp_tool`，仅对 `agy-model-router_agy-model-router` 的纯只读工具 `router_health`、`codex_router_models` 返回 `allow`，其余 MCP 工具含 `codex_router_exec`/`resume`/`review`、`vl_read_image` 上报状态提示但返回 `ask`，仍尊重用户 Always Allow 缓存；MCP 摘要仅提取低敏元信息 `title`/`summary`/`description`/`task` 或 `title`/`name`/`action`，`vl_read_image` 仅记录文件名，不落盘原始 `prompt`/`query`；`PostToolUse` 含测试/编译命令识别、文件修改与命令计数、子代理绕飞萤火、出错反馈）和任务完成/失败事件直写事件流（单次 <5ms），共用现有桌宠与成长数据。多会话和会话一览以 `[AGY·项目]` 标识项目，支持 Antigravity 前台工作时长统计与点击桌宠/会话一览精准切回 Antigravity 窗口。
 
+## v1.10.1 待确认与连戳反馈
+
+- 只有会话明确发出授权提示或提问（`permission_prompt`、`elicitation_dialog`），流萤才会显示「待确认」。已取消、已结束的轮次和回放的旧提醒不会重新挂起。
+- Codex 单独发来 `PermissionRequest` 时，流萤会等 8 秒。会话继续执行就不打扰。仍无进展时，如果气泡设置为「全部（含工具动态）」且当前没有别的提示，流萤会短暂显示「权限检查」。这条提示不计入待确认，不响铃，不发系统通知，也不会改变点击行为。仅凭这类事件无法判断是否真的弹出了人工审批框。
+- 摸头经验拿满后，2.5 秒内再连点 5 下，躲避台词会接替满额提示。继续点也不会马上盖掉台词。授权、失败、每日总结等重要气泡仍受保护。
+
 ## v1.10.0 气泡、会话与报告
 
 **点击后的提示**　点流萤依然可以切回对应窗口。待确认气泡保留到原会话继续执行、取消或结束，切回窗口本身不会批准请求。完成、出错、升级、成就、晚间总结等提示按原定时长显示，摸头和工具动态不会提前顶掉它们。鼠标悬停的触发方式不变。连续调用同一工具时合并显示次数，统计仍逐条计算。
@@ -152,7 +158,7 @@ node build.js        # 编译 src/**/*.cs → plugins/firefly-pet/bin/FireflyPet
 
 测试（`tests/`，都只用临时数据目录，不碰真实数据；用 `powershell -NoProfile -STA -File tests\<脚本>.ps1` 运行）：
 
-- `t_release.ps1` 使用临时目录和合成事件，检查关键气泡、会话切换与重试、专注、避让、分时累计和布局，不加载角色素材。
+- `t_release.ps1` 使用临时目录和合成事件，检查授权与自动审批、摸头与连戳、关键气泡、会话切换与重试、专注、避让、分时累计和布局，不加载角色素材。
 - `pipeline_async.ps1` 检查后台读写、分批处理、关闭时保留未处理事件、存档重试与重启。
 - `queue_trim.ps1` 和 `node tests/t_event_bridge.js` 覆盖队列裁剪、替换失败、恢复和并发。
 - `t_report_insights.ps1` 用合成统计检查分时、来源、七天趋势、纪录与不等长月份的对比。

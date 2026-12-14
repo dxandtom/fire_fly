@@ -119,6 +119,7 @@ namespace FireflyPet
         bool bubbleHover;
         double bubbleRemainMs;
         int bubbleImportance;
+        bool showingPatLimit;
         const int MaxBubbleQueue = 3;
         struct BubbleItem
         {
@@ -126,10 +127,11 @@ namespace FireflyPet
             public readonly int Importance;
             public readonly int DurationMs;
             public readonly SpeechTag Tag;
-            public BubbleItem(string text, int importance, int durationMs, SpeechTag tag)
+            public readonly bool PatLimit;
+            public BubbleItem(string text, int importance, int durationMs, SpeechTag tag, bool patLimit = false)
             {
                 Text = text; Importance = importance; DurationMs = durationMs;
-                Tag = tag;
+                Tag = tag; PatLimit = patLimit;
             }
         }
         readonly Queue<BubbleItem> bubbleQueue = new Queue<BubbleItem>();
@@ -1293,14 +1295,15 @@ namespace FireflyPet
             lastQueuedBubbleText = null;
         }
 
-        void ShowBubbleNow(string text, int importance, int ms, SpeechTag tag)
+        void ShowBubbleNow(BubbleItem item)
         {
-            bubbleText.Text = text;
-            SetSpeechHeader(tag, text);
-            bubbleImportance = importance;
-            bubbleSticky = ms <= 0;
+            bubbleText.Text = item.Text;
+            SetSpeechHeader(item.Tag, item.Text);
+            bubbleImportance = item.Importance;
+            showingPatLimit = item.PatLimit;
+            bubbleSticky = item.DurationMs <= 0;
             if (!bubbleSticky) stickySid = "";
-            int dur = Math.Max(ms, 0);
+            int dur = Math.Max(item.DurationMs, 0);
             bubbleUntil = DateTime.Now.AddMilliseconds(dur);
             if (bubbleHover && !bubbleSticky) bubbleRemainMs = dur;
             WakeFrameRate();
@@ -1319,7 +1322,7 @@ namespace FireflyPet
                 var next = bubbleQueue.Dequeue();
                 if (bubbleQueue.Count == 0) lastQueuedBubbleText = null;
                 if (!StillRelevant(next.Tag) || (FocusQuiet && next.Importance < 2)) continue;
-                ShowBubbleNow(next.Text, next.Importance, next.DurationMs, next.Tag);
+                ShowBubbleNow(next);
                 return;
             }
             bubbleImportance = 0;
@@ -1333,7 +1336,7 @@ namespace FireflyPet
             SayTagged(text, importance, ms, force, null);
         }
 
-        void SayTagged(string text, int importance, int ms, bool force, SpeechTag tag)
+        void SayTagged(string text, int importance, int ms, bool force, SpeechTag tag, bool patLimit = false)
         {
             if (string.IsNullOrEmpty(text)) return;
             if (!force)
@@ -1343,12 +1346,13 @@ namespace FireflyPet
                 if (cfg.Bubbles == "brief" && importance < 1) return;
             }
             DateTime now = DateTime.Now;
+            var item = new BubbleItem(text, importance, ms, tag, patLimit);
             // force 允许用户主动交互越过精简模式，不允许它清空关键提醒。
             if (ms <= 0 || (force && !ReadingImportant(now)))
             {
                 KeepImportantQueue();
                 if (ms > 0 && importance < 2 && bubbleQueue.Count > 0) return;
-                ShowBubbleNow(text, importance, ms, tag);
+                ShowBubbleNow(item);
                 return;
             }
             if (ReadingImportant(now) && importance < 2) return;
@@ -1356,13 +1360,13 @@ namespace FireflyPet
             if (importance <= 0)
             {
                 if (active && bubbleImportance >= 1) return; // 工具动态不顶掉正在显示的重要气泡
-                ShowBubbleNow(text, 0, ms, tag);
+                ShowBubbleNow(item);
                 return;
             }
             if (!bubbleSticky && (!active || bubbleImportance <= 0 || importance > bubbleImportance))
             {
                 if (importance >= 2) KeepImportantQueue();
-                ShowBubbleNow(text, importance, ms, tag);
+                ShowBubbleNow(item);
                 return;
             }
             string key = SpeechKey(tag, text);
@@ -1371,7 +1375,7 @@ namespace FireflyPet
             if (importance >= 2) KeepImportantQueue();
             else if (bubbleQueue.Count >= MaxBubbleQueue && bubbleQueue.Any(x => x.Importance >= 2)) return;
             while (bubbleQueue.Count >= MaxBubbleQueue) bubbleQueue.Dequeue();
-            bubbleQueue.Enqueue(new BubbleItem(text, importance, ms, tag));
+            bubbleQueue.Enqueue(item);
             lastQueuedBubbleText = key;
         }
 
