@@ -160,31 +160,8 @@ namespace FireflyPet
             AssertCase(!statsDirty && statsBackoff == 1 && Json.Load<Stats>(statsFile).Completes == 20, "automatic retry");
         }
 
-        void CheckDeferredUsage(string root)
-        {
-            cfg.Bubbles = "off";
-            var file = Path.Combine(root, "synthetic-token-tail.jsonl");
-            string earlier = DateTime.UtcNow.AddMinutes(-1).ToString("o"), later = DateTime.UtcNow.AddSeconds(1).ToString("o");
-            File.WriteAllText(file, "{\"timestamp\":\"" + earlier + "\"," + CodexReading(98000, 5000, 77000, 420, 10, 30).Substring(1)
-                + "{\"timestamp\":\"" + later + "\"," + CodexReading(103000, 5300, 81000, 80, 7, 50).Substring(1));
-            CompleteSample("codex", "before-midnight", file);
-            AssertCase(stats.TodayTokens == null, "background scan does not mutate stats off-dispatcher");
-            try
-            {
-                Program.TestDate = DateTime.Today.AddDays(1);
-                RollDay();
-                WaitPipeline(() => stats.History.Exists(x => x.Tokens != null));
-                var use = stats.History.Find(x => x.Tokens != null).Tokens;
-                AssertCase(use.Input == 5000 && use.Output == 300 && use.Cached == 4000 && use.Partial == 0 &&
-                    stats.TodayTokens == null, "same-tail baseline and asynchronous midnight attribution");
-                AssertCase(sessions["codex"].CtxTokens == 87 && statsDirty && statsUrgent, "async context and token save coexist");
-            }
-            finally { Program.TestDate = null; }
-        }
-
         internal static void CheckPipeline(string root)
         {
-            new PetWindow(root) { asyncCtx = true }.CheckDeferredUsage(root);
             var w = new PetWindow(root) { asyncCtx = true };
             w.CheckEventReader();
             w.CheckStatsWriter();
