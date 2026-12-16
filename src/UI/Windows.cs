@@ -233,6 +233,7 @@ namespace FireflyPet
             }
             if (period == "month") MonthSummary(sp, from, today);
             Body.Children.Add(Card(sp));
+            AddTokens(days, done);
 
             if (period != "year")
             {

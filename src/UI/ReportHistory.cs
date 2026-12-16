@@ -39,6 +39,7 @@ namespace FireflyPet
                 {
                     Day = stats.Today, Completes = stats.TodayCompletes, Tools = stats.TodayTools,
                     Prompts = stats.TodayPrompts, ClaudeSeconds = stats.TodayClaudeSeconds,
+                    Tokens = stats.TodayTokens == null ? null : stats.TodayTokens.Copy(),
                     HourSeconds = stats.TodayHourSeconds == null ? null : (int[])stats.TodayHourSeconds.Clone(),
                     ByAppCompletes = Stats.CloneAppMap(stats.TodayByAppCompletes),
                     ByAppTools = Stats.CloneAppMap(stats.TodayByAppTools)

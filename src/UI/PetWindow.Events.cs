@@ -69,7 +69,7 @@ namespace FireflyPet
                     Day = old, Completes = stats.TodayCompletes, Tools = stats.TodayTools, Prompts = stats.TodayPrompts, ClaudeSeconds = stats.TodayClaudeSeconds,
                     ByAppCompletes = Stats.CloneAppMap(stats.TodayByAppCompletes),
                     ByAppTools = Stats.CloneAppMap(stats.TodayByAppTools),
-                    HourSeconds = stats.TodayHourSeconds
+                    HourSeconds = stats.TodayHourSeconds, Tokens = stats.TodayTokens
                 });
                 TrimJournal();
             }
@@ -77,6 +77,7 @@ namespace FireflyPet
             stats.TodayByAppCompletes = new Dictionary<string, int>();
             stats.TodayByAppTools = new Dictionary<string, int>();
             stats.TodayHourSeconds = null;
+            stats.TodayTokens = null;
             statsDirty = true; statsUrgent = true;
         }
 
@@ -574,7 +575,15 @@ namespace FireflyPet
             bool today = when.ToString("yyyy-MM-dd") == stats.Today;
             if ((fresh || s.Project == "") && Json.Str(d, "cwd") != "") s.Project = Json.Str(d, "cwd");
             if ((fresh || s.App == "") && sourceApp != "") s.App = sourceApp.ToLowerInvariant();
-            if ((fresh || s.Transcript == "") && Json.Str(d, "tp") != "") s.Transcript = Json.Str(d, "tp");
+            string transcript = Json.Str(d, "tp");
+            if ((fresh || s.Transcript == "") && transcript.Length > 0 && s.Transcript != transcript)
+            {
+                s.Transcript = transcript;
+                s.TokenMark = null;
+            }
+            if (fresh && (ev == "SessionStart" || ev == "TaskCanceled" || ev == "StopFailure" ||
+                ev == "PreCompact" || (ev == "UserPromptSubmit" && s.PromptAt.HasValue)))
+                s.TokenMark = null;
             if (fresh) s.StuckWarned = false;
             if (live || fresh) WakeFrameRate();
             bool wasWaiting = s.State == "waiting";
@@ -712,7 +721,7 @@ namespace FireflyPet
                     else if (when.Hour >= 5 && when.Hour < 8) Unlock("early_bird", live);
                     if (recent) s.State = "review";
                     ReleaseWaitingBubble(sid, recent, wasWaiting);
-                    if (recent && s.Transcript != "") RefreshCtx(s, talk);
+                    if (recent && s.Transcript != "") RefreshStopUsage(s, talk, talk && today ? stats.Today : null);
                     var span = TimeSpan.Zero;
                     if (fresh && s.PromptAt.HasValue && when > s.PromptAt.Value)
                     {
@@ -1730,6 +1739,11 @@ namespace FireflyPet
         // 从会话记录末尾 512KB 逆向扫描 Claude Code / Antigravity / Codex 上下文用量；windowLimit > 0 表示记录内给出了精确上限
         public static bool TryReadContextUsageEx(string path, out long tokens, out string model, out long windowLimit)
         {
+            return ReadUsageTail(path, out tokens, out model, out windowLimit, null);
+        }
+
+        static bool ReadUsageTail(string path, out long tokens, out string model, out long windowLimit, TokenScan scan)
+        {
             tokens = 0; model = ""; windowLimit = 0;
             string normPath = NormalizeWinPath(path);
             if (!IsSafeLocalFilePath(normPath)) return false;
@@ -1748,6 +1762,7 @@ namespace FireflyPet
                     int n = 0;
                     while (n < buf.Length) { int r = fs.Read(buf, n, buf.Length - n); if (r <= 0) break; n += r; }
                     var lines = Encoding.UTF8.GetString(buf, 0, n).Split('\n');
+                    if (scan != null) scan.Collect(lines, start, start + n);
                     for (int i = lines.Length - 1; i >= (start > 0 ? 1 : 0); i--) // 截断的第一行不完整，跳过
                     {
                         string l = lines[i];
@@ -1861,26 +1876,35 @@ namespace FireflyPet
 
         void RefreshCtx(Session s, bool talk)
         {
+            RefreshStopUsage(s, talk, null);
+        }
+
+        void RefreshStopUsage(Session s, bool talk, string day)
+        {
             string path = s.Transcript;
             if (string.IsNullOrEmpty(path)) return;
             int gen = s.CtxGen;
             int seq = ++s.CtxSeq;
             long cfgWin = cfg.ContextWindow > 0 ? cfg.ContextWindow : 0;
-            if (!asyncCtx)
+            var scan = day == null ? null : new TokenScan(s, day);
+            bool background = asyncCtx;
+            Action read = () =>
             {
                 long t; string model; long win;
-                if (TryReadContextUsageEx(path, out t, out model, out win) && t > 0)
-                    ApplyCtxResult(s, gen, seq, t, ResolveContextWindowEx(t, model, cfgWin, win), talk);
-                return;
-            }
-            ThreadPool.QueueUserWorkItem(_ =>
-            {
-                long t; string model; long win;
-                if (!TryReadContextUsageEx(path, out t, out model, out win) || t <= 0) return;
-                long limit = ResolveContextWindowEx(t, model, cfgWin, win);
-                try { Dispatcher.BeginInvoke(new Action(() => ApplyCtxResult(s, gen, seq, t, limit, talk))); }
+                bool found = ReadUsageTail(path, out t, out model, out win, scan) && t > 0;
+                if (!found && (scan == null || scan.Next.End == 0)) return;
+                long limit = found ? ResolveContextWindowEx(t, model, cfgWin, win) : 0;
+                Action apply = () =>
+                {
+                    ApplyTokens(s, gen, seq, scan);
+                    if (found) ApplyCtxResult(s, gen, seq, t, limit, talk);
+                };
+                if (!background) { apply(); return; }
+                try { Dispatcher.BeginInvoke(apply); }
                 catch { }
-            });
+            };
+            if (background) ThreadPool.QueueUserWorkItem(_ => read());
+            else read();
         }
 
         void ApplyCtxResult(Session s, int gen, int seq, long t, long limit, bool talk)

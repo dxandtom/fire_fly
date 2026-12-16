@@ -305,6 +305,7 @@ namespace FireflyPet
         public int BestStreak { get; set; }
         public long ClaudeSeconds { get; set; }       // 和 Claude 一起的时长（桌面端在前台，或终端里的 Claude Code 正在活动；你在用电脑）
         public int TodayClaudeSeconds { get; set; }
+        public TokenUsage TodayTokens { get; set; } // 未采集为 null，不用 0 填补历史
         public int[] TodayHourSeconds { get; set; }  // 本地 0–23 时累计秒数，未采集时为 null
         public string SummaryDay { get; set; }     // 哪天已经做过每日总结
         public List<string> Achievements { get; set; }
@@ -393,9 +394,27 @@ namespace FireflyPet
         }
     }
 
+    public class TokenUsage
+    {
+        public long Input { get; set; }
+        public long Output { get; set; }
+        public long Cached { get; set; } // 输入中已知的缓存读取量
+        public int Tasks { get; set; }
+        public int Partial { get; set; }
+        public Dictionary<string, long> ByApp { get; set; }
+
+        public TokenUsage Copy()
+        {
+            var copy = (TokenUsage)MemberwiseClone();
+            if (ByApp != null) copy.ByApp = new Dictionary<string, long>(ByApp);
+            return copy;
+        }
+    }
+
     public class DayStat
     {
         public string Day { get; set; }
+        public TokenUsage Tokens { get; set; }
         public int ClaudeSeconds { get; set; }
         public int[] HourSeconds { get; set; }  // 旧版记录没有分时数据，保留 null
         public int Completes { get; set; }
@@ -650,6 +669,7 @@ namespace FireflyPet
         public long CtxLimit;           // 已识别的上下文窗口上限（0 = 自动按 200K/1M 判断）
         public int CtxGen;              // 压缩/清空代数，防止旧异步读取覆盖新状态
         public int CtxSeq;              // 每次 RefreshCtx 递增序号，防止乱序异步回写覆盖较新结果
+        public TokenCursor TokenMark;   // 仅当前会话持有，不写入存档
         public bool CtxWarned;          // 这次快满已经提醒过
     }
 }

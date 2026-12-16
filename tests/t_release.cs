@@ -454,6 +454,128 @@ namespace FireflyPet
             AssertCase(acknowledgments == 1, "retry success acknowledges once");
         }
 
+        static string CodexReading(long input, long output, long cache, int last, int generated, int hit)
+        {
+            return Json.S.Serialize(new { type = "event_msg", payload = new { type = "token_count", info = new {
+                total_token_usage = new { input_tokens = input, output_tokens = output, cached_input_tokens = cache, total_tokens = input + output },
+                last_token_usage = new { input_tokens = last, output_tokens = generated, cached_input_tokens = hit,
+                    reasoning_output_tokens = 2, total_tokens = last + generated }, model_context_window = 200000
+            } } }) + "\n";
+        }
+
+        static string ClaudeReading(string id, int input, int output, int created, int hit, bool side = false)
+        {
+            return Json.S.Serialize(new { type = "assistant", isSidechain = side, message = new { id = id,
+                usage = new { input_tokens = input, output_tokens = output, cache_creation_input_tokens = created,
+                    cache_read_input_tokens = hit }, content = "只应存在合成记录中"
+            } }) + "\n";
+        }
+
+        static IEnumerable<TextBlock> ReportTexts(DependencyObject view)
+        {
+            var text = view as TextBlock;
+            if (text != null) { yield return text; yield break; }
+            foreach (var child in LogicalTreeHelper.GetChildren(view).OfType<DependencyObject>())
+                foreach (var t in ReportTexts(child)) yield return t;
+        }
+
+        void CompleteSample(string app, string turn, string path)
+        {
+            foreach (string ev in new[] { "UserPromptSubmit", "Stop" })
+                Apply(new Dictionary<string,object> { {"ev",ev}, {"sid",app}, {"app",app}, {"turn",turn},
+                    {"tp", ev == "Stop" ? path : ""} }, ++at, true);
+        }
+
+        void CheckTokenEstimates(string temp)
+        {
+            Program.TestHour = 12;
+            cfg.Bubbles = "off";
+            var view = new ReportWindow(stats, "流萤", "day");
+            AssertCase(ReportTexts(view.Body).Any(x => x.Text.Contains("暂无读数")), "legacy report has no fabricated usage");
+            string path = System.IO.Path.Combine(temp, "usage-synthetic.jsonl");
+            File.WriteAllText(path, CodexReading(90000, 5000, 80000, 80, 7, 50));
+            CompleteSample("codex", "cx-1", path);
+            var use = stats.TodayTokens;
+            AssertCase(use != null && use.Input == 80 && use.Output == 7 && use.Cached == 50 && use.Partial == 1,
+                "first reading never imports lifetime, cached and reasoning tokens are subsets");
+            var before = new ReportHistory(stats).At(Program.Today);
+            var cx = sessions["codex"];
+            AssertCase(cx.CtxTokens == 87 && cx.CtxLimit == 200000, "context still uses the last request");
+            string fresh = CodexReading(93000, 5400, 82100, 750, 100, 650);
+            File.AppendAllText(path, CodexReading(91200, 5150, 80900, 300, 4, 100) + fresh);
+            CompleteSample("codex", "cx-2", path);
+            AssertCase(use.Input == 3080 && use.Output == 407 && use.Cached == 2150 && use.Tasks == 2 &&
+                use.ByApp["codex"] == 3487 && cx.CtxTokens == 850, "cumulative delta spans several calls independent of context");
+            AssertCase(before.Tokens.Input == 80 && before.Tokens.ByApp["codex"] == 87, "report gets an isolated snapshot");
+            Apply(new Dictionary<string,object> { {"ev","Stop"}, {"sid","codex"}, {"app","codex"}, {"turn","cx-2"} }, ++at, true);
+            File.AppendAllText(path, fresh);
+            CompleteSample("codex", "cx-3", path);
+            AssertCase(use.Tasks == 2 && use.ByApp["codex"] == 3487, "duplicate Stop and unchanged cumulative counters are ignored");
+            File.AppendAllText(path, CodexReading(90, 12, 13, 50, 6, 10));
+            CompleteSample("codex", "cx-4", path);
+            AssertCase(use.Tasks == 3 && use.Partial == 2 && use.ByApp["codex"] == 3543, "counter reset only samples last call");
+            File.WriteAllText(path, ClaudeReading("prior", 99999, 1, 1, 1) + ClaudeReading("m1", 20, 5, 10, 6));
+            CompleteSample("claude", "cc-1", path);
+            AssertCase(use.ByApp["claude"] == 41, "Claude cache read and creation each counted once");
+            File.AppendAllText(path, ClaudeReading("m2", 100, 1, 5, 15) + ClaudeReading("m2", 100, 8, 5, 15) +
+                ClaudeReading("m3", 200, 6, 3, 20) + ClaudeReading("branch", 3333, 1, 1, 1, true) +
+                Json.S.Serialize(new { type = "user", text = ClaudeReading("fake", 99999, 1, 1, 1) }) + "\n");
+            CompleteSample("claude", "cc-2", path);
+            AssertCase(use.ByApp["claude"] == 398 && use.Tasks == 5 && use.Cached == 2201,
+                "multi-step Claude dedupes message ids, ignores sidechains and forged text");
+            CompleteSample("claude", "cc-3", path);
+            AssertCase(use.Tasks == 5, "unchanged tail cannot count twice");
+            File.WriteAllText(path, "{\"type\":\"PLANNER_RESPONSE\",\"input_tokens\":19,\"output_tokens\":3,\"cache_read_tokens\":5}\n");
+            CompleteSample("antigravity", "ag-1", path);
+            AssertCase(use.ByApp["antigravity"] == 27 && use.Tasks == 6 && use.Input + use.Output == 3968,
+                "three sources sum only known usage");
+            foreach (var period in new[] { "day", "recent7", "week", "month", "year" })
+            {
+                view.ShowPeriod(period);
+                var labels = ReportTexts(view.Body).ToList();
+                AssertCase(labels.Any(x => x.ToolTip as string == "合计 3,968 Token") &&
+                    labels.Any(x => x.Text.Contains("覆盖 6 / 8") && x.Text.Contains("部分")) &&
+                    labels.Any(x => x.Text.Contains("Antigravity") && x.Text.Contains("27")) &&
+                    labels.Any(x => x.Text.Contains("输入已含缓存读取")), "report totals and coverage " + period);
+            }
+            view.Close();
+            File.AppendAllText(path, "{\"type\":\"PLANNER_RESPONSE\",\"input_tokens\":100");
+            CompleteSample("antigravity", "ag-2", path);
+            AssertCase(use.Tasks == 6, "incomplete row does not produce fake usage");
+            File.AppendAllText(path, ",\"output_tokens\":17}\n");
+            CompleteSample("antigravity", "ag-3", path);
+            AssertCase(use.Tasks == 7 && use.ByApp["antigravity"] == 144, "next scan recovers a completed row once");
+            File.WriteAllText(path, "{\"timestamp\":\"2000-01-01T00:00:00Z\"," + CodexReading(200, 5, 100, 30, 4, 1).Substring(1));
+            CompleteSample("codex", "cx-old", path);
+            AssertCase(use.Tasks == 7, "stale reading must not be charged to a later prompt");
+            File.WriteAllText(path, new string('x', 540000) + "\n" + ClaudeReading("long", 20, 5, 10, 6));
+            CompleteSample("claude", "cc-limited", path);
+            AssertCase(use.Tasks == 8 && use.ByApp["claude"] == 439 && use.Partial == 6, "bounded tail marks incomplete coverage");
+            var serialized = Json.S.Serialize(stats);
+            AssertCase(!serialized.Contains("只应存在合成记录中") && !serialized.Contains("usage-synthetic") &&
+                !serialized.Contains("cx-1"), "no prompt text, paths or turn ids persisted");
+            string today = stats.Today;
+            Program.TestDate = DateTime.Today.AddDays(1);
+            try
+            {
+                RollDay();
+                var history = new ReportHistory(stats);
+                AssertCase(stats.TodayTokens == null && history.At(Program.Today).Tokens == null &&
+                    history.At(Program.Today.AddDays(-1)).Tokens.ByApp["codex"] == 3543, "rollover keeps usage on completion date");
+                string stored = System.IO.Path.Combine(temp, "token-check.json");
+                AssertCase(Json.Save(stored, stats) && Json.Load<Stats>(stored).History.Last(x => x.Day == today).Tokens.Tasks == 8,
+                    "daily totals survive a round trip");
+                stats.TodayTokens = new TokenUsage { Input = 2000, Output = 114, Tasks = 1 };
+                stats.TodayCompletes = 1;
+                var rolled = new ReportWindow(stats, "流萤", "recent7");
+                AssertCase(ReportTexts(rolled.Body).Any(x => x.ToolTip as string == "合计 6,240 Token"), "multi-day sum includes historical and live tokens exactly once");
+                rolled.ShowPeriod("day");
+                AssertCase(ReportTexts(rolled.Body).Any(x => x.ToolTip as string == "合计 2,114 Token"), "day only includes today's sample");
+                rolled.Close();
+            }
+            finally { Program.TestDate = null; Program.TestHour = -1; }
+        }
+
         [STAThread]
         public static int Main()
         {
@@ -466,6 +588,7 @@ namespace FireflyPet
                 new PetWindow(temp).CheckApprovalSignals();
                 new PetWindow(temp).CheckPatLimit();
                 new PetWindow(temp).CheckInteractions();
+                new PetWindow(temp).CheckTokenEstimates(temp);
                 Console.WriteLine("PASS " + checks + " checks");
                 return 0;
             }

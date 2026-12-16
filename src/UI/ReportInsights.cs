@@ -62,6 +62,81 @@ namespace FireflyPet
             return cell;
         }
 
+        static readonly string[] TokenUnits = { "", " 万", " 亿", " 万亿" };
+
+        static TextBlock TokenFigure(string label, decimal value, double size, Brush color)
+        {
+            string exact = value.ToString("N0", CultureInfo.InvariantCulture);
+            int unit = 0;
+            while (unit + 1 < TokenUnits.Length && Math.Round(value, 2) >= 10000m)
+            {
+                value /= 10000m;
+                unit++;
+            }
+            string number = value.ToString("#,0.##", CultureInfo.InvariantCulture) + TokenUnits[unit];
+            var figure = Text(label + " " + number, size, FontWeights.SemiBold, color);
+            figure.Margin = new Thickness(0, 2, 16, 2);
+            figure.VerticalAlignment = VerticalAlignment.Center;
+            figure.ToolTip = label + " " + exact + " Token";
+            return figure;
+        }
+
+        void AddTokens(IEnumerable<DayStat> days, long done)
+        {
+            // 先累加再缩写。跨日合计及输入加输出都可能超过 long。
+            decimal input = 0, output = 0, cached = 0;
+            long tasks = 0, partial = 0;
+            var byApp = new Dictionary<string, decimal>(StringComparer.Ordinal);
+            foreach (var day in days)
+            {
+                var usage = day.Tokens;
+                if (usage == null || usage.Tasks <= 0) continue;
+                tasks += usage.Tasks;
+                partial += usage.Partial;
+                input += usage.Input;
+                output += usage.Output;
+                cached += usage.Cached;
+                if (usage.ByApp == null) continue;
+                foreach (var entry in usage.ByApp)
+                {
+                    if (entry.Value <= 0) continue;
+                    string key = Stats.NormalizeAppKey(entry.Key);
+                    decimal previous;
+                    byApp.TryGetValue(key, out previous);
+                    byApp[key] = previous + entry.Value;
+                }
+            }
+
+            if (tasks == 0)
+            {
+                Body.Children.Add(Text("Token 估算 · 这段时间暂无读数", 12, FontWeights.Normal, Muted, 14));
+                return;
+            }
+
+            var panel = new StackPanel();
+            var figures = new WrapPanel();
+            figures.Children.Add(TokenFigure("合计", input + output, 16, Accent));
+            figures.Children.Add(TokenFigure("输入", input, 13, Ink));
+            figures.Children.Add(TokenFigure("输出", output, 13, TimeInk));
+            if (cached > 0)
+                figures.Children.Add(TokenFigure("输入已含缓存读取", cached, 12, Muted));
+            panel.Children.Add(figures);
+
+            string coverage = "覆盖 " + tasks + " / " + done + " 个已完成任务";
+            if (partial > 0) coverage += "，其中 " + partial + " 个仅部分采样";
+            panel.Children.Add(Text(coverage, 12, FontWeights.Normal, Muted, 4));
+            if (byApp.Count > 1)
+            {
+                var sources = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
+                sources.Children.Add(Text(byApp.Count > 3 ? "主要来源   " : "已知来源   ", 12, FontWeights.Normal, Muted, 2));
+                foreach (var app in byApp.OrderByDescending(x => x.Value).ThenBy(x => x.Key, StringComparer.Ordinal).Take(3))
+                    sources.Children.Add(TokenFigure(AppLabel(app.Key), app.Value, 12, Ink));
+                panel.Children.Add(sources);
+            }
+            Body.Children.Add(Heading("Token 估算"));
+            Body.Children.Add(Card(panel));
+        }
+
         void AddSources(IEnumerable<DayStat> days, long done, long tools)
         {
             var appDone = new Dictionary<string, int>(StringComparer.Ordinal);
