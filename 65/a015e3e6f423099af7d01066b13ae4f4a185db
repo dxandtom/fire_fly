@@ -1,0 +1,26 @@
+README.md
+  s_886a95fe775a38::t_2a2003c09d8bb4 34,36
+  s_886a95fe775a38::t_4a77fdbd62d760 73,165-166
+src/UI/PetWindow.Events.cs
+  s_886a95fe775a38::t_4a77fdbd62d760 72,577,715,1869,1872-1881,1883
+plugins/firefly-pet/.claude-plugin/plugin.json
+  s_886a95fe775a38::t_2a2003c09d8bb4 3
+tests/t_release.cs
+  s_886a95fe775a38::t_cb64bae828022b 469-480
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "65a015e3e6f423099af7d01066b13ae4f4a185db",
+  "prompts": {},
+  "sessions": {
+    "s_886a95fe775a38": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1e9b9-6be5-7322-b7b4-04baa56fe669",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "dxandtom <x7730716@gmail.com>"
+    }
+  }
+}
