@@ -325,7 +325,11 @@ try {
   $startSubs = @(); if ($topMap.ContainsKey('启动与跟随')) { foreach ($s in $topMap['启动与跟随'].Items) { if ($s -is [System.Windows.Controls.MenuItem]) { $startSubs += [string]$s.Header } } }
   Check '右键菜单包含「外观与显示」完整次级项' (($appSubs -contains '大小') -and ($appSubs -contains '外观 / 皮肤') -and ($appSubs -contains '像素清晰（边缘更锐利）') -and ($appSubs -contains '视线跟随鼠标') -and ($appSubs -contains '气泡') -and ($appSubs -like '散步模式*') -and ($appSubs -like '坐在窗口上*') -and ($appSubs -contains '全屏时自动隐藏')) ($appSubs -join ',')
   Check '右键菜单包含「启动与跟随」及「编辑 config.json…」' (($startSubs -contains '收到会话事件时自动出现') -and ($startSubs -contains '跟随桌面端出现 / 退出') -and ($startSubs -contains '开机自启（打开 AI 桌面端时自动出现）') -and ($startSubs -contains '编辑 config.json…')) ($startSubs -join ',')
-  Check '次级项已从顶层收敛（顶层 MenuItem <= 16）' ($topHeaders.Count -le 16 -and -not ($topHeaders -contains '大小') -and -not ($topHeaders -contains '跟随桌面端出现 / 退出')) "top=$($topHeaders.Count)"
+  $leaked = @($topHeaders | Where-Object { $appSubs -contains $_ -or $startSubs -contains $_ })
+  Check '四项快捷入口可见，外观和启动子项不重复出现在顶层（MenuItem <= 20）' (
+    $topHeaders.Count -le 20 -and $leaked.Count -eq 0 -and $topHeaders -contains '最近任务…' -and
+    $topHeaders -contains '运行状态…' -and $topHeaders -contains '专注 30 分钟' -and $topHeaders -contains '暂时让开 10 秒（鼠标中键）'
+  ) "top=$($topHeaders.Count) leaked=$($leaked -join ',')"
 
   $ensureTop = $deskT.GetMethod('EnsureTopmostNoActivate', $BFStatic)
   Check 'Desk.EnsureTopmostNoActivate 存在且 Zero 句柄安全返回 false' ($null -ne $ensureTop -and (InvokeS $ensureTop @([IntPtr]::Zero)) -eq $false) ''

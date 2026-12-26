@@ -58,8 +58,11 @@ $dst = "$Dir\app\FireflyPet.exe"; New-Item -ItemType Directory "$Dir\app" -Force
 $sync.Invoke($null, $null)
 Check '更新的版本保留' ([IO.File]::ReadAllText($dst) -eq 'newer')
 [IO.File]::SetLastWriteTimeUtc($dst, [datetime]::UtcNow.AddDays(-400))
+$oldFiles = @("$dst.123.old", "$Dir\app\FireflyPet-$([guid]::NewGuid().ToString('N')).old")
+foreach ($file in $oldFiles) { [IO.File]::WriteAllText($file, 'old') }
 $sync.Invoke($null, $null)
 Check '更旧的版本被替换' ((Get-Item $dst).Length -eq (Get-Item $Exe).Length)
+Check '同步安装清理两代旧文件' (@($oldFiles | Where-Object { Test-Path $_ }).Count -eq 0)
 
 Remove-Item -Recurse -Force $Dir
 if ($fail) { "失败 $fail 项"; exit 1 } else { "全部通过" }

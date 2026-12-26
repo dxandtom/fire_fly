@@ -25,7 +25,7 @@ namespace FireflyPet
 {
     public partial class PetWindow : Window
     {
-        const int CellW = 192, CellH = 208, BubbleArea = 80, BadgeArea = 25;
+        const int CellW = Program.SpriteCellWidth, CellH = Program.SpriteCellHeight, BubbleArea = 80, BadgeArea = 25;
 
         static readonly Dictionary<string, Anim> Anims = new Dictionary<string, Anim>
         {
@@ -115,6 +115,7 @@ namespace FireflyPet
         // 气泡
         DateTime bubbleUntil = DateTime.MinValue;
         bool bubbleSticky;
+        bool bubbleIsGame;
         string stickySid = "";
         bool bubbleHover;
         double bubbleRemainMs;
@@ -278,16 +279,9 @@ namespace FireflyPet
             var stale = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             stale.Tick += (s, e) =>
             {
-                DateTime now = DateTime.Now;
-                CheckStale(now);
                 double idle = 0;
                 try { idle = Desk.IdleSeconds(); } catch { }
-                lastIdleSeconds = idle;
-                UpdateAway(idle);
-                CheckFestival(idle);
-                CheckLines();
-                CheckCtxWarn();
-                UpdateTickInterval(now, idle, BaseState());
+                UpdateIdleTick(DateTime.Now, idle);
             };
             stale.Start();
             StartEventWatcher();
@@ -317,7 +311,7 @@ namespace FireflyPet
                 }
                 long mb = 0;
                 try { using (var me = Process.GetCurrentProcess()) mb = me.PrivateMemorySize64 >> 20; } catch { }
-                if (mb >= MemoryLimitMb)
+                if (mb >= MemoryLimitMb && !EventRecoveryBusy())
                 {
                     Program.Log("内存占用 " + mb + "MB，重启一下");
                     Program.RestartExe = System.Reflection.Assembly.GetExecutingAssembly().Location;
@@ -334,12 +328,22 @@ namespace FireflyPet
         protected override void OnClosed(EventArgs e)
         {
             isClosed = true;
-            Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
-            if (tickTimer != null) tickTimer.Stop();
-            DisposeEventWatcher();
-            DisposeConfigWatcher();
-            DisposeCuePlayer();
-            base.OnClosed(e);
+            try
+            {
+                Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+                if (tickTimer != null) tickTimer.Stop();
+                DisposeEventWatcher();
+                DisposeConfigWatcher();
+                DisposeCuePlayer();
+                base.OnClosed(e);
+            }
+            finally
+            {
+                // 正常 Closed → SaveStats 已关闭管线。无保存处理器或退出中断时也释放跨段读锁。
+                var source = processingSource;
+                if ((eventWorker != null && !eventWorker.IsCompleted) || (source != null && source.Reader != null))
+                    CloseEventPipeline();
+            }
         }
 
         void OnDisplaySettingsChanged(object sender, EventArgs e)
@@ -372,6 +376,20 @@ namespace FireflyPet
         {
             if (tickTimer != null && tickTimer.Interval != ActiveTickSpan)
                 tickTimer.Interval = ActiveTickSpan;
+        }
+
+        void UpdateIdleTick(DateTime now, double idle)
+        {
+            lastIdleSeconds = idle;
+            if (!stats.LoadPending && !stats.FromFallback)
+            {
+                CheckStale(now);
+                UpdateAway(idle);
+                CheckFestival(idle);
+                CheckCtxWarn();
+            }
+            CheckLines();
+            UpdateTickInterval(now, idle, BaseState());
         }
 
         bool ShouldSlowIdle(DateTime t, string baseState)
@@ -418,7 +436,7 @@ namespace FireflyPet
         bool QuietNow()
         {
             return BaseState() == "idle" && !dragging && !throwing && !ballOn && !gameOn && !walking && !perchReturning && !perchArriving &&
-                featQueue.Count == 0 && announce.Count == 0 && bubbleQueue.Count == 0 && !bubbleHover &&
+                featQueue.Count == 0 && announce.Count == 0 && bubbleQueue.Count == 0 && pendingAutoGameText == null && !bubbleHover &&
                 !bubbleSticky && DateTime.Now >= bubbleUntil &&
                 (handbook == null || !handbook.IsVisible) && report == null && (sessionsWin == null || !sessionsWin.IsVisible) &&
                 activityView == null && stepAsideUntilUtc == DateTime.MinValue;
@@ -437,7 +455,7 @@ namespace FireflyPet
 
         // ------------------------------------------------------------ 构建
 
-        const long MaxSheetBytes = 32L * 1024 * 1024;
+        const long MaxSheetBytes = Program.SpriteByteLimit;
         const FileAttributes UnsafeFileAttrs = FileAttributes.ReparsePoint | FileAttributes.Device;
 
         internal static bool HasUnsafeAttributes(string path)
@@ -487,13 +505,14 @@ namespace FireflyPet
                 string baseDir = !string.IsNullOrEmpty(Program.AppDir) ? Program.AppDir : AppDomain.CurrentDomain.BaseDirectory;
                 string assetsDir = System.IO.Path.GetFullPath(System.IO.Path.Combine(baseDir, "assets"));
                 if (!IsSafeFileUnderDir(full, assetsDir)) return null;
-                using (var fs = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var fs = CheckedFile.OpenForRead(full))
                 {
                     if (fs.Length <= 0 || fs.Length > MaxSheetBytes)
                     {
                         Program.Log("精灵表体积无效（需在 1B~32MB 之间）：" + System.IO.Path.GetFileName(full));
                         return null;
                     }
+                    if (!Program.ValidSprite(fs)) return null;
                     var bmp = new BitmapImage();
                     bmp.BeginInit();
                     bmp.CacheOption = BitmapCacheOption.OnLoad;
@@ -1075,7 +1094,7 @@ namespace FireflyPet
 
             var care = new MenuItem { Header = "提醒、声音与节日" };
             var ctx = new MenuItem { Header = "会话上下文快满时提醒", IsCheckable = true, IsChecked = cfg.CtxBar };
-            ctx.Click += (s, e) => { cfg.CtxBar = !cfg.CtxBar; SaveConfig(); };
+            ctx.Click += (s, e) => { cfg.CtxBar = !cfg.CtxBar; if (!cfg.CtxBar) ClearCtxWarn(); SaveConfig(); };
             care.Items.Add(ctx);
             var notify = new MenuItem { Header = "系统通知（看不到我时提醒你）", IsCheckable = true, IsChecked = cfg.SystemNotify };
             notify.Click += (s, e) => { cfg.SystemNotify = !cfg.SystemNotify; SaveConfig(); };
@@ -1292,11 +1311,13 @@ namespace FireflyPet
         void ClearBubbleQueue()
         {
             bubbleQueue.Clear();
+            pendingAutoGameText = null;
             lastQueuedBubbleText = null;
         }
 
         void ShowBubbleNow(BubbleItem item)
         {
+            bubbleIsGame = false;
             bubbleText.Text = item.Text;
             SetSpeechHeader(item.Tag, item.Text);
             bubbleImportance = item.Importance;
@@ -1311,7 +1332,7 @@ namespace FireflyPet
 
         void AdvanceBubbleQueue(DateTime t)
         {
-            if (cfg.Bubbles == "off" && bubbleQueue.Count > 0)
+            if (cfg.Bubbles == "off" && (bubbleQueue.Count > 0 || pendingAutoGameText != null))
             {
                 ClearBubbleQueue();
                 return;
@@ -1326,6 +1347,11 @@ namespace FireflyPet
                 return;
             }
             bubbleImportance = 0;
+            if (pendingAutoGameText != null)
+            {
+                ShowGameBubble(pendingAutoGameText, 5000);
+                pendingAutoGameText = null;
+            }
         }
 
         void Say(string text, int importance, int ms) { Say(text, importance, ms, false); }
@@ -1334,6 +1360,15 @@ namespace FireflyPet
         void Say(string text, int importance, int ms, bool force)
         {
             SayTagged(text, importance, ms, force, null);
+        }
+
+        // 主动开局可立即显示。自动计分和结算先在游戏逻辑中核对关键提示。
+        void ShowGameBubble(string text, int ms)
+        {
+            if (bubbleSticky) return;
+            KeepImportantQueue();
+            ShowBubbleNow(new BubbleItem(text, gameOn ? 2 : 1, ms, null));
+            bubbleIsGame = true;
         }
 
         void SayTagged(string text, int importance, int ms, bool force, SpeechTag tag, bool patLimit = false)
@@ -1363,7 +1398,8 @@ namespace FireflyPet
                 ShowBubbleNow(item);
                 return;
             }
-            if (!bubbleSticky && (!active || bubbleImportance <= 0 || importance > bubbleImportance))
+            if (!bubbleSticky && (!active || bubbleImportance <= 0 || importance > bubbleImportance ||
+                (bubbleIsGame && importance >= 2)))
             {
                 if (importance >= 2) KeepImportantQueue();
                 ShowBubbleNow(item);
@@ -1463,9 +1499,20 @@ namespace FireflyPet
             }
         }
 
+        static void SaveSnapshot(string file, PngBitmapEncoder encoder)
+        {
+            try
+            {
+                if (file != System.IO.Path.GetFileName(file)) return;
+                using (CheckedFile.GuardDirectory(Program.SnapDir, true))
+                    CheckedFile.WritePrivate(System.IO.Path.Combine(Program.SnapDir, file), f => encoder.Save(f), true);
+            }
+            catch (IOException e) { Program.Log("截图保存失败: " + e.Message); }
+            catch (UnauthorizedAccessException e) { Program.Log("截图保存失败: " + e.Message); }
+        }
+
         void SnapElement(FrameworkElement el, string file)
         {
-            Directory.CreateDirectory(Program.SnapDir);
             var rtb = new RenderTargetBitmap((int)Math.Ceiling(el.ActualWidth), (int)Math.Ceiling(el.ActualHeight), 96, 96, PixelFormats.Pbgra32);
             var host = new DrawingVisual();
             using (var dc = host.RenderOpen())
@@ -1476,12 +1523,11 @@ namespace FireflyPet
             rtb.Render(host);
             var enc = new PngBitmapEncoder();
             enc.Frames.Add(BitmapFrame.Create(rtb));
-            using (var f = File.Create(System.IO.Path.Combine(Program.SnapDir, file))) enc.Save(f);
+            SaveSnapshot(file, enc);
         }
 
         void StartSnapshots()
         {
-            Directory.CreateDirectory(Program.SnapDir);
             int n = 0;
             var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1000) };
             timer.Tick += (s, e) =>
@@ -1491,7 +1537,7 @@ namespace FireflyPet
                 rtb.Render(root);
                 var enc = new PngBitmapEncoder();
                 enc.Frames.Add(BitmapFrame.Create(rtb));
-                using (var f = File.Create(System.IO.Path.Combine(Program.SnapDir, "snap-" + n.ToString("00") + "-" + curAnim + ".png"))) enc.Save(f);
+                SaveSnapshot("snap-" + n.ToString("00") + "-" + curAnim + ".png", enc);
             };
             timer.Start();
         }

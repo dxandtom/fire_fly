@@ -127,7 +127,10 @@ New-Item -ItemType Directory $Dir | Out-Null
 $today = Get-Date
 $fmt = 'yyyy-MM-dd'
 $hist = @()
-foreach ($i in 1, 2, 3, 8, 9, 20, 40, 100) { $d = $today.AddDays(-$i).ToString($fmt); $hist += "{`"Day`":`"$d`",`"Completes`":$($i % 7 + 1),`"Tools`":$($i * 3),`"Prompts`":$($i % 4 + 1)}" }
+foreach ($daysAgo in 1, 2, 3, 8, 9, 20, 40, 100) {
+  $d = $today.AddDays(-$daysAgo).ToString($fmt)
+  $hist += "{`"Day`":`"$d`",`"Completes`":$($daysAgo % 7 + 1),`"Tools`":$($daysAgo * 3),`"Prompts`":$($daysAgo % 4 + 1)}"
+}
 $t = $today.ToString($fmt)
 [IO.File]::WriteAllText("$Dir\stats.json", "{`"Xp`":800,`"Completes`":50,`"Prompts`":60,`"Tools`":900,`"Pats`":30,`"FirstMet`":`"2026-10-01`",`"Today`":`"$t`",`"TodayCompletes`":4,`"TodayTools`":20,`"TodayPrompts`":5,`"TodayPats`":2,`"LastActiveDay`":`"$t`",`"Streak`":3,`"BestStreak`":5,`"History`":[" + ($hist -join ',') + "]}")
 [IO.File]::WriteAllText("$Dir\config.json", '{"AutoStart":false,"FollowClaude":false,"AutorunHintShown":true,"SystemNotify":false,"HideInFullscreen":false,"BreakReminder":false}')

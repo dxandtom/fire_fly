@@ -4,7 +4,8 @@ import os
 from pathlib import Path
 import shutil
 import sys
-import tempfile
+sys.dont_write_bytecode = True
+from _hook_files import publish_settings, read_snapshot
 
 HOOK_NAME = "firefly-pet"
 # Per Antigravity hooks.md, matcher regexes match full tool names (e.g. "run_command|view_file").
@@ -13,23 +14,12 @@ MCP_PRETOOL_MATCHER = "ask_question|invoke_subagent|call_mcp_tool"
 UNSAFE_CMD_CHARS = set('%"!$&`\r\n\0')
 
 
-def read_snapshot(target: Path):
-    if not target.exists():
-        return None, None
-    st_before = target.stat()
-    data = target.read_bytes()
-    st_after = target.stat()
-    if st_before.st_mtime_ns != st_after.st_mtime_ns or st_before.st_size != st_after.st_size:
-        raise SystemExit("Hooks changed during installation. Retry.")
-    return (st_before.st_mtime_ns, st_before.st_size), data
-
-
 args = sys.argv[1:]
 unknown = [a for a in args if a not in ("--uninstall", "--with-mcp-pretool")]
 if unknown:
     raise SystemExit(f"Unknown argument(s): {' '.join(unknown)}")
 
-home = Path(os.environ.get("ANTIGRAVITY_CONFIG_HOME") or Path.home() / ".gemini" / "config")
+home = Path(os.path.abspath(os.environ.get("ANTIGRAVITY_CONFIG_HOME") or Path.home() / ".gemini" / "config"))
 config = home / "hooks.json"
 uninstall = "--uninstall" in args
 with_mcp_pretool = "--with-mcp-pretool" in args
@@ -79,27 +69,5 @@ else:
         raise SystemExit(0)
     settings[HOOK_NAME] = hook_entry
 
-home.mkdir(parents=True, exist_ok=True)
-temp_path = None
-try:
-    with tempfile.NamedTemporaryFile(dir=home, suffix=".tmp", delete=False, mode="w", encoding="utf-8") as temp:
-        temp_path = Path(temp.name)
-        json.dump(settings, temp, ensure_ascii=False, indent=2)
-        temp.write("\n")
-    cur_meta, cur_bytes = read_snapshot(config)
-    if cur_meta != original_meta or cur_bytes != original:
-        raise SystemExit("Hooks changed during installation. Retry.")
-    if original:
-        with tempfile.NamedTemporaryFile(dir=home, prefix="hooks.before-firefly-", suffix=".bak", delete=False) as backup:
-            backup.write(original)
-    os.replace(temp_path, config)
-    temp_path = None
-except BaseException:
-    if temp_path is not None:
-        try:
-            if temp_path.exists():
-                temp_path.unlink()
-        except OSError:
-            pass
-    raise
+publish_settings(config, settings, original_meta, original)
 print("Uninstalled FireflyPet Antigravity hooks." if uninstall else "Installed FireflyPet Antigravity hooks.")

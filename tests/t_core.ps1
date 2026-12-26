@@ -203,6 +203,9 @@ $cfg.StuckMinutes = 3
 $sStuck = [Activator]::CreateInstance($sessT, $true)
 $sStuck.State = 'running'; $sStuck.Last = [datetime]::Now.AddMinutes(-4); $sStuck.StuckWarned = $false
 $sessMap.Clear(); $sessMap['STUCK'] = $sStuck
+# 单独测卡住提醒，结束前一项 Stop 的 5 秒阅读期。
+SetF 'bubbleUntil' ([datetime]::MinValue); SetF 'bubbleHover' $false; M 'ClearBubbleQueue' $null
+$pw.GetField('featQueue', $BF).GetValue($w).Clear(); $pw.GetField('announce', $BF).GetValue($w).Clear()
 M 'CheckStale' @([datetime]::Now)
 Check 'Config.StuckMinutes=3 生效（4 分钟即卡住提醒）' ($sStuck.StuckWarned -and (Bubble) -like '*3 分钟没动静*') (Bubble)
 
@@ -318,6 +321,7 @@ $pw.GetField('sparks', $BF).GetValue($w).Clear(); $pw.GetField('orbiters', $BF).
 SetF 'looking' $false; SetF 'lookIdx' ([int]-1)
 SetF 'nightAlpha' ([double]0); SetF 'curLevel' ([int]1)
 SetF 'bubbleSticky' $false; SetF 'bubbleUntil' ([datetime]::MinValue); SetF 'bubbleAlpha' ([double]0)
+SetF 'bubbleHover' $false; M 'ClearBubbleQueue' $null
 $tickTimer = F 'tickTimer'
 M 'UpdateTickInterval' @([datetime]::Now, [double]5, 'idle')
 Check '静态空闲时 tickTimer 降帧至 120ms' ($tickTimer.Interval.TotalMilliseconds -eq 120) $tickTimer.Interval.TotalMilliseconds
@@ -382,14 +386,19 @@ $ntFallback = [object[]]@([string]'', [string]'')
 M 'ResolveNotifyTarget' $ntFallback
 Check 'lastNotify 为空时回退 TargetSession(null)' ($ntFallback[0] -eq 'claude' -and $ntFallback[1] -eq 'other-proj') "$($ntFallback[0])/$($ntFallback[1])"
 
-# OnClick 仅清除目标会话的 review
+# 多个待验收目标需要用户在会话一览里选择，只有成功聚焦的当前行才能消除 review。
 $sRevNew = [Activator]::CreateInstance($sessT, $true)
 $sRevNew.State = 'review'; $sRevNew.App = 'codex'; $sRevNew.Project = 'no-such-window-1'; $sRevNew.Last = [datetime]::Now
 $sRevOld = [Activator]::CreateInstance($sessT, $true)
 $sRevOld.State = 'review'; $sRevOld.App = 'codex'; $sRevOld.Project = 'no-such-window-2'; $sRevOld.Last = [datetime]::Now.AddMinutes(-2)
 $sessMap.Clear(); $sessMap['R_NEW'] = $sRevNew; $sessMap['R_OLD'] = $sRevOld
 M 'OnClick' $null
-Check 'OnClick 仅清除被点击目标会话的 review 状态' ($sRevNew.State -eq 'idle' -and $sRevOld.State -eq 'review') "new=$($sRevNew.State) old=$($sRevOld.State)"
+$picker = F 'sessionsWin'
+Check 'OnClick 打开会话一览并保留两个 review' ($picker.IsVisible -and $sRevNew.State -eq 'review' -and $sRevOld.State -eq 'review') "new=$($sRevNew.State) old=$($sRevOld.State)"
+if ($picker) { $picker.Close() }
+$reviewRow = $pw.GetMethod('SessionRows', $InstFlags).Invoke($w, $null)[0]
+M 'SessionFocused' @(,$reviewRow)
+Check '聚焦成功回调仅清除所选 review' ($reviewRow[6] -eq 'R_NEW' -and $sRevNew.State -eq 'idle' -and $sRevOld.State -eq 'review') "new=$($sRevNew.State) old=$($sRevOld.State)"
 
 # lines.txt 无 BOM UTF-8 正确读取中文
 $linesPath = Join-Path $Dir 'lines.txt'
@@ -403,9 +412,25 @@ Check 'lines.txt 按显式 UTF-8 读取无 BOM 中文台词' ($loadedLines.Conta
 $appSub = Join-Path $Dir 'app'
 [void](New-Item -ItemType Directory -Force $appSub)
 $oldBin = Join-Path $appSub 'FireflyPet.exe.12345.old'
+$legacyBin = Join-Path $appSub ('FireflyPet-' + [guid]::NewGuid().ToString('N') + '.old')
+$lockedBin = Join-Path $appSub 'FireflyPet.exe.v1.11.2.old'
+$untouched = @(
+  (Join-Path $appSub 'unrelated.old'), (Join-Path $appSub 'FireflyPet.exe.123.older'),
+  (Join-Path $appSub 'FireflyPet-settings.json.old'), (Join-Path $appSub 'FireflyPet.exe.config.old'),
+  (Join-Path $appSub 'FireflyPet.exe.v1.2beta.old'), (Join-Path $appSub 'FireflyPet-0123456789abcdef0123456789abcdeg.old'),
+  (Join-Path $appSub ('FireflyPet-' + [guid]::NewGuid().ToString('D') + '.old')),
+  (Join-Path $Dir 'FireflyPet.exe.123.old')
+)
+foreach ($file in $untouched + @($legacyBin, $lockedBin)) { [IO.File]::WriteAllText($file, 'old') }
 [IO.File]::WriteAllText($oldBin, 'old')
-$prog.GetMethod('CleanOldBinaries', $StaticFlags).Invoke($null, $null)
-Check 'CleanOldBinaries 清理残留 FireflyPet.exe*.old' (-not (Test-Path $oldBin)) ''
+$cleanup = $prog.GetMethod('CleanOldBinaries', $StaticFlags)
+$oldLock = [IO.File]::OpenRead($lockedBin)
+try {
+  $cleanup.Invoke($null, $null)
+  Check 'CleanOldBinaries 清理两代 .old 并跳过被占用文件' (-not (Test-Path $oldBin) -and -not (Test-Path $legacyBin) -and (Test-Path $lockedBin)) ''
+} finally { $oldLock.Dispose() }
+$cleanup.Invoke($null, $null)
+Check '解锁后清理版本备份，保留设置、非标准文件名和 app 外文件' (-not (Test-Path $lockedBin) -and @($untouched | Where-Object { -not (Test-Path $_) }).Count -eq 0) ''
 
 # ToolText MCP 工具 detail 保留
 $toolText = $pw.GetMethod('ToolText', $StaticFlags)

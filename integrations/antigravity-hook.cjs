@@ -4,7 +4,8 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { appendEvents, defaultExe, baseName, normalizeWinPath, readStdinBounded, safeToString, sleepMs, turnId } = require('./pet-event.cjs');
+const { appendEvents, defaultExe, baseName, normalizeWinPath, readStdinBounded, safeToString,
+  sleepMs, turnId, encodeTurn, encodedTurn, files } = require('./pet-event.cjs');
 
 const IGNORED_TOOLS = new Set(['update_focus']);
 const SAFE_PRETOOL_NAMES = new Set(['ask_question', 'invoke_subagent']);
@@ -29,9 +30,40 @@ const MAX_FINISHED_TURNS = 16;
 const LOCK_STALE_MS = 5 * 1000;
 const LOCK_CLEANUP_TTL_MS = 30 * 1000;
 const LOCK_MAX_WAIT_MS = 150;
+// Covers the 500 ms queue lock, append retries and the short completion merge.
+const SETTLEMENT_MS = 2000;
+// Never serialized. null = confirmed absent, false = unreadable, stat = observed file.
+const STATE_ENTRY = Symbol('observed state file');
+const READ_ERROR = Symbol('failed observation');
+const PRIOR_GEN = Symbol('generation before publication');
+const LEGACY_OWNER = Symbol('owner predates generations');
+const MAX_PREDECESSORS = 3;
+const REGISTRATION = Symbol('subagent registration');
+const LEGACY_REGISTRATIONS = Symbol('migrating or compact registration list');
+const RECEIPTS = Symbol('committed deliveries pending publication');
+const REJECTED_TOOL = Symbol('tool no longer belongs to this owner');
+const STATE_RETRIES = [2, 5, 10, 20];
 const MAX_PRETOOL_IDS = 32;
 const PRETOOL_TTL_MS = 30 * 60 * 1000;
 const MAX_STOPPED_CHILDREN = 32;
+// Keep space for concurrent individual claims and anonymous-to-named moves.
+// Charge the actual escaped names and all live claims on every publication.
+// A child using this reserve must still leave room for the parent to settle.
+const CHILD_CLAIM_RESERVE = 16 * 1024;
+// encodedTurn accepts at most 186 ASCII bytes, including a custom domain.
+// Project every field that can grow in a reservation, rollback or completion.
+// A named tombstone replaces its larger activeChildren entry, including the
+// very same escaped key. A parent never adds a registration during delivery.
+const MAX_SETTLEMENT_FIELDS = {
+  ownerGen: 'f'.repeat(64), activeTurn: 'x'.repeat(186), turnBoundByStop: true,
+  finishedTurns: Array(MAX_FINISHED_TURNS).fill('x'.repeat(186)),
+  sameGenFrom: Array(MAX_PREDECESSORS).fill('f'.repeat(24)),
+  stopClaim: { claimId: 'f'.repeat(64), claimUntil: -Number.MAX_SAFE_INTEGER, mode: 'all', batch: 'f'.repeat(64) },
+  role: 'subagent', lastBgAt: -Number.MAX_VALUE, lastInvocationNum: -Number.MAX_VALUE,
+  active: false, finished: false, waitingBg: false, pendingBg: false, otherBg: false, sawChildStop: false,
+  stoppedForParent: false,
+};
+const SETTLEMENT_FIELD_BYTES = Buffer.byteLength(JSON.stringify(MAX_SETTLEMENT_FIELDS));
 const BG_WAIT_TTL_MS = 2 * 60 * 60 * 1000;
 const HEAD_READ_BYTES = 4096;
 const MAX_MSG_SCAN = 6;
@@ -40,6 +72,11 @@ const ASYNC_TEXT_RE = /\b(running in (the )?background|backgrounded|continued in
 
 function strField(v) {
   return typeof v === 'string' ? v : '';
+}
+
+// Preserve the original exact comparison, including whitespace and the empty-input sentinel.
+function inputHash(input) {
+  return input ? crypto.createHash('sha256').update(input, 'utf8').digest('hex') : '';
 }
 
 function isSafePropKey(k) {
@@ -68,48 +105,100 @@ function cleanText(v, maxLen) {
 
 function projectName(event) {
   const raw = event.cwd || (Array.isArray(event.workspacePaths) && event.workspacePaths[0]) || '';
-  return baseName(normalizeWinPath(strField(raw))) || '会话';
+  return baseName(strField(raw)) || '会话';
+}
+
+function stateDirectoryInput() {
+  return strField(process.env.FIREFLY_AGY_STATE_DIR).trim() || path.join(os.tmpdir(), STATE_DIR_NAME);
 }
 
 function stateDir() {
-  const custom = strField(process.env.FIREFLY_AGY_STATE_DIR).trim();
-  return custom ? path.resolve(custom) : path.join(os.tmpdir(), STATE_DIR_NAME);
+  return path.resolve(stateDirectoryInput());
 }
 
-function isSafeDirPath(dir) {
-  try {
-    const st = fs.lstatSync(dir);
-    return st.isDirectory() && !st.isSymbolicLink();
-  } catch {
-    return false;
+// Share one checked directory across this hook's state operations. Each read
+// still takes a fresh snapshot, especially after acquiring a state lock.
+function stateSession() {
+  let access, detectedSid, detectedRoot;
+  function directory(create) {
+    if (access === null) return false;
+    try {
+      return files.retryDirectoryAccess(attempt => {
+        if (attempt || !access) access = files.prepareDirectory(stateDirectoryInput());
+        return access(create);
+      });
+    } catch {
+      access = null;
+      return false;
+    }
   }
-}
-
-function getSafeStateDir(create) {
-  const dir = stateDir();
-  try {
-    const st = fs.lstatSync(dir);
-    if (st.isSymbolicLink() || !st.isDirectory()) return '';
-    return dir;
-  } catch (err) {
-    if (!create || !err || err.code !== 'ENOENT') return '';
-  }
-  try {
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const st = fs.lstatSync(dir);
-    if (st.isSymbolicLink() || !st.isDirectory()) return '';
-    return dir;
-  } catch {
-    return '';
-  }
+  const session = {
+    preparePostTool(options) {
+      const hook = files.prepareToolHook(stateDirectoryInput(), options);
+      access = hook.state;
+      return hook.append;
+    },
+    readOnce: (sid, reset, completing, staged) => readStateFile(directory(false), sid, { reset, completing, staged }),
+    readForQueue(sid) {
+      // Walk again after waiting for the queue, but never follow a change
+      // of directory identity, even to another regular directory.
+      const prior = directory(false);
+      const fresh = files.directory(stateDirectoryInput());
+      if (!prior || fresh.dev !== prior.dev || fresh.ino !== prior.ino) return;
+      return readStateFile(fresh, sid, { forQueue: true });
+    },
+    guardDelivery: (sid, settlement) => guardDelivery(directory(false), sid, settlement),
+    readState(sid, reset, turn) {
+      // Atomic replacement between lstat and open is not absence. Only retry
+      // a failed observation. Valid and absent snapshots cost exactly one read.
+      let state = session.readOnce(sid, reset), first;
+      for (let i = 0; readFailed(state) && state[READ_ERROR] && i < 2; i++) {
+        // Even a failed open can have seen a real predecessor. Keep the
+        // earliest one across all retries, including intervening ENOENT.
+        if (!first) first = state[READ_ERROR].entry;
+        sleepMs(STATE_RETRIES[i]);
+        state = session.readOnce(sid, reset);
+      }
+      // A wire ID supplied for the first time proves nothing about the
+      // replacement. An existing binding or history can stand on its own.
+      if (first && !readFailed(state) && !files.sameSnapshot(first, state[STATE_ENTRY]) &&
+          !state.sameGenFrom?.includes(fileKey(first)) &&
+          !knowsTurn(state, turn)) return null;
+      return state;
+    },
+    // Root discovery can itself be the first observation of A. Reuse it
+    // for the owner comparison, then take the usual fresh staged snapshot.
+    readForRole(sid) {
+      detectedSid = sid;
+      detectedRoot = session.readState(sid);
+      return detectedRoot;
+    },
+    observeRoot: sid => detectedSid === sid ? detectedRoot : session.readState(sid),
+    writeState: (sid, state, retireOnFailure) => withStateStage(directory(true), sid,
+      publish => publish(state, retireOnFailure)),
+    withStateStage: (sid, fn) => withStateStage(directory(true), sid, fn),
+    clearState: (sid, entry) => {
+      const dir = directory(false);
+      if (entry) withStateStage(dir, sid, () => dir.removeOwned(stateName(sid), entry, true));
+    },
+    withStateLock: (sid, fn) => lockStateFile(directory(true), sid, fn),
+    cleanupOldStates: now => cleanupStateFiles(directory(false), now),
+    claimChildOnRoot: (root, child, state) => claimChildOnRoot(session, root, child, state),
+    applyDetectedRole: (event, sid, state) => applyDetectedRole(event, sid, state, session.readForRole),
+  };
+  return session;
 }
 
 function safeSid(sid) {
   return (safeToString(sid) || 'default').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
 }
 
+function stateName(sid) {
+  return STATE_PREFIX + safeSid(sid) + '.json';
+}
+
 function stateFile(sid) {
-  return path.join(stateDir(), STATE_PREFIX + safeSid(sid) + '.json');
+  return path.join(stateDir(), stateName(sid));
 }
 
 function childEntryType(entry) {
@@ -122,8 +211,8 @@ function isChildRegistered(entry) {
   return Boolean(entry && typeof entry === 'object' && entry.registered === true);
 }
 
-function allSubagentTypes(state) {
-  return [...Object.values(state.activeChildren).map(childEntryType), ...state.pendingSubagents];
+function registrations(state) {
+  return [...Object.values(state.activeChildren), ...state.pendingSubagents];
 }
 
 function totalSubagents(state) {
@@ -131,8 +220,155 @@ function totalSubagents(state) {
 }
 
 function syncSubagents(state) {
-  state.subagents = allSubagentTypes(state);
+  state.subagents = registrations(state).map(childEntryType);
   return state;
+}
+
+function opaqueId() {
+  return crypto.randomBytes(12).toString('hex');
+}
+
+function storedId(id) {
+  return typeof id === 'string' && /^[a-f0-9]{16,64}$/.test(id) ? id : '';
+}
+
+function newRegistration(type, registered) {
+  return { type, registered, [REGISTRATION]: opaqueId() };
+}
+
+function legacyId(entry, slot) {
+  return crypto.createHash('sha256').update([entry.dev, entry.ino, entry.mtimeNs, entry.size, slot].join('/'))
+    .digest('hex').slice(0, 24);
+}
+
+// Hash the BigInt snapshot already supplied by the checked read. Including
+// the timestamps and size keeps a reused inode from proving continuity.
+function fileKey(entry) {
+  return legacyId(entry, 'file-' + entry.birthtimeNs);
+}
+
+// One opaque id per live registration, in the same order as subagents. Move
+// the object (including its id) when a child borrows or returns a pending slot.
+// For older files, two readers of the same snapshot must assign the same ids.
+function restoreRegistrations(state, ids, entry) {
+  let index = 0;
+  for (const child of registrations(state)) {
+    const id = Array.isArray(ids) && ids[index];
+    child[REGISTRATION] = typeof id === 'string' && /^[a-f0-9]{24}$/.test(id) ? id : legacyId(entry, index);
+    index++;
+  }
+}
+
+function registrationIds(state) {
+  return registrations(state).map(child => child[REGISTRATION]);
+}
+
+// The lease ID is part of the exclusive name. Reserve all space before
+// appending. Only the original, checked descriptor may flip the commit byte.
+// A parent records exactly its frozen subset, even if a foreign lease lapses.
+const DELIVERY_PREFIX = '{"delivered":';
+// An unverified partial tail must keep its exact lease, even after the
+// writer exits. It cannot authorize accounting for the unconfirmed suffix.
+const UNCERTAIN_DELIVERY = 2;
+const CHILD_MARKER_BYTES = 512;
+
+function deliveryName(sid, id) {
+  return stateName(sid) + '.tmp.delivery.' + id;
+}
+
+function guardDelivery(dir, sid, settlement) {
+  const { owner, lease, ids, terminal, child } = settlement;
+  const name = deliveryName(sid, lease.claimId);
+  const bytes = Buffer.from(JSON.stringify({ delivered: 0, pid: process.pid, ownerGen: owner.ownerGen,
+    claimUntil: lease.claimUntil, terminal, ids: [...ids] }));
+  if (bytes.length > (child ? CHILD_MARKER_BYTES : MAX_STATE_BYTES)) throw new Error('Oversized delivery');
+  const marker = dir.exclusive(name);
+  const release = () => { try { dir.removeOwned(name, marker.stat); } catch {} };
+  try {
+    files.writeAll(marker.fd, bytes);
+    const pending = dir.verifyOpen(marker.fd, name, marker.stat);
+    return {
+      mark(outcome) {
+        const flag = Buffer.from(String(outcome));
+        bytes[DELIVERY_PREFIX.length] = flag[0];
+        for (let i = 0; ; i++) {
+          try {
+            if (!files.sameSnapshot(pending, dir.verifyOpen(marker.fd, name, pending))) return false;
+            return fs.writeSync(marker.fd, flag, 0, 1, DELIVERY_PREFIX.length) === 1;
+          } catch (err) {
+            if (i >= 2 || !['EBUSY', 'EPERM', 'EACCES', 'EAGAIN'].includes(err.code)) return false;
+            sleepMs(STATE_RETRIES[i]);
+          }
+        }
+      },
+      close() { try { fs.closeSync(marker.fd); } catch {} },
+      replacePending() {
+        // Windows requires closing the handle before rename. Replace only
+        // our original pending snapshot with the same attempted outcome.
+        try { return dir.writePrivate(name, bytes, undefined, STATE_RETRIES, pending); }
+        catch { return false; }
+      },
+      release,
+    };
+  } catch (err) {
+    try { fs.closeSync(marker.fd); } finally { release(); }
+    throw err;
+  }
+}
+
+function liveWriter(pid) {
+  if (!Number.isInteger(pid) || pid <= 0 || pid > 2147483647) return false;
+  if (pid === process.pid) return true;
+  try { process.kill(pid, 0); return true; }
+  catch (err) { return err.code === 'EPERM'; }
+}
+
+function batchHash(ids) {
+  return crypto.createHash('sha256').update(ids.join('')).digest('hex');
+}
+
+// Only staged writers inspect markers. A normal PostToolUse must never probe
+// one, including when its read-only snapshot contains an expired claim.
+function inspectDelivery(dir, sid, state, claim, registrationId, now) {
+  const name = deliveryName(sid, claim.claimId);
+  const entry = dir.queueEntry(name);
+  // Exclusive creation precedes the first write and queue validation.
+  // A zero-length marker has no delivery yet. The lease still applies.
+  if (entry === undefined || entry?.size === 0n) return false;
+  const proof = JSON.parse(dir.readSmall(name, registrationId ? CHILD_MARKER_BYTES : MAX_STATE_BYTES, entry));
+  if (typeof proof === 'number') return now < claim.claimUntil + STATE_TTL_MS && liveWriter(proof);
+  if (proof.ownerGen !== state.ownerGen || proof.claimUntil !== claim.claimUntil)
+    throw new Error('Mismatched delivery');
+  if (proof.delivered === 0) return now < claim.claimUntil + STATE_TTL_MS && liveWriter(proof.pid);
+  const { ids, terminal } = proof;
+  if ((proof.delivered !== 1 && proof.delivered !== UNCERTAIN_DELIVERY) ||
+      typeof terminal !== 'boolean' || !Array.isArray(ids) ||
+      !ids.every(id => storedId(id).length === 24) || new Set(ids).size !== ids.length ||
+      (registrationId ? terminal || ids.length !== 1 || ids[0] !== registrationId :
+        claim.mode !== 'all' || claim.batch !== batchHash(ids))) throw new Error('Invalid delivery');
+  if (proof.delivered === UNCERTAIN_DELIVERY) return true;
+  (state[RECEIPTS] ||= []).push({ ids, terminal, registrationId,
+    release() { try { dir.removeOwned(name, entry, true); } catch {} } });
+  return true;
+}
+
+function restoreClaim(claim, now, completing, inspect, registrationId) {
+  // Expiry permits a new claimant. A late completion can still remove its
+  // exact old lease if no one has replaced it in the meantime.
+  if (claim && storedId(claim.claimId) && Number.isSafeInteger(claim.claimUntil) &&
+      (claim.claimId === completing || (inspect && inspect(claim, registrationId)) ||
+       (claim.claimUntil > now && claim.claimUntil <= now + SETTLEMENT_MS))) {
+    const lease = { claimId: claim.claimId, claimUntil: claim.claimUntil };
+    if (claim.mode === 'all' && storedId(claim.batch)) {
+      lease.mode = 'all';
+      lease.batch = claim.batch;
+    }
+    return lease;
+  }
+}
+
+function claimed(state, child) {
+  return state.settlementClaims && state.settlementClaims[child[REGISTRATION]];
 }
 
 function addStoppedChild(state, childSid) {
@@ -173,24 +409,24 @@ function recordPretoolId(state, id, now) {
   return true;
 }
 
-function consumePretoolId(state, id, now) {
+function pendingPretoolChange(state, id, now) {
   const beforeCount = Object.keys(state.pretoolIds).length;
-  if (beforeCount === 0) return { had: false, changed: false };
+  if (beforeCount === 0) return;
   const key = strField(id);
   const pruned = prunePretoolIds(state.pretoolIds, now);
   const had = Boolean(isSafePropKey(key) && hasOwn(pruned, key));
   if (had) delete pruned[key];
-  state.pretoolIds = pruned;
-  return { had, changed: had || Object.keys(pruned).length !== beforeCount };
+  if (had || Object.keys(pruned).length !== beforeCount) return { had, ids: pruned };
 }
 
 function defaultState() {
   return {
     active: false,
+    ownerGen: '',
     activeTurn: '',
     finished: false,
     finishedTurns: [],
-    lastInput: '',
+    lastInputHash: '',
     lastInvocationNum: null,
     project: '',
     activeChildren: {},
@@ -207,20 +443,26 @@ function defaultState() {
     parentSid: '',
     rootSid: '',
     claimedOnRoot: '',
+    parentOwnerGen: '',
+    parentRegistrationId: '',
     stoppedForParent: false,
   };
 }
 
-function readState(sid) {
-  const base = defaultState();
-  const dir = getSafeStateDir(false);
-  if (!dir) return base;
-  const file = path.join(dir, STATE_PREFIX + safeSid(sid) + '.json');
+function readStateFile(dir, sid, { reset, completing, staged, forQueue }) {
+  let entry;
   try {
-    const st = fs.lstatSync(file);
-    if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_STATE_BYTES) return base;
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (!parsed || typeof parsed !== 'object') return base;
+    const name = stateName(sid);
+    entry = dir && dir.queueEntry(name);
+    // An explicitly reset or out-of-format oversized file may be replaced
+    // only by matching its observed entry. Never read beyond the size cap.
+    if (!entry || reset || entry.size > MAX_STATE_BYTES) {
+      const base = defaultState();
+      base[STATE_ENTRY] = entry === undefined ? null : entry;
+      return base;
+    }
+    const parsed = JSON.parse(dir.readSmall(name, MAX_STATE_BYTES, entry, forQueue));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid state');
     const hasNewChildren = (parsed.activeChildren && typeof parsed.activeChildren === 'object' && !Array.isArray(parsed.activeChildren))
       || Array.isArray(parsed.pendingSubagents);
     const activeChildren = {};
@@ -234,10 +476,9 @@ function readState(sid) {
         }
       }
     }
-    const legacySubs = Array.isArray(parsed.subagents) ? parsed.subagents.filter((x) => typeof x === 'string') : [];
     const pendingSubagents = hasNewChildren
       ? (Array.isArray(parsed.pendingSubagents) ? parsed.pendingSubagents.filter((x) => typeof x === 'string') : [])
-      : legacySubs.slice();
+      : (Array.isArray(parsed.subagents) ? parsed.subagents.filter((x) => typeof x === 'string') : []);
     const stoppedChildren = Array.isArray(parsed.stoppedChildren)
       ? parsed.stoppedChildren.filter((x) => isSafePropKey(x)).slice(-MAX_STOPPED_CHILDREN)
       : [];
@@ -247,20 +488,27 @@ function readState(sid) {
         if (isSafePropKey(k) && typeof v === 'number' && Number.isFinite(v)) pretoolIds[k] = v;
       }
     }
-    return syncSubagents({
+    // Convert old state at the read boundary, including parent turns used by
+    // child callbacks. A legacy raw id that resembles a token is still raw.
+    const restoreTurn = parsed.turnFormat === 1 ? encodedTurn :
+      value => encodeTurn(sid, turnId({ turn: value }), 'antigravity');
+    const state = syncSubagents({
+      [STATE_ENTRY]: entry,
       active: Boolean(parsed.active),
-      activeTurn: turnId({ turn: parsed.activeTurn }),
+      ownerGen: storedId(parsed.ownerGen),
+      activeTurn: restoreTurn(parsed.activeTurn),
       finished: Boolean(parsed.finished),
       finishedTurns: Array.isArray(parsed.finishedTurns)
-        ? parsed.finishedTurns.slice(-MAX_FINISHED_TURNS).filter(id => typeof id === 'string' && id.length <= 256)
+        ? parsed.finishedTurns.slice(-MAX_FINISHED_TURNS).map(restoreTurn).filter(Boolean)
         : [],
-      lastInput: strField(parsed.lastInput),
+      lastInputHash: /^[0-9a-f]{64}$/.test(strField(parsed.lastInputHash)) ? parsed.lastInputHash :
+        inputHash(strField(parsed.lastInput) || strField(parsed.lastUserInput)),
       lastInvocationNum: typeof parsed.lastInvocationNum === 'number' && Number.isFinite(parsed.lastInvocationNum)
         ? parsed.lastInvocationNum
         : null,
       project: strField(parsed.project),
       activeChildren,
-      pendingSubagents,
+      pendingSubagents: pendingSubagents.length ? pendingSubagents.map(type => ({ type, registered: false })) : pendingSubagents,
       stoppedChildren,
       subagents: [],
       pretoolIds,
@@ -273,172 +521,175 @@ function readState(sid) {
       parentSid: strField(parsed.parentSid),
       rootSid: strField(parsed.rootSid),
       claimedOnRoot: strField(parsed.claimedOnRoot),
+      parentOwnerGen: storedId(parsed.parentOwnerGen),
+      parentRegistrationId: storedId(parsed.parentRegistrationId),
       stoppedForParent: Boolean(parsed.stoppedForParent),
     });
-  } catch {
+    // Two readers of a legacy owner must agree before its first write,
+    // including a child that arrives before its registration.
+    if (state.active && !state.ownerGen) {
+      state[LEGACY_OWNER] = true;
+      state.ownerGen = legacyId(entry, 'owner');
+    }
+    state[PRIOR_GEN] = state.ownerGen;
+    if (state.ownerGen && Array.isArray(parsed.sameGenFrom))
+      state.sameGenFrom = parsed.sameGenFrom.slice(-MAX_PREDECESSORS).filter(key => storedId(key).length === 24);
+    if (state.activeTurn && parsed.turnBoundByStop === true) state.turnBoundByStop = true;
+    if (parsed.parentRejected === true) state.parentRejected = true;
+    if (state.subagents.length) {
+      restoreRegistrations(state, parsed.registrationIds, entry);
+      if (!Array.isArray(parsed.registrationIds) || !Array.isArray(parsed.subagents))
+        state[LEGACY_REGISTRATIONS] = true;
+    }
+    if (parsed.stopClaim || parsed.settlementClaims) {
+      const now = Date.now();
+      const inspect = staged && ((claim, id) => inspectDelivery(dir, sid, state, claim, id, now));
+      state.stopClaim = restoreClaim(parsed.stopClaim, now, completing, inspect);
+      // Never retain an orphan claim, or more claims than live registrations.
+      if (parsed.settlementClaims) {
+        for (const id of registrationIds(state)) {
+          const claim = restoreClaim(parsed.settlementClaims[id], now, completing, inspect, id);
+          if (claim) (state.settlementClaims ||= {})[id] = claim;
+        }
+      }
+    }
+    return state;
+  } catch (err) {
+    const base = defaultState();
+    base[READ_ERROR] = { entry, code: err.code };
+    base[STATE_ENTRY] = false;
     return base;
   }
 }
 
-function writeStateAtomic(file, obj) {
-  const dir = path.dirname(file);
-  if (!isSafeDirPath(dir)) return false;
-  try {
-    const targetSt = fs.lstatSync(file);
-    if (targetSt.isSymbolicLink() || targetSt.isDirectory() || (typeof targetSt.nlink === 'number' && targetSt.nlink > 1)) {
-      return false;
-    }
-  } catch (err) {
-    if (!err || err.code !== 'ENOENT') return false;
-  }
-  const base = path.basename(file);
-  const rand = crypto.randomBytes(6).toString('hex');
-  const tmp = path.join(dir, `${base}.tmp.${process.pid}.${rand}`);
-  const payload = typeof obj === 'string' ? obj : JSON.stringify(obj);
-  try {
-    fs.writeFileSync(tmp, payload, { encoding: 'utf8', flag: 'wx' });
-    const delays = [2, 5, 10, 20];
-    for (let i = 0; i <= delays.length; i++) {
-      try {
-        fs.renameSync(tmp, file);
-        return true;
-      } catch (err) {
-        if (err && (err.code === 'EPERM' || err.code === 'EBUSY' || err.code === 'EACCES') && i < delays.length) {
-          sleepMs(delays[i]);
-          continue;
-        }
-        throw err;
-      }
-    }
-  } catch {
-    try { fs.unlinkSync(tmp); } catch {}
-    return false;
-  }
-  return false;
+function readFailed(state) {
+  return state[STATE_ENTRY] === false;
 }
 
-function withStateLock(sid, fn) {
-  const dir = getSafeStateDir(true);
-  if (!dir) return fn(false);
-  const lf = path.join(dir, STATE_PREFIX + safeSid(sid) + '.lock');
-  const token = `${process.pid}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
-  const deadline = Date.now() + LOCK_MAX_WAIT_MS;
-  let acquired = false;
-  let delay = 2;
-  let staleRetries = 0;
+function publishState(writePrivate, name, obj, modified, prior) {
+  try {
+    const payload = typeof obj === 'string' ? obj : JSON.stringify(obj);
+    if (Buffer.byteLength(payload) > MAX_STATE_BYTES) return false;
+    return writePrivate(name, payload, modified, STATE_RETRIES, prior);
+  } catch { return false; }
+}
 
+function statePayload(record, settling) {
+  const payload = JSON.stringify(record);
+  const bytes = Buffer.byteLength(payload);
+  const limit = MAX_STATE_BYTES - (settling ? 0 : CHILD_CLAIM_RESERVE);
+  if (bytes > limit) return;
+  // Only the boundary needs a second serialization. Replacing the variable
+  // fields makes the bound invariant across successive claims and retries.
+  if (bytes + SETTLEMENT_FIELD_BYTES > limit &&
+      Buffer.byteLength(JSON.stringify({ ...record, ...MAX_SETTLEMENT_FIELDS })) > limit) return;
+  return payload;
+}
+
+function lockStateFile(dir, sid, fn) {
+  if (!dir) return fn(false);
+  const lf = STATE_PREFIX + safeSid(sid) + '.lock';
+  const token = process.pid + '-' + Date.now() + '-' + crypto.randomBytes(8).toString('hex');
+  const deadline = Date.now() + LOCK_MAX_WAIT_MS;
+  let owner, delay = 2, staleRetries = 0, nextProbe = 0;
   while (true) {
-    let fd = null;
     try {
-      fd = fs.openSync(lf, 'wx', 0o600);
-      fs.writeFileSync(fd, token, 'utf8');
-      fs.closeSync(fd);
-      fd = null;
-      acquired = true;
+      owner = dir.exclusive(lf);
+      try { files.writeAll(owner.fd, Buffer.from(token)); }
+      finally { fs.closeSync(owner.fd); }
       break;
     } catch (err) {
-      if (fd !== null) {
-        try { fs.closeSync(fd); } catch {}
-        try { fs.unlinkSync(lf); } catch {}
-        fd = null;
+      if (owner) {
+        try { dir.removeOwned(lf, owner.stat); } catch {}
+        owner = null;
         break;
       }
-      if (!err) break;
-      if (err.code === 'EACCES' || err.code === 'EPERM') {
-        const remaining = deadline - Date.now();
-        if (remaining <= 0) break;
-        sleepMs(Math.min(delay, remaining));
-        delay = Math.min(delay * 2, 16);
-        continue;
-      }
-      if (err.code !== 'EEXIST') break;
-      if (staleRetries < 3) {
-        let retryNow = false;
+      const now = Date.now();
+      if (!['EEXIST', 'EACCES', 'EPERM', 'EBUSY'].includes(err.code) || now >= deadline) break;
+      if (err.code === 'EEXIST' && staleRetries < 3 && now >= nextProbe) {
+        nextProbe = now + 32;
         try {
-          const st = fs.lstatSync(lf);
-          if (st.isSymbolicLink() || (st.isFile() && Date.now() - st.mtimeMs > LOCK_STALE_MS)) {
-            const stalePath = `${lf}.stale.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
-            try {
-              fs.renameSync(lf, stalePath);
-              try { fs.unlinkSync(stalePath); } catch {}
-              staleRetries++;
-              retryNow = true;
-            } catch (renErr) {
-              if (renErr && renErr.code === 'ENOENT') {
-                retryNow = true;
-              }
-            }
+          const st = dir.queueEntry(lf);
+          if (st === false) break;
+          if (!st || now - Number(st.mtimeMs) > LOCK_STALE_MS) {
+            staleRetries++;
+            dir.removeOwned(lf, st, true);
+            continue;
           }
-        } catch (stErr) {
-          if (stErr && stErr.code === 'ENOENT') {
-            retryNow = true;
-          }
-        }
-        if (retryNow) {
-          if (Date.now() >= deadline) break;
-          continue;
-        }
+        } catch {}
       }
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) break;
-      sleepMs(Math.min(delay, remaining));
+      sleepMs(Math.min(delay, deadline - Date.now()));
       delay = Math.min(delay * 2, 16);
     }
   }
 
-  try {
-    return fn(acquired);
-  } finally {
-    if (acquired) {
+  try { return fn(Boolean(owner)); }
+  finally {
+    if (owner) {
       try {
-        const st = fs.lstatSync(lf);
-        if (!st.isSymbolicLink() && st.isFile() && fs.readFileSync(lf, 'utf8') === token) {
-          fs.unlinkSync(lf);
-        }
+        const current = dir.queueEntry(lf);
+        if (current && dir.readSmall(lf, 96, current) === token)
+          dir.removeOwned(lf, owner.stat);
       } catch {}
     }
   }
 }
 
-function cleanupOldStates(nowMs) {
-  const dir = getSafeStateDir(false);
+// A committed receipt may outlive both its process and the short claim.
+// Keep it while the matching state still needs it. Unreferenced receipts
+// use the ordinary temporary-file cutoff, even when the PID is reused.
+function retainDelivery(dir, name, entry, now) {
+  const match = /^(firefly-agy-[a-zA-Z0-9_-]+\.json)\.tmp\.delivery\.([a-f0-9]{16,64})$/.exec(name);
+  if (!match) return false;
+  const raw = dir.readSmall(match[1], MAX_STATE_BYTES);
+  if (!raw) return false;
+  const owner = JSON.parse(raw);
+  const lease = owner.stopClaim?.claimId === match[2] ? owner.stopClaim :
+    Object.values(owner.settlementClaims || {}).find(value => value?.claimId === match[2]);
+  if (!lease) return false;
+  const rawProof = dir.readSmall(name, MAX_STATE_BYTES, entry);
+  // A process can die while preparing the marker, before queue validation.
+  if (!rawProof) return false;
+  let proof;
+  try { proof = JSON.parse(rawProof); } catch { return false; }
+  if (typeof proof === 'number') return now < lease.claimUntil + STATE_TTL_MS && liveWriter(proof);
+  return proof.ownerGen === owner.ownerGen && proof.claimUntil === lease.claimUntil &&
+    (proof.delivered === 1 || proof.delivered === UNCERTAIN_DELIVERY ||
+      (now < lease.claimUntil + STATE_TTL_MS && liveWriter(proof.pid)));
+}
+
+function cleanupStateFiles(dir, nowMs) {
   if (!dir) return false;
   const hasExplicitNow = Number.isFinite(nowMs);
   const now = hasExplicitNow ? nowMs : Date.now();
-  const stampPath = path.join(dir, CLEANUP_STAMP);
   try {
-    const sst = fs.lstatSync(stampPath);
-    if (sst.isSymbolicLink() || !sst.isFile() || (typeof sst.nlink === 'number' && sst.nlink > 1)) return false;
-    if (now - sst.mtimeMs >= 0 && now - sst.mtimeMs < CLEANUP_INTERVAL_MS) return false;
-  } catch (err) {
-    if (!err || err.code !== 'ENOENT') return false;
-  }
-  if (!writeStateAtomic(stampPath, String(now))) return false;
-  if (hasExplicitNow) {
+    const sst = dir.queueEntry(CLEANUP_STAMP);
+    if (sst === false) return false;
+    if (sst && now >= Number(sst.mtimeMs) && now - Number(sst.mtimeMs) < CLEANUP_INTERVAL_MS) return false;
+    if (!publishState(dir.writePrivate.bind(dir), CLEANUP_STAMP, String(now), hasExplicitNow ? new Date(now) : undefined)) return false;
+    dir.checkIdentity();
+    const entries = [];
+    const stream = fs.opendirSync(dir.path);
     try {
-      const stAfter = fs.lstatSync(stampPath);
-      if (!stAfter.isSymbolicLink() && stAfter.isFile() && !(typeof stAfter.nlink === 'number' && stAfter.nlink > 1)) {
-        const dt = new Date(now);
-        fs.utimesSync(stampPath, dt, dt);
+      while (entries.length < CLEANUP_MAX_ENTRIES) {
+        const item = stream.readSync();
+        if (!item) break;
+        entries.push(item.name);
       }
-    } catch {}
-  }
-  try {
-    const entries = fs.readdirSync(dir);
+    } finally { stream.closeSync(); }
     const stateCutoff = now - STATE_TTL_MS;
     const lockCutoff = now - LOCK_CLEANUP_TTL_MS;
-    const limit = Math.min(entries.length, CLEANUP_MAX_ENTRIES);
-    for (let i = 0; i < limit; i++) {
-      const name = entries[i];
+    for (const name of entries) {
       if (!name.startsWith(STATE_PREFIX)) continue;
       const isState = name.endsWith('.json');
       const isLockOrTmp = name.endsWith('.lock') || name.includes('.tmp.') || name.includes('.stale.');
       if (!isState && !isLockOrTmp) continue;
-      const full = path.join(dir, name);
       try {
-        const st = fs.lstatSync(full);
-        if (st.isSymbolicLink() || !st.isFile()) continue;
-        if (st.mtimeMs < (isState ? stateCutoff : lockCutoff)) fs.unlinkSync(full);
+        const st = dir.queueEntry(name);
+        if (st && st.mtimeMs < (isState ? stateCutoff : lockCutoff)) {
+          if (name.includes('.tmp.delivery.') && retainDelivery(dir, name, st, now)) continue;
+          dir.removeOwned(name, st, true);
+        }
       } catch {}
     }
     return true;
@@ -447,63 +698,471 @@ function cleanupOldStates(nowMs) {
   }
 }
 
-function writeState(sid, state) {
-  const dir = getSafeStateDir(true);
+// The long-lived state lock may time out while Stop waits for the queue.
+// Use the exclusive staging file itself to serialize the short check + rename
+// even for unlocked writers. Never hold it across an event append.
+function withStateStage(dir, sid, fn) {
   if (!dir) return false;
-  syncSubagents(state);
-  const file = path.join(dir, STATE_PREFIX + safeSid(sid) + '.json');
-  return writeStateAtomic(file, state);
-}
-
-function clearState(sid) {
-  const dir = getSafeStateDir(false);
-  if (!dir) return;
-  const file = path.join(dir, STATE_PREFIX + safeSid(sid) + '.json');
+  const file = stateName(sid);
+  const tmp = file + '.tmp.publish';
+  const run = write => fn((state, retireOnFailure, settling = false) => {
+    if (readFailed(state)) return false;
+    const prior = state[STATE_ENTRY] === undefined ? null : state[STATE_ENTRY];
+    if (state.active && !state.ownerGen) state.ownerGen = opaqueId();
+    if (Object.keys(state.pretoolIds).length) state.pretoolIds = prunePretoolIds(state.pretoolIds, Date.now());
+    syncSubagents(state);
+    const record = { ...state, turnFormat: 1 };
+    if (prior && state.ownerGen && state.ownerGen === state[PRIOR_GEN])
+      record.sameGenFrom = (state.sameGenFrom || []).concat(fileKey(prior)).slice(-MAX_PREDECESSORS);
+    else delete record.sameGenFrom;
+    if (state.subagents.length) {
+      record.registrationIds = registrationIds(state);
+      record.pendingSubagents = state.pendingSubagents.map(childEntryType);
+    }
+    let payload = statePayload(record, settling);
+    if (!payload && state.subagents.length && (settling || state[LEGACY_REGISTRATIONS])) {
+      // subagents is only a projection of activeChildren + pendingSubagents.
+      // Drop the redundant copy, never a role, its position or its opaque ID.
+      // The same admission reserve and worst-case settlement bound still apply.
+      delete record.subagents;
+      payload = statePayload(record, settling);
+    }
+    if (!payload) return false;
+    let saved = false;
+    try { saved = write(file, payload, undefined, STATE_RETRIES, prior); }
+    catch (err) {
+      // Keep the claim and its receipt together through sharing violations.
+      if (settling && ['EBUSY', 'EPERM', 'EACCES'].includes(err.code)) return false;
+    }
+    // Retire only the unchanged snapshot, under both the state lock and the
+    // stage. A winning publisher owns a different entry, even on lock timeout.
+    if (!saved && retireOnFailure && prior) dir.removeOwned(file, prior, true);
+    return saved;
+  });
   try {
-    const st = fs.lstatSync(file);
-    if (st.isSymbolicLink() || !st.isFile()) return;
-    fs.unlinkSync(file);
-  } catch {}
+    for (let i = 0; ; i++) {
+      try { return dir.withPrivateStage(tmp, run); }
+      catch (err) {
+        if (err.code !== 'EEXIST' || i >= STATE_RETRIES.length) return false;
+        const prior = dir.queueEntry(tmp);
+        if (prior === false) return false;
+        if (prior && Date.now() - Number(prior.mtimeMs) > LOCK_CLEANUP_TTL_MS)
+          dir.removeOwned(tmp, prior, true);
+        else sleepMs(STATE_RETRIES[i]);
+      }
+    }
+  } catch { return false; }
 }
 
 function mergeIdentity(target, source) {
   if (source.role) target.role = source.role;
   if (source.parentSid) target.parentSid = source.parentSid;
   if (source.rootSid) target.rootSid = source.rootSid;
-  if (source.claimedOnRoot) target.claimedOnRoot = source.claimedOnRoot;
+  if (source.parentRejected) target.parentRejected = true;
+  if (source.claimedOnRoot) {
+    target.claimedOnRoot = source.claimedOnRoot;
+    target.parentOwnerGen = source.parentOwnerGen;
+    target.parentRegistrationId = source.parentRegistrationId;
+  }
 }
 
-function claimChildOnRoot(rootSid, childSid, childState) {
-  if (!rootSid || !isSafePropKey(childSid) || rootSid === childSid) return false;
-  if (childState.stoppedForParent || childState.claimedOnRoot === rootSid) return false;
-  let claimed = false;
-  withStateLock(rootSid, () => {
-    const root = readState(rootSid);
-    if (!root.active) return;
-    if (root.stoppedChildren.includes(childSid)) return;
-    if (hasOwn(root.activeChildren, childSid)) {
-      claimed = true;
-      return;
-    }
-    if (root.pendingSubagents.length > 0) {
-      const slotType = root.pendingSubagents.shift();
-      root.activeChildren[childSid] = { type: slotType, registered: false };
-      if (writeState(rootSid, root)) {
-        claimed = true;
+function rememberFinishedTurn(state, turn) {
+  if (!turn || state.finishedTurns.includes(turn)) return false;
+  state.finishedTurns = state.finishedTurns.concat(turn).slice(-MAX_FINISHED_TURNS);
+  return true;
+}
+
+// A cold terminal reservation has a verified wire ID before it has ever
+// been active. Preserve it on every handoff, including a SessionStart reset.
+function archiveDisplacedTurn(sid, prior, nextTurn) {
+  if (prior.active && (!prior.activeTurn || prior.turnBoundByStop)) {
+    const alias = encodeTurn(sid, prior.ownerGen, 'antigravity');
+    if (alias !== nextTurn) rememberFinishedTurn(prior, alias);
+  }
+  if (prior.activeTurn !== nextTurn && (prior.active || prior.stopClaim || prior.turnBoundByStop || prior.finished))
+    rememberFinishedTurn(prior, prior.activeTurn);
+}
+
+function sameTurn(a, b) {
+  // A turn can acquire a wire id after its prompt. That binding does not
+  // change the generation, whereas a reset with identical input always does.
+  if (a.ownerGen && b.ownerGen)
+    return a.ownerGen === b.ownerGen && (!a.activeTurn || !b.activeTurn || a.activeTurn === b.activeTurn);
+  return a.activeTurn || b.activeTurn ? a.activeTurn === b.activeTurn : a.lastInputHash === b.lastInputHash;
+}
+
+function sameOwner(latest, observed) {
+  return Boolean(latest[STATE_ENTRY]) === Boolean(observed[STATE_ENTRY]) &&
+    latest.active === observed.active && latest.finished === observed.finished && sameTurn(latest, observed);
+}
+
+function knowsTurn(state, turn) {
+  return turn && (state.activeTurn === turn || state.finishedTurns.includes(turn));
+}
+
+function staleTurn(state, turn) {
+  return turn && (state.finishedTurns.includes(turn) || (state.activeTurn && state.activeTurn !== turn));
+}
+
+// A failed read or conditional publication needs a new stage and snapshot.
+// Only false retries. A no-op returns undefined, a commit can return its effects.
+function withLatestState(session, sid, action, { completing, attempts = 3, nextTurn } = {}) {
+  // A recovery consumes a stage. Reopen the published snapshot before
+  // deciding on the next action, even if that action would be a no-op.
+  let recoveries = 0;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const result = session.withStateStage(sid, publish => {
+      const latest = session.readOnce(sid, false, completing, true);
+      if (readFailed(latest)) return false;
+      const receipts = latest[RECEIPTS];
+      if (!receipts) return action(latest, publish);
+      const ids = new Set();
+      for (const receipt of receipts) {
+        clearClaim(latest, receipt.registrationId);
+        for (const id of receipt.ids) ids.add(id);
       }
+      const terminal = receipts.some(r => r.terminal);
+      if (terminal && nextTurn !== undefined) archiveDisplacedTurn(sid, latest, nextTurn);
+      const next = applyDelivery(latest, ids, terminal, latest.activeTurn);
+      if (!publish(next, false, true)) return false;
+      for (const receipt of receipts) receipt.release();
+      return RECEIPTS;
+    });
+    if (result === RECEIPTS) {
+      if (++recoveries >= 3) return false;
+      attempt--;
+      continue;
     }
-  });
-  if (claimed) {
-    childState.claimedOnRoot = rootSid;
-    return true;
+    if (result !== false) return result;
   }
   return false;
 }
 
-function readHeadUtf8(filePath, maxBytes) {
+// The long lock orders callbacks. The stage also excludes publishers whose
+// lock timed out. Rebase changes within one owner, never onto a successor.
+function withOwnerState(session, sid, observed, action, onMismatch) {
+  return session.withStateLock(sid, () => withLatestState(session, sid, (owner, publish) => {
+    if (!sameOwner(owner, observed)) return onMismatch?.(owner);
+    return action(owner, publish);
+  }));
+}
+
+function saveToolMetadata(session, sid, state, tcId) {
+  withOwnerState(session, sid, state, (fresh, publish) => {
+    mergeIdentity(fresh, state);
+    if (tcId) recordPretoolId(fresh, tcId, Date.now());
+    return publish(fresh);
+  });
+}
+
+// A parent freezes registration changes (selectChild, spawn and kill all
+// check stopClaim). Foreign child leases can still finish or roll back. Pin
+// the exact original targets by their fixed-width opaque IDs, never by role,
+// array position, or the set of unclaimed slots at completion time.
+function stageSettlement(owner, publish, terminal, turn, child) {
+  const targets = child ? [child] : registrations(owner).filter(slot => !claimed(owner, slot));
+  if (!terminal && !targets.length) return;
+  const ids = new Set(targets.map(slot => slot[REGISTRATION]));
+  if (ids.size !== targets.length) return false;
+  const lease = { claimId: opaqueId(), claimUntil: Date.now() + SETTLEMENT_MS };
+  owner.ownerGen ||= opaqueId();
+  if (child) {
+    (owner.settlementClaims ||= {})[child[REGISTRATION]] = lease;
+  } else {
+    lease.mode = 'all';
+    lease.batch = batchHash([...ids]);
+    owner.stopClaim = lease;
+    // Keep the verified wire binding even on rollback. Only a successful
+    // completion or an actual handoff records it in finishedTurns.
+    if (terminal && turn && !owner.activeTurn) {
+      owner.activeTurn = turn;
+      owner.turnBoundByStop = true;
+    }
+  }
+  if (!publish(owner, false, true)) return false;
+  return { owner, targets, ids, lease, terminal, turn, child };
+}
+
+function ownsLease(latest, settlement) {
+  const { owner, lease, child } = settlement;
+  if (latest.ownerGen !== owner.ownerGen) return false;
+  const current = child ? claimed(latest, child) : latest.stopClaim;
+  return current && current.claimId === lease.claimId && current.claimUntil === lease.claimUntil &&
+    (Boolean(child) || (current.mode === 'all' && current.batch === lease.batch));
+}
+
+// This runs under events.jsonl.lock, without acquiring a state lock. A new
+// prompt publishes its generation before contending for this same queue.
+function validateSettlement(session, sid, settlement) {
+  const { lease, ids, child } = settlement;
+  for (let attempt = 0; ; attempt++) {
+    if (Date.now() >= lease.claimUntil) return { ok: false, reason: 'expired' };
+    let latest, code;
+    try { latest = session.readForQueue(sid); }
+    catch (err) { code = err.code; }
+    if (!latest || readFailed(latest) || !latest[STATE_ENTRY]) {
+      if (latest) code = latest[STATE_ENTRY] === null ? 'ENOENT' : latest[READ_ERROR]?.code;
+      if (attempt >= 2 || !['ESTALE', 'ENOENT', 'EBUSY', 'EPERM'].includes(code))
+        return { ok: false, reason: 'unreadable' };
+      sleepMs(STATE_RETRIES[attempt]);
+      continue;
+    }
+    if (!ownsLease(latest, settlement)) return { ok: false, reason: 'superseded' };
+    if (!child && ids.size) {
+      let count = 0;
+      for (const slot of registrations(latest)) {
+        if (!ids.has(slot[REGISTRATION])) continue;
+        if (claimed(latest, slot)) return { ok: false, reason: 'superseded' };
+        count++;
+      }
+      if (count !== ids.size) return { ok: false, reason: 'superseded' };
+    }
+    return Date.now() < lease.claimUntil || { ok: false, reason: 'expired' };
+  }
+}
+
+function clearClaim(latest, registrationId) {
+  if (!registrationId) delete latest.stopClaim;
+  else {
+    delete latest.settlementClaims[registrationId];
+    if (!Object.keys(latest.settlementClaims).length) delete latest.settlementClaims;
+  }
+}
+
+// Immediate completion and recovery share exactly the same accounting.
+function applyDelivery(latest, ids, terminal, turn) {
+  const settled = slot => ids.has(slot[REGISTRATION]) && !claimed(latest, slot);
+  for (const [cid, slot] of Object.entries(latest.activeChildren)) {
+    if (!settled(slot)) continue;
+    delete latest.activeChildren[cid];
+    addStoppedChild(latest, cid);
+  }
+  latest.pendingSubagents = latest.pendingSubagents.filter(slot => !settled(slot));
+  const remaining = totalSubagents(latest);
+  if (terminal || latest.finished) {
+    if (terminal) rememberFinishedTurn(latest, turn);
+    const done = { ...defaultState(), [STATE_ENTRY]: latest[STATE_ENTRY], ownerGen: latest.ownerGen,
+      [PRIOR_GEN]: latest.ownerGen, sameGenFrom: latest.sameGenFrom, stopClaim: latest.stopClaim,
+      finished: true, finishedTurns: latest.finishedTurns };
+    // A child can still be delivering its own batch. Retain its binding and
+    // lease even after the parent is done, including for a failed-write retry.
+    if (remaining) {
+      done.activeTurn = turn || latest.activeTurn;
+      done.project = latest.project;
+      done.activeChildren = latest.activeChildren;
+      done.pendingSubagents = latest.pendingSubagents;
+      done.settlementClaims = latest.settlementClaims;
+    }
+    return done;
+  }
+  latest.sawChildStop = true;
+  latest.lastBgAt = Date.now();
+  if (!remaining && !latest.otherBg) latest.pendingBg = false;
+  return latest;
+}
+
+function mergeDeliveredStop(session, sid, settlement, delivered, locked) {
+  const { owner, ids, lease, terminal, turn, child } = settlement;
+  return withLatestState(session, sid, (latest, publish) => {
+    if (latest[STATE_ENTRY]?.size > MAX_STATE_BYTES) return false;
+    if (!sameTurn(latest, owner) || latest.ownerGen !== owner.ownerGen) {
+      // Legacy publishers did not record the displaced wire id on handoff.
+      if (latest[LEGACY_OWNER] && latest.activeTurn !== turn &&
+          delivered && terminal && rememberFinishedTurn(latest, turn))
+        return publish(latest);
+      return latest.ownerGen !== owner.ownerGen;
+    }
+    if (!ownsLease(latest, settlement))
+      return !delivered || ((!terminal || latest.finished) && !registrationIds(latest).some(id => ids.has(id)));
+    clearClaim(latest, child?.[REGISTRATION]);
+    // A same-generation prompt may have bound its first wire ID while we
+    // waited for the queue. Receipt recovery uses this same validated ID.
+    const next = delivered ? applyDelivery(latest, ids, terminal, turn || latest.activeTurn) : latest;
+    return publish(next, delivered && terminal && locked && latest.active && !totalSubagents(next), true);
+  }, { completing: lease.claimId });
+}
+
+function deliverSettlement(session, sid, settlement, batch, opts, locked) {
+  let delivered = false, marked = false, partial = false, marker;
+  try {
+    const beforeWrite = () => {
+      if (Date.now() >= settlement.lease.claimUntil) return { ok: false, reason: 'expired' };
+      marker ||= session.guardDelivery(sid, settlement);
+      return validateSettlement(session, sid, settlement);
+    };
+    const afterWrite = () => { marked = marker.mark(1); };
+    const onPartial = () => {
+      partial = true;
+      marked = marker.mark(UNCERTAIN_DELIVERY);
+    };
+    const result = batch.length ? appendEvents(batch, { ...opts, beforeWrite, afterWrite, onPartial }) :
+      validateSettlement(session, sid, settlement);
+    delivered = result === true;
+    if (result?.reason === 'superseded') return;
+    return delivered;
+  } finally {
+    marker?.close();
+    // Only an intact queue permits rollback. Keep an uncertain receipt
+    // attached to the original claim until that owner is displaced.
+    const merged = !partial && mergeDeliveredStop(session, sid, settlement, delivered, locked);
+    if (marker && !partial && (!delivered || merged === true)) marker.release();
+    else if (marker && !marked) marker.replacePending();
+  }
+}
+
+function bindChild(state, rootSid, root, child) {
+  delete state.parentRejected;
+  state.claimedOnRoot = rootSid;
+  state.parentOwnerGen = root.ownerGen;
+  state.parentRegistrationId = child ? child[REGISTRATION] : '';
+}
+
+function matchesParent(root, sid, state) {
+  if (state.parentRejected) return false;
+  if (state.claimedOnRoot && state.claimedOnRoot !== (state.rootSid || state.parentSid)) return false;
+  if (state.parentOwnerGen && state.parentOwnerGen !== root.ownerGen) return false;
+  return !state.parentRegistrationId || (hasOwn(root.activeChildren, sid) &&
+    root.activeChildren[sid][REGISTRATION] === state.parentRegistrationId);
+}
+
+// A named spawn is the explicit rebind point for a reused child session.
+// Recheck the root while staging the child so an older publisher cannot
+// overwrite a later binding or resurrect an already settled registration.
+function publishChildBinding(session, rootSid, parentSid, sid, registration) {
+  if (stateName(rootSid) === stateName(sid)) return;
+  withLatestState(session, sid, (child, publish) => {
+    if (child.role === 'main' || (child.rootSid && child.rootSid !== rootSid)) return;
+    const root = session.readState(rootSid);
+    if (!root) return;
+    if (readFailed(root)) return false;
+    const slot = root.activeChildren[sid];
+    if (!root.active || !slot || slot[REGISTRATION] !== registration[REGISTRATION]) return;
+    if (child.parentRegistrationId === slot[REGISTRATION]) return;
+    // A live SessionStart with no slot yet still belongs to its original
+    // parent. Only a fresh SessionStart can move that early child to B.
+    if (child.active && !child.parentRegistrationId && child.parentOwnerGen && child.parentOwnerGen !== root.ownerGen) return;
+    if (child.parentRejected || child.stoppedForParent || child.parentRegistrationId || (child.parentOwnerGen && child.parentOwnerGen !== root.ownerGen))
+      child = { ...defaultState(), [STATE_ENTRY]: child[STATE_ENTRY] };
+    child.active = true;
+    child.ownerGen = slot[REGISTRATION];
+    child.role = 'subagent';
+    child.parentSid = parentSid;
+    child.rootSid = rootSid;
+    bindChild(child, rootSid, root, slot);
+    return publish(child);
+  });
+}
+
+// false means stale or busy, null means a genuine early Stop before spawn.
+// Never exchange an observed named slot for another one on a stage retry.
+function selectChild(root, observed, sid, state) {
+  if (root.stopClaim || root.stoppedChildren.includes(sid) || !matchesParent(root, sid, state)) return false;
+  const named = hasOwn(root.activeChildren, sid) && root.activeChildren[sid];
+  const prior = hasOwn(observed.activeChildren, sid) && observed.activeChildren[sid];
+  if (state.stoppedForParent && (state.parentOwnerGen || state.parentRegistrationId || !isChildRegistered(named))) return false;
+  if (prior && (!named || prior[REGISTRATION] !== named[REGISTRATION])) return false;
+  const mayBorrow = !state.claimedOnRoot || (state.parentOwnerGen && !state.parentRegistrationId);
+  const child = named || (mayBorrow && root.pendingSubagents[0]);
+  if (!child) return null;
+  if (claimed(root, child) || (!prior && !observed.pendingSubagents.some(x => x[REGISTRATION] === child[REGISTRATION])))
+    return false;
+  if (!named) root.activeChildren[sid] = root.pendingSubagents.shift();
+  return child;
+}
+
+function claimChildOnRoot(session, rootSid, childSid, childState) {
+  if (!rootSid || !isSafePropKey(childSid) || rootSid === childSid) return false;
+  if (childState.parentRejected || childState.stoppedForParent || childState.parentRegistrationId ||
+      (childState.claimedOnRoot && childState.claimedOnRoot !== rootSid)) return false;
+  const observed = session.observeRoot(rootSid);
+  // An absent root has a valid empty snapshot. A rejected observation must
+  // survive the child write and cannot be retried as an anonymous borrower.
+  if (!observed || readFailed(observed) || (observed.finished && !observed.ownerGen)) {
+    if (childState.parentOwnerGen) return false;
+    childState.parentRejected = true;
+    return true;
+  }
+  if (!matchesParent(observed, childSid, childState)) return false;
+  // Pin the first observation even if there is no slot or another generation
+  // wins the root stage. The child may borrow a slot later within this owner.
+  const pinned = Boolean(observed.ownerGen && !childState.parentOwnerGen);
+  if (pinned) bindChild(childState, rootSid, observed);
+  if (observed.finished || (!observed.active && observed.ownerGen)) return pinned;
+  const binding = session.withStateLock(rootSid, () => withLatestState(session, rootSid, (root, publish) => {
+    // Two children may even have observed the same absent file. Only the
+    // unopened generation reservation can bridge that absence.
+    if (!sameOwner(root, observed) && (observed[STATE_ENTRY] || root.active || !root.ownerGen)) return;
+    if (!root.active) {
+      // SessionStart may precede the first parent prompt. Reserve only its
+      // generation, without inventing an active turn or consuming a slot.
+      if (root.finished || root.stopClaim || root.turnBoundByStop || root.role === 'subagent') return;
+      if (root.ownerGen) return { root };
+      root.ownerGen = opaqueId();
+      return publish(root) && { root };
+    }
+    const named = hasOwn(root.activeChildren, childSid);
+    const child = selectChild(root, observed, childSid, childState);
+    if (!child) return;
+    if (!named && !publish(root)) return false;
+    return { root, child };
+  }));
+  if (!binding) {
+    if (!childState.parentOwnerGen) childState.parentRejected = true;
+    return pinned || Boolean(childState.parentRejected);
+  }
+  bindChild(childState, rootSid, binding.root, binding.child);
+  return true;
+}
+
+// Collect effects per attempt. Only a successful publication may emit them.
+function stopManagedChildren(owner, action, conversationIds) {
+  if (owner.stopClaim) return;
+  const stopped = [];
+  const stopNamed = cid => {
+    if (claimed(owner, owner.activeChildren[cid])) return;
+    stopped.push(childEntryType(owner.activeChildren[cid]));
+    delete owner.activeChildren[cid];
+    addStoppedChild(owner, cid);
+  };
+  if (action === 'kill_all') {
+    for (const cid of Object.keys(owner.activeChildren)) stopNamed(cid);
+    owner.pendingSubagents = owner.pendingSubagents.filter(child => {
+      if (claimed(owner, child)) return true;
+      stopped.push(childEntryType(child));
+      return false;
+    });
+  } else {
+    const ids = Array.isArray(conversationIds)
+      ? [...new Set(conversationIds.filter(x => typeof x === 'string' && x))] : [];
+    const unmatched = [];
+    for (const cid of ids) {
+      if (hasOwn(owner.activeChildren, cid)) stopNamed(cid);
+      else if (!owner.stoppedChildren.includes(cid)) unmatched.push(cid);
+    }
+    // Without an explicit id, kill the last pending slot or the last named one.
+    if (!ids.length) {
+      if (owner.pendingSubagents.length) unmatched.push('');
+      else {
+        const last = Object.keys(owner.activeChildren).pop();
+        if (last) stopNamed(last);
+      }
+    }
+    for (const cid of unmatched) {
+      if (!owner.pendingSubagents.length || claimed(owner, owner.pendingSubagents[owner.pendingSubagents.length - 1])) break;
+      stopped.push(childEntryType(owner.pendingSubagents.pop()));
+      if (cid) addStoppedChild(owner, cid);
+    }
+  }
+  const empty = totalSubagents(owner) === 0;
+  if (empty && !owner.otherBg && owner.pendingBg) owner.pendingBg = false;
+  else if (!stopped.length) return;
+  return { stopped, empty };
+}
+
+function readHeadUtf8(filePath, maxBytes, dir, entry) {
   let fd = null;
   try {
-    fd = fs.openSync(filePath, 'r');
+    fd = dir ? dir.openQueueFile(filePath, false, entry) : fs.openSync(filePath, 'r');
     const buf = Buffer.allocUnsafe(maxBytes);
     const n = fs.readSync(fd, buf, 0, maxBytes, 0);
     return n > 0 ? buf.toString('utf8', 0, n) : '';
@@ -563,9 +1222,10 @@ function detectRoleFromTranscript(transcriptPath, sid) {
 }
 
 function scanParentMessageDir(dirPath, sid) {
-  let entries;
+  let dir, entries;
   try {
-    entries = fs.readdirSync(dirPath);
+    dir = files.directory(dirPath);
+    entries = fs.readdirSync(dir.path);
   } catch {
     return null;
   }
@@ -573,12 +1233,11 @@ function scanParentMessageDir(dirPath, sid) {
   for (const name of entries) {
     if (!name.endsWith('.json') || name === 'read.json') continue;
     if (++checked > MAX_MSG_SCAN) break;
-    const full = path.join(dirPath, name);
     try {
-      const st = fs.statSync(full);
-      if (!st.isFile()) continue;
+      const st = dir.queueEntry(name);
+      if (!st) continue;
       if (st.size <= MAX_MSG_JSON_BYTES) {
-        const obj = JSON.parse(fs.readFileSync(full, 'utf8'));
+        const obj = JSON.parse(dir.readSmall(name, MAX_MSG_JSON_BYTES, st));
         const title = obj && obj.renderDetails && obj.renderDetails.messageTitle;
         if (title === 'Message from Parent Agent') {
           const meta = (obj.sourceMetadata && typeof obj.sourceMetadata === 'object') ? obj.sourceMetadata : {};
@@ -589,7 +1248,7 @@ function scanParentMessageDir(dirPath, sid) {
           }
         }
       } else {
-        const head = readHeadUtf8(full, HEAD_READ_BYTES);
+        const head = readHeadUtf8(name, HEAD_READ_BYTES, dir, st);
         if (/"messageTitle"\s*:\s*"Message from Parent Agent"/.test(head)) {
           const m = head.match(/"sender"\s*:\s*"([^"]+)"/);
           const parentSid = m ? m[1] : '';
@@ -613,13 +1272,14 @@ function isSafeSegment(id) {
   return Boolean(id) && id !== '.' && id !== '..' && !/[\\/]/.test(id);
 }
 
-function resolveRootSid(parentSid, convDir) {
+function resolveRootSid(parentSid, convDir, readState) {
   if (!parentSid) return '';
   let cur = parentSid;
   const seen = new Set([cur]);
   const brainDir = convDir ? path.dirname(convDir) : '';
   for (let depth = 0; depth < 5; depth++) {
     const st = readState(cur);
+    if (!st) break;
     if (st.role === 'subagent') {
       const next = st.rootSid || st.parentSid;
       if (next && !seen.has(next)) {
@@ -644,21 +1304,21 @@ function resolveRootSid(parentSid, convDir) {
   return cur;
 }
 
-function detectRole(event, sid, state) {
+function detectRole(event, sid, state, readState = stateSession().readState) {
   const payloadParent = strField(event.parentConversationId);
   const convDir = resolveConvDir(event);
   if (event.isSubagent === true) {
     const parentSid = payloadParent !== sid ? payloadParent : '';
-    const rootSid = strField(event.rootConversationId) || resolveRootSid(parentSid, convDir);
+    const rootSid = strField(event.rootConversationId) || resolveRootSid(parentSid, convDir, readState);
     return { role: 'subagent', parentSid, rootSid };
   }
   if (payloadParent && payloadParent !== sid) {
-    const rootSid = strField(event.rootConversationId) || resolveRootSid(payloadParent, convDir);
+    const rootSid = strField(event.rootConversationId) || resolveRootSid(payloadParent, convDir, readState);
     return { role: 'subagent', parentSid: payloadParent, rootSid };
   }
   if (typeof event.agentDepth === 'number' && event.agentDepth > 0) {
     const parentSid = payloadParent !== sid ? payloadParent : '';
-    const rootSid = strField(event.rootConversationId) || resolveRootSid(parentSid, convDir);
+    const rootSid = strField(event.rootConversationId) || resolveRootSid(parentSid, convDir, readState);
     return { role: 'subagent', parentSid, rootSid };
   }
   if (event.isSubagent === false) {
@@ -674,7 +1334,7 @@ function detectRole(event, sid, state) {
       const fromTx = parseRoleFromTranscriptHead(head, sid);
       if (fromTx) {
         if (fromTx.role === 'subagent' && !fromTx.rootSid && fromTx.parentSid) {
-          fromTx.rootSid = resolveRootSid(fromTx.parentSid, convDir);
+          fromTx.rootSid = resolveRootSid(fromTx.parentSid, convDir, readState);
         }
         return fromTx;
       }
@@ -685,15 +1345,15 @@ function detectRole(event, sid, state) {
   const fromMsg = detectRoleFromMessages(convDir, sid);
   if (fromMsg) {
     if (!fromMsg.rootSid && fromMsg.parentSid) {
-      fromMsg.rootSid = resolveRootSid(fromMsg.parentSid, convDir);
+      fromMsg.rootSid = resolveRootSid(fromMsg.parentSid, convDir, readState);
     }
     return fromMsg;
   }
   return null;
 }
 
-function applyDetectedRole(event, sid, state) {
-  const info = detectRole(event, sid, state);
+function applyDetectedRole(event, sid, state, readState) {
+  const info = detectRole(event, sid, state, readState);
   if (!info) return false;
   let changed = false;
   if (state.role !== info.role) { state.role = info.role; changed = true; }
@@ -1066,30 +1726,52 @@ function isOtherBackgroundTool(toolName, args, event, isSub, state) {
   return false;
 }
 
-function forward(event, exe, data) {
+function forward(event, exe, data, session = stateSession()) {
+  const { readState, writeState, clearState, withStateLock, claimChildOnRoot, applyDetectedRole } = session;
   const ev = strField(event.hookEventName);
   const sid = strField(event.conversationId);
   const proj = projectName(event);
-  const turn = turnId(event);
-  const base = { session_id: sid, cwd: proj, app: 'antigravity', turn };
+  const turn = encodeTurn(sid, turnId(event), 'antigravity');
+  const base = { session_id: sid, cwd: proj, app: 'antigravity', turnV1: turn };
   const opts = { exe, data };
 
   if (ev === 'SessionStart') {
-    clearState(sid);
-    const state = defaultState();
+    // Reset the contents, but keep the entry observed before role discovery.
+    const state = readState(sid, true);
+    if (readFailed(state)) return false;
     applyDetectedRole(event, sid, state);
+    const prior = state[STATE_ENTRY] && session.readOnce(sid, false, undefined, true);
+    if (state[STATE_ENTRY] && (!prior || !files.sameSnapshot(state[STATE_ENTRY], prior[STATE_ENTRY]))) return false;
+    // An empty transcript on a repeated startup cannot lift child isolation.
+    if (!state.role && prior?.role === 'subagent' && prior.parentRejected) return true;
+    const saveReset = () => {
+      if (!writeState(sid, state)) return false;
+      if (prior?.[RECEIPTS]) for (const receipt of prior[RECEIPTS]) receipt.release();
+      return true;
+    };
     if (state.role === 'subagent') {
       state.active = true;
       state.project = proj;
+      if (prior?.parentRejected) state.parentRejected = true;
       const targetSid = state.rootSid || state.parentSid;
       if (targetSid) claimChildOnRoot(targetSid, sid, state);
-      writeState(sid, state);
-      return true;
+      return saveReset();
     }
-    if (state.role === 'main') {
+    // The parent SessionStart can itself follow an early child's reservation.
+    // Carry only the unopened generation, never data from an active turn.
+    if (prior && prior.role !== 'subagent') {
+      if (turn && (prior.finishedTurns.includes(turn) || (prior.stopClaim && prior.activeTurn === turn))) return true;
+      archiveDisplacedTurn(sid, prior, turn);
+      state.finishedTurns = prior.finishedTurns;
+      if (prior.ownerGen && !prior.active && !prior.finished && !prior.stopClaim && !prior.turnBoundByStop) {
+        state.ownerGen = state[PRIOR_GEN] = prior.ownerGen;
+        state.sameGenFrom = prior.sameGenFrom;
+      }
+    }
+    if (state.role === 'main' || state.ownerGen || state.finishedTurns.length || prior?.[RECEIPTS]) {
       state.project = proj;
-      writeState(sid, state);
-    }
+      if (!saveReset()) return false;
+    } else clearState(sid, state[STATE_ENTRY]);
     const rec = { ...base, hook_event_name: 'SessionStart', source: 'startup' };
     const tp = resolveTranscriptPath(event);
     if (tp) rec.transcript_path = tp;
@@ -1097,7 +1779,9 @@ function forward(event, exe, data) {
   }
 
   if (ev === 'PreInvocation') {
-    const state = readState(sid);
+    const state = readState(sid, false, turn);
+    if (!state) return true;
+    if (readFailed(state)) return false;
     const roleChanged = applyDetectedRole(event, sid, state);
     const invNum = typeof event.invocationNum === 'number' && Number.isFinite(event.invocationNum)
       ? event.invocationNum
@@ -1108,25 +1792,30 @@ function forward(event, exe, data) {
       const claimed = targetSid ? claimChildOnRoot(targetSid, sid, state) : false;
       const dirty = roleChanged || claimed || !state.active || state.waitingBg || state.pendingBg || state.otherBg
         || state.lastInvocationNum !== invNum || state.project !== proj;
-      state.active = true;
-      state.waitingBg = false;
-      state.pendingBg = false;
-      state.otherBg = false;
-      state.lastInvocationNum = invNum;
-      state.project = proj;
-      if (dirty) writeState(sid, state);
-      return true;
+      if (!dirty) return true;
+      return withOwnerState(session, sid, state, (child, publish) => {
+        mergeIdentity(child, state);
+        child.active = true;
+        child.waitingBg = false;
+        child.pendingBg = false;
+        child.otherBg = false;
+        child.lastInvocationNum = invNum;
+        child.project = proj;
+        return publish(child);
+      }) !== false;
     }
 
-    const input = strField(event.lastUserInput);
+    const input = inputHash(strField(event.lastUserInput));
     let emitPrompt = false;
-    withStateLock(sid, () => {
-      const cur = readState(sid);
+    const saved = withStateLock(sid, locked => withLatestState(session, sid, (cur, publish) => {
+      // Read inside the publication slot: a completion already committed by A
+      // is a valid predecessor for B, but no later writer can slip past B.
+      if (state.ownerGen && state.ownerGen !== cur.ownerGen && !knowsTurn(cur, turn)) return true;
       const curRoleChanged = applyDetectedRole(event, sid, cur) || (state.role && cur.role !== state.role);
       mergeIdentity(cur, state);
-      if (turn && cur.finishedTurns.includes(turn)) return;
+      if (turn && (cur.finishedTurns.includes(turn) || (cur.stopClaim && cur.activeTurn === turn))) return true;
       const knownTurn = Boolean(turn && cur.activeTurn);
-      const inputChanged = knownTurn ? turn !== cur.activeTurn : input !== '' && input !== cur.lastInput;
+      const inputChanged = knownTurn ? turn !== cur.activeTurn : input !== '' && input !== cur.lastInputHash;
 
       // Resuming the same turn after waiting for background subagents/tasks:
       // even when invocationNum resets to 0/1, do not re-emit UserPromptSubmit unless user sent a new prompt.
@@ -1137,8 +1826,7 @@ function forward(event, exe, data) {
         cur.otherBg = false;
         cur.lastInvocationNum = invNum;
         cur.project = proj;
-        writeState(sid, cur);
-        return;
+        return publish(cur);
       }
 
       const invReset = typeof cur.lastInvocationNum === 'number' && invNum < cur.lastInvocationNum;
@@ -1148,12 +1836,24 @@ function forward(event, exe, data) {
           if (turn) cur.activeTurn = turn;
           cur.lastInvocationNum = invNum;
           cur.project = proj;
-          writeState(sid, cur);
+          return publish(cur);
         }
-        return;
+        return true;
       }
 
       const wasActive = cur.active;
+      // Publish the displaced turn with its successor. A retry can arrive
+      // before the old Stop has returned from releasing the queue lock.
+      archiveDisplacedTurn(sid, cur, turn);
+      // An inactive, unfinished owner can be reserved by an early child.
+      if (wasActive || cur.finished || cur.stopClaim || cur.turnBoundByStop || !cur.ownerGen) cur.ownerGen = opaqueId();
+      delete cur.turnBoundByStop;
+      cur.activeChildren = {};
+      cur.pendingSubagents = [];
+      cur.stoppedChildren = [];
+      delete cur.stopClaim;
+      delete cur.settlementClaims;
+      cur.pretoolIds = {};
       cur.active = true;
       cur.activeTurn = turn;
       cur.finished = false;
@@ -1161,20 +1861,23 @@ function forward(event, exe, data) {
       cur.pendingBg = false;
       cur.otherBg = false;
       cur.sawChildStop = false;
-      cur.lastInput = input || (wasActive ? cur.lastInput : '');
+      cur.lastInputHash = input || (wasActive ? cur.lastInputHash : '');
       cur.lastInvocationNum = invNum;
       cur.project = proj;
-      writeState(sid, cur);
+      if (!publish(cur, locked)) return false;
       emitPrompt = true;
-    });
-    return emitPrompt ? appendEvents([{ ...base, hook_event_name: 'UserPromptSubmit' }], opts) : true;
+      return true;
+    }, { attempts: 1, nextTurn: turn }));
+    return saved && (!emitPrompt || appendEvents([{ ...base, hook_event_name: 'UserPromptSubmit' }], opts));
   }
 
   if (ev === 'PreToolUse') {
     const tc = event.toolCall;
     if (!tc || typeof tc.name !== 'string' || IGNORED_TOOLS.has(tc.name)) return true;
 
-    const state = readState(sid);
+    const state = readState(sid, false, turn);
+    if (!state) return true;
+    if (readFailed(state)) return false;
     let stateDirty = applyDetectedRole(event, sid, state);
     const isSub = state.role === 'subagent';
     const targetSid = isSub ? (state.rootSid || state.parentSid) : sid;
@@ -1182,30 +1885,26 @@ function forward(event, exe, data) {
 
     if (isSub) {
       if (!targetSid) {
-        if (stateDirty) writeState(sid, state);
+        if (stateDirty) saveToolMetadata(session, sid, state);
         return true;
       }
       if (claimChildOnRoot(targetSid, sid, state)) stateDirty = true;
       targetState = readState(targetSid);
-      if (!targetState.active) {
-        if (stateDirty) writeState(sid, state);
+      if (!targetState) return true;
+      if (readFailed(targetState)) return false;
+      if (!targetState.active || !matchesParent(targetState, sid, state)) {
+        if (stateDirty) saveToolMetadata(session, sid, state);
         return true;
       }
     }
 
     const targetBase = isSub
-      ? { session_id: targetSid, cwd: targetState.project || proj, app: 'antigravity', turn: targetState.activeTurn }
-      : { ...base, turn: turn || state.activeTurn };
+      ? { session_id: targetSid, cwd: targetState.project || proj, app: 'antigravity', turnV1: targetState.activeTurn }
+      : { ...base, turnV1: turn || state.activeTurn };
     const args = (tc.args && typeof tc.args === 'object') ? tc.args : {};
 
     if (tc.name === 'ask_question') {
-      if (stateDirty) {
-        withStateLock(sid, () => {
-          const fresh = readState(sid);
-          mergeIdentity(fresh, state);
-          writeState(sid, fresh);
-        });
-      }
+      if (stateDirty) saveToolMetadata(session, sid, state);
       const question = extractQuestionText(args);
       return appendEvents([{
         ...targetBase,
@@ -1217,15 +1916,7 @@ function forward(event, exe, data) {
 
     const mapped = mapTool(tc);
     const tcId = strField(tc.id);
-    const now = Date.now();
-    if (tcId || stateDirty) {
-      withStateLock(sid, () => {
-        const fresh = readState(sid);
-        mergeIdentity(fresh, state);
-        if (tcId) recordPretoolId(fresh, tcId, now);
-        writeState(sid, fresh);
-      });
-    }
+    if (tcId || stateDirty) saveToolMetadata(session, sid, state, tcId);
     return appendEvents([{
       ...targetBase,
       hook_event_name: 'PreToolUse',
@@ -1234,55 +1925,65 @@ function forward(event, exe, data) {
     }], opts);
   }
 
-  if (ev === 'PostToolUse') {
+  if (ev === 'PostToolUse' || ev === 'PostToolUseFailure') {
     const tc = event.toolCall;
     if (!tc || typeof tc.name !== 'string' || IGNORED_TOOLS.has(tc.name)) return true;
 
+    const append = session.preparePostTool(opts);
     const now = Date.now();
     const tcId = strField(tc.id);
-    const state = readState(sid);
-    let stateDirty = applyDetectedRole(event, sid, state);
-    let subActiveDirty = false;
-    let subPendingBgDirty = false;
-    let subLastBgAtDirty = false;
+    const state = readState(sid, false, turn);
+    if (!state) return true;
+    if (readFailed(state)) return false;
+    // A main-role hint alone is not a state transition. Keep an ordinary
+    // PostToolUse read-only even when the state file does not exist yet.
+    let stateDirty = applyDetectedRole(event, sid, state) && state.role === 'subagent';
+    let childBackground;
     const isSub = state.role === 'subagent';
     const targetSid = isSub ? (state.rootSid || state.parentSid) : sid;
     let targetState = null;
 
     if (isSub) {
       if (!targetSid) {
-        if (stateDirty) writeState(sid, state);
+        if (stateDirty) saveToolMetadata(session, sid, state);
         return true;
       }
       if (claimChildOnRoot(targetSid, sid, state)) stateDirty = true;
       targetState = readState(targetSid);
-      if (!targetState.active) {
-        if (stateDirty) writeState(sid, state);
+      if (!targetState) return true;
+      if (readFailed(targetState)) return false;
+      if (!targetState.active || !matchesParent(targetState, sid, state)) {
+        if (stateDirty) saveToolMetadata(session, sid, state);
         return true;
       }
     }
 
-    let hadPretool = false;
-    if (Object.keys(state.pretoolIds).length > 0) {
-      withStateLock(sid, () => {
-        const fresh = readState(sid);
-        const consumed = consumePretoolId(fresh, tcId, now);
-        hadPretool = consumed.had;
-        if (consumed.changed) {
-          mergeIdentity(fresh, state);
-          writeState(sid, fresh);
-          stateDirty = false;
-        }
+    // A main-session tool can check its call id without a publication just
+    // to prune metadata. Every state writer prunes the bounded pre-tool list.
+    const consumes = isSub || tc.name === 'invoke_subagent' || tc.name === 'manage_subagents';
+    let hadPretool = !consumes && isSafePropKey(tcId) && hasOwn(state.pretoolIds, tcId) &&
+      state.pretoolIds[tcId] >= now - PRETOOL_TTL_MS;
+    const pending = consumes && pendingPretoolChange(state, tcId, now);
+    if (pending) {
+      const consumed = withOwnerState(session, sid, state, (fresh, publish) => {
+        const change = pendingPretoolChange(fresh, tcId, now);
+        if (!change) return;
+        fresh.pretoolIds = change.ids;
+        mergeIdentity(fresh, state);
+        return publish(fresh) && change;
       });
+      hadPretool = consumed === false ? pending.had : Boolean(consumed && consumed.had);
+      if (consumed) stateDirty = false;
     }
 
+    if (!isSub) base.turnV1 ||= state.activeTurn;
     const targetBase = isSub
-      ? { session_id: targetSid, cwd: targetState.project || proj, app: 'antigravity', turn: targetState.activeTurn }
-      : { ...base, turn: turn || state.activeTurn };
+      ? { session_id: targetSid, cwd: targetState.project || proj, app: 'antigravity', turnV1: targetState.activeTurn }
+      : base;
     const mapped = mapTool(tc);
     const toolResp = mapped.tool_name === 'Bash' ? extractToolResponse(event) : undefined;
 
-    if (event.error) {
+    if (event.error || ev === 'PostToolUseFailure') {
       const rec = {
         ...targetBase,
         hook_event_name: 'PostToolUseFailure',
@@ -1291,14 +1992,8 @@ function forward(event, exe, data) {
         error: event.error,
       };
       if (mapped.tool_name === 'Bash') rec.tool_response = toolResp || { exit_code: 1 };
-      if (stateDirty) {
-        withStateLock(sid, () => {
-          const fresh = readState(sid);
-          mergeIdentity(fresh, state);
-          writeState(sid, fresh);
-        });
-      }
-      return appendEvents([rec], opts);
+      if (stateDirty) saveToolMetadata(session, sid, state);
+      return append([rec]);
     }
 
     const batch = [];
@@ -1310,277 +2005,215 @@ function forward(event, exe, data) {
         tool_input: mapped.tool_input,
       });
     }
-    batch.push({
+    const post = {
       ...targetBase,
       hook_event_name: 'PostToolUse',
       tool_name: mapped.tool_name,
       tool_input: mapped.tool_input,
-      ...(toolResp ? { tool_response: toolResp } : {}),
-    });
+    };
+    if (toolResp) post.tool_response = toolResp;
+    batch.push(post);
 
     const args = (tc.args && typeof tc.args === 'object') ? tc.args : {};
 
     if (tc.name === 'invoke_subagent') {
       const agentType = argStr(args, 'Role', 'TypeName') || 'subagent';
       const spawnedCid = extractSpawnedChildSid(event);
-      let emitSubagentStart = true;
-      withStateLock(targetSid, () => {
-        const owner = readState(targetSid);
-        const alreadyStopped = Boolean(spawnedCid && spawnedCid !== targetSid && owner.stoppedChildren.includes(spawnedCid));
+      const named = spawnedCid && spawnedCid !== targetSid && isSafePropKey(spawnedCid);
+      const registration = withOwnerState(session, targetSid, targetState || state, (owner, publish) => {
+        if (staleTurn(owner, targetBase.turnV1) || (isSub && !matchesParent(owner, sid, state))) return REJECTED_TOOL;
+        if (owner.finished || owner.stopClaim) return;
+        if (named && owner.stoppedChildren.includes(spawnedCid)) return;
+        if (named && hasOwn(owner.activeChildren, spawnedCid) && claimed(owner, owner.activeChildren[spawnedCid])) return;
         if (!isSub) {
           mergeIdentity(owner, state);
           owner.active = true;
+          owner.activeTurn = owner.activeTurn || turn;
           owner.project = owner.project || proj;
-          if (!alreadyStopped) {
-            owner.pendingBg = true;
-          }
+          owner.pendingBg = true;
         }
-        if (spawnedCid && spawnedCid !== targetSid) {
-          if (alreadyStopped) {
-            emitSubagentStart = false;
-          } else {
-            if (hasOwn(owner.activeChildren, spawnedCid) && !isChildRegistered(owner.activeChildren[spawnedCid])) {
-              owner.pendingSubagents.push(childEntryType(owner.activeChildren[spawnedCid]));
-            }
-            owner.activeChildren[spawnedCid] = { type: agentType, registered: true };
+        const child = newRegistration(agentType, Boolean(named));
+        if (named) {
+          if (hasOwn(owner.activeChildren, spawnedCid) && !isChildRegistered(owner.activeChildren[spawnedCid])) {
+            owner.pendingSubagents.push(owner.activeChildren[spawnedCid]);
           }
+          owner.activeChildren[spawnedCid] = child;
         } else {
-          owner.pendingSubagents.push(agentType);
+          owner.pendingSubagents.push(child);
         }
-        if (!alreadyStopped) {
-          owner.lastBgAt = now;
-        }
-        writeState(targetSid, owner);
+        owner.lastBgAt = now;
+        return publish(owner) && child;
+      }, owner => {
+        // Never register on a successor. Only its own live binding can
+        // authorize forwarding the prepared tool rows across a handoff.
+        if (!owner.active || owner.finished || !targetBase.turnV1 || owner.activeTurn !== targetBase.turnV1 ||
+            owner.finishedTurns.includes(targetBase.turnV1) || (isSub && !matchesParent(owner, sid, state)))
+          return REJECTED_TOOL;
       });
-      if (emitSubagentStart) {
+      if (registration === REJECTED_TOOL) return true;
+      if (registration) {
+        if (named) publishChildBinding(session, targetSid, sid, spawnedCid, registration);
         batch.push({ ...targetBase, hook_event_name: 'SubagentStart', agent_type: agentType });
-      }
-      if (isSub) {
-        if (emitSubagentStart) {
-          state.active = true;
-          state.pendingBg = true;
-          state.lastBgAt = now;
-          subActiveDirty = true;
-          subPendingBgDirty = true;
-          subLastBgAtDirty = true;
+        if (isSub) {
+          childBackground = true;
           stateDirty = true;
         }
-      } else {
-        stateDirty = false;
       }
+      if (!isSub) stateDirty = false;
     } else if (tc.name === 'manage_subagents') {
       const action = strField(args.Action);
       if (action === 'kill_all' || action === 'kill') {
-        let removed = false;
-        let ownerEmpty = false;
-        withStateLock(targetSid, () => {
-          const owner = readState(targetSid);
-          if (action === 'kill_all') {
-            for (const [cid, entry] of Object.entries(owner.activeChildren)) {
-              batch.push({ ...targetBase, hook_event_name: 'SubagentStop', agent_type: childEntryType(entry) });
-              addStoppedChild(owner, cid);
-              removed = true;
-            }
-            for (const agentType of owner.pendingSubagents) {
-              batch.push({ ...targetBase, hook_event_name: 'SubagentStop', agent_type: agentType });
-              removed = true;
-            }
-            owner.activeChildren = {};
-            owner.pendingSubagents = [];
-            if (!owner.otherBg && owner.pendingBg) {
-              owner.pendingBg = false;
-              removed = true;
-            }
-          } else {
-            const ids = Array.isArray(args.ConversationIds)
-              ? Array.from(new Set(args.ConversationIds.filter((x) => typeof x === 'string' && x)))
-              : [];
-            const unmatchedIds = [];
-            let remaining = ids.length > 0 ? ids.length : 1;
-            for (const cid of ids) {
-              if (remaining <= 0) break;
-              if (hasOwn(owner.activeChildren, cid)) {
-                batch.push({ ...targetBase, hook_event_name: 'SubagentStop', agent_type: childEntryType(owner.activeChildren[cid]) });
-                delete owner.activeChildren[cid];
-                addStoppedChild(owner, cid);
-                removed = true;
-                remaining--;
-              } else if (owner.stoppedChildren.includes(cid)) {
-                remaining--;
-              } else {
-                unmatchedIds.push(cid);
-              }
-            }
-            let unmatchedIdx = 0;
-            while (remaining > 0 && owner.pendingSubagents.length > 0) {
-              batch.push({ ...targetBase, hook_event_name: 'SubagentStop', agent_type: owner.pendingSubagents.pop() });
-              if (unmatchedIdx < unmatchedIds.length) {
-                addStoppedChild(owner, unmatchedIds[unmatchedIdx++]);
-              }
-              removed = true;
-              remaining--;
-            }
-            if (ids.length === 0) {
-              const keys = Object.keys(owner.activeChildren);
-              while (remaining > 0 && keys.length > 0) {
-                const cid = keys.pop();
-                batch.push({ ...targetBase, hook_event_name: 'SubagentStop', agent_type: childEntryType(owner.activeChildren[cid]) });
-                delete owner.activeChildren[cid];
-                addStoppedChild(owner, cid);
-                removed = true;
-                remaining--;
-              }
-            }
-            if (totalSubagents(owner) === 0 && !owner.otherBg && owner.pendingBg) {
-              owner.pendingBg = false;
-              removed = true;
-            }
+        const result = withOwnerState(session, targetSid, targetState || state, (owner, publish) => {
+          if (owner.finished || staleTurn(owner, targetBase.turnV1) || (isSub && !matchesParent(owner, sid, state))) return;
+          const changes = stopManagedChildren(owner, action, args.ConversationIds);
+          if (!changes) return;
+          if (!isSub) {
+            mergeIdentity(owner, state);
+            owner.activeTurn = owner.activeTurn || turn;
           }
-          ownerEmpty = totalSubagents(owner) === 0;
-          if (removed) {
-            if (!isSub) mergeIdentity(owner, state);
-            writeState(targetSid, owner);
-          }
+          return publish(owner) && changes;
         });
-        if (removed) {
-          if (isSub) {
-            if (!state.otherBg && (action === 'kill_all' || ownerEmpty)) {
-              state.pendingBg = false;
-              subPendingBgDirty = true;
-              stateDirty = true;
-            }
-          } else {
-            stateDirty = false;
+        if (result) {
+          for (const agentType of result.stopped)
+            batch.push({ ...targetBase, hook_event_name: 'SubagentStop', agent_type: agentType });
+          if (!isSub) stateDirty = false;
+          else if (!state.otherBg && (action === 'kill_all' || result.empty)) {
+            childBackground = false;
+            stateDirty = true;
           }
         }
       }
     } else if (isOtherBackgroundTool(tc.name, args, event, isSub, state)) {
-      withStateLock(sid, () => {
-        const fresh = readState(sid);
+      withOwnerState(session, sid, state, (fresh, publish) => {
+        if (fresh.stopClaim || (!isSub && (fresh.finished || staleTurn(fresh, turn)))) return;
         mergeIdentity(fresh, state);
         fresh.active = true;
+        if (!isSub) fresh.activeTurn = fresh.activeTurn || turn;
         fresh.project = fresh.project || proj;
         fresh.pendingBg = true;
         fresh.otherBg = true;
         fresh.lastBgAt = now;
-        writeState(sid, fresh);
+        return publish(fresh);
       });
       stateDirty = false;
     }
 
     if (stateDirty) {
-      withStateLock(sid, () => {
-        const fresh = readState(sid);
+      withOwnerState(session, sid, state, (fresh, publish) => {
         mergeIdentity(fresh, state);
-        if (isSub) {
-          if (subActiveDirty) fresh.active = state.active;
-          if (subPendingBgDirty && (state.pendingBg || !fresh.otherBg)) {
-            fresh.pendingBg = state.pendingBg;
-          }
-          if (subLastBgAtDirty) fresh.lastBgAt = Math.max(fresh.lastBgAt, state.lastBgAt);
-        }
-        writeState(sid, fresh);
+        if (childBackground) {
+          fresh.active = true;
+          fresh.pendingBg = true;
+          fresh.lastBgAt = Math.max(fresh.lastBgAt, now);
+        } else if (childBackground === false && !fresh.otherBg) fresh.pendingBg = false;
+        return publish(fresh);
       });
     }
-    return appendEvents(batch, opts);
+    return append(batch);
   }
 
   if (ev === 'Stop') {
-    const state = readState(sid);
+    const state = readState(sid, false, turn);
+    if (!state) return true;
+    if (readFailed(state)) return false;
     applyDetectedRole(event, sid, state);
     const hasExplicitFullyIdle = typeof event.fullyIdle === 'boolean';
     const now = Date.now();
-    const bgFresh = !state.lastBgAt || (now - state.lastBgAt < BG_WAIT_TTL_MS);
     const isCanceled = event.terminationReason === 'USER_CANCELED';
     const isError = event.terminationReason === 'ERROR' || Boolean(event.error);
+    // Proto3 may omit fullyIdle=false. An explicit true always completes.
+    const waiting = cur => !isCanceled && !isError && (event.fullyIdle === false ||
+      (!hasExplicitFullyIdle && (!cur.lastBgAt || now - cur.lastBgAt < BG_WAIT_TTL_MS) &&
+        (cur.pendingBg || (cur.sawChildStop && totalSubagents(cur) > 0))));
 
     if (state.role === 'subagent') {
-      if (!isCanceled && !isError) {
-        if (event.fullyIdle === false || (!hasExplicitFullyIdle && bgFresh && state.pendingBg)) {
-          state.active = true;
-          state.waitingBg = true;
-          writeState(sid, state);
-          return true;
-        }
-      }
       const targetSid = state.rootSid || state.parentSid;
-      const batch = [];
-      if (targetSid && !state.stoppedForParent) {
-        withStateLock(targetSid, () => {
-          const rootState = readState(targetSid);
-          if (rootState.stoppedChildren.includes(sid)) return;
-          let agentType = '';
-          let matched = false;
-          if (hasOwn(rootState.activeChildren, sid)) {
-            agentType = childEntryType(rootState.activeChildren[sid]);
-            delete rootState.activeChildren[sid];
-            matched = true;
-          } else if (state.claimedOnRoot !== targetSid && rootState.pendingSubagents.length > 0) {
-            agentType = rootState.pendingSubagents.shift();
-            matched = true;
-          }
-          if (matched) {
-            addStoppedChild(rootState, sid);
-            rootState.sawChildStop = true;
-            rootState.lastBgAt = now;
-            if (totalSubagents(rootState) === 0 && !rootState.otherBg) {
-              rootState.pendingBg = false;
-            }
-            writeState(targetSid, rootState);
-            if (!isCanceled) {
-              batch.push({
-                session_id: targetSid,
-                cwd: rootState.project || proj,
-                turn: rootState.activeTurn,
-                app: 'antigravity',
-                hook_event_name: 'SubagentStop',
-                agent_type: agentType,
-              });
-            }
-          } else if (rootState.active) {
-            addStoppedChild(rootState, sid);
-            writeState(targetSid, rootState);
-          }
-        });
+      if (waiting(state)) {
+        return withOwnerState(session, sid, state, (child, publish) => {
+          mergeIdentity(child, state);
+          child.active = true;
+          child.waitingBg = true;
+          return publish(child);
+        }) !== false;
       }
-      state.active = false;
-      state.waitingBg = false;
-      state.pendingBg = false;
-      state.otherBg = false;
-      state.stoppedForParent = true;
-      writeState(sid, state);
-      return batch.length > 0 ? appendEvents(batch, opts) : true;
+      if (targetSid) {
+        if (!isSafePropKey(sid) || targetSid === sid) return true;
+        const observed = session.observeRoot(targetSid);
+        if (!observed) return true;
+        if (readFailed(observed)) return false;
+        const settlement = withOwnerState(session, targetSid, observed, (root, publish) => {
+          // An initially missing or legacy child can have acquired an explicit
+          // binding even before the first root read. Do not adopt it retroactively.
+          if (!state.parentOwnerGen && !state.parentRegistrationId) {
+            const current = readState(sid);
+            if (!current) return;
+            if (readFailed(current)) return false;
+            if (!sameOwner(current, state) || current.parentOwnerGen || current.parentRegistrationId) return;
+          }
+          const child = selectChild(root, observed, sid, state);
+          if (child === false) return;
+          if (child) return stageSettlement(root, publish, false, root.activeTurn, child);
+          if (!root.active) return;
+          // An early Stop without a registration leaves a same-turn tombstone.
+          addStoppedChild(root, sid);
+          return publish(root) && { owner: root, targets: [] };
+        });
+        if (!settlement) return settlement !== false;
+        const child = settlement.targets[0];
+        if (child) {
+          const batch = isCanceled ? [] : [{
+            session_id: targetSid, cwd: settlement.owner.project || proj, turnV1: settlement.turn,
+            app: 'antigravity', hook_event_name: 'SubagentStop', agent_type: childEntryType(child),
+          }];
+          const delivered = deliverSettlement(session, targetSid, settlement, batch, opts);
+          if (!delivered) return delivered !== false;
+        }
+        bindChild(state, targetSid, settlement.owner, child);
+      }
+      withOwnerState(session, sid, state, (child, publish) => {
+        mergeIdentity(child, state);
+        child.active = false;
+        child.waitingBg = false;
+        child.pendingBg = false;
+        child.otherBg = false;
+        child.stoppedForParent = true;
+        return publish(child);
+      });
+      return true;
     }
 
-    return withStateLock(sid, () => {
-      const cur = readState(sid);
-      mergeIdentity(cur, state);
-      // Ignore a late terminal event before it can clear a newer turn's background work.
-      if (turn && cur.finishedTurns.includes(turn)) return true;
-      if (turn && cur.activeTurn && turn !== cur.activeTurn) return true;
-      if (!turn && sid && cur.finished && !cur.active && !isCanceled && !isError) return true;
-      base.turn = turn || cur.activeTurn;
+    return withStateLock(sid, locked => {
+      const settlement = withLatestState(session, sid, (latest, publish) => {
+        // A cold Stop can complete an absent owner, never a prompt published
+        // during lock acquisition. This also fences unnumbered waits/errors.
+        if (latest.stopClaim) return;
+        if (latest.finished && !latest.active && totalSubagents(latest)) {
+          // Recovering the terminal receipt may have just closed this exact
+          // generation, leaving a previously foreign child lease to drain.
+          if (!sameOwner(latest, state) && !(state.ownerGen && state.ownerGen === latest.ownerGen && sameTurn(latest, state))) return;
+          if ((turn && turn !== latest.activeTurn) || waiting(latest)) return;
+          // Recover a failed/expired child lease without repeating the parent.
+          return stageSettlement(latest, publish, false, latest.activeTurn);
+        }
+        if (!sameOwner(latest, state) || staleTurn(latest, turn)) return;
+        if (!turn && sid && latest.finished && !latest.active && !isCanceled && !isError) return;
+        mergeIdentity(latest, state);
+        if (!waiting(latest)) return stageSettlement(latest, publish, true, turn || latest.activeTurn);
+        latest.active = true;
+        latest.activeTurn = turn || latest.activeTurn;
+        latest.waitingBg = true;
+        latest.project = latest.project || proj;
+        return publish(latest);
+      });
+      if (!settlement || settlement === true) return settlement !== false;
+      base.turnV1 = settlement.turn;
 
-      const curBgFresh = !cur.lastBgAt || (now - cur.lastBgAt < BG_WAIT_TTL_MS);
-      // Proto3 protojson may omit fullyIdle when false; fall back to pendingBg / remaining active children.
-      // An explicit fullyIdle === true always completes so the pet never gets stuck.
-      const inferredWaiting = !hasExplicitFullyIdle && curBgFresh && (
-        cur.pendingBg || (cur.sawChildStop && totalSubagents(cur) > 0)
-      );
-      if (!isCanceled && !isError && (event.fullyIdle === false || inferredWaiting)) {
-        cur.active = true;
-        cur.activeTurn = base.turn;
-        cur.waitingBg = true;
-        cur.project = cur.project || proj;
-        writeState(sid, cur);
-        return true;
-      }
-
-      const batch = isCanceled ? [] : allSubagentTypes(cur).map((agentType) => ({
+      const batch = isCanceled ? [] : settlement.targets.map(child => ({
         ...base,
         hook_event_name: 'SubagentStop',
-        agent_type: agentType,
+        agent_type: childEntryType(child),
       }));
+      if (!settlement.terminal) return deliverSettlement(session, sid, settlement, batch, opts, locked) !== false;
       if (isCanceled) {
         batch.push({ ...base, hook_event_name: 'TaskCanceled' });
       } else if (isError) {
@@ -1592,12 +2225,7 @@ function forward(event, exe, data) {
         batch.push(stopRec);
       }
 
-      // Persist completion only after delivery. Drop prompt, tools and child state.
-      if (!appendEvents(batch, opts)) return false;
-      const finishedTurns = cur.finishedTurns;
-      if (base.turn) finishedTurns.push(base.turn);
-      writeState(sid, { ...defaultState(), finished: true, finishedTurns: finishedTurns.slice(-MAX_FINISHED_TURNS) });
-      return true;
+      return deliverSettlement(session, sid, settlement, batch, opts, locked) !== false;
     });
   }
 
@@ -1663,13 +2291,14 @@ if (require.main === module) {
     }
     const decisionEvent = (cliEvent === 'PreToolUse' || eventName === 'PreToolUse') ? 'PreToolUse' : eventName;
     const out = responseFor(decisionEvent, event);
+    const session = stateSession();
     try {
-      forward(event || {}, defaultExe());
+      forward(event || {}, defaultExe(), undefined, session);
     } catch {
       // Never break Antigravity execution on hook bridge errors.
     }
     try {
-      cleanupOldStates();
+      session.cleanupOldStates();
     } catch {
       // Best-effort state cleanup outside lock critical sections.
     }
@@ -1681,11 +2310,11 @@ module.exports = {
   forward,
   mapTool,
   responseFor,
-  cleanupOldStates,
+  cleanupOldStates: now => stateSession().cleanupOldStates(now),
   stateFile,
   stateDir,
-  writeStateAtomic,
-  withStateLock,
+  writeStateAtomic: (file, obj, modified) => publishState(files.writePrivate, file, obj, modified),
+  withStateLock: (sid, fn) => stateSession().withStateLock(sid, fn),
   detectRole,
   SAFE_PRETOOL_NAMES,
   TRUSTED_MCP_SERVER,

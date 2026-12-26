@@ -5,9 +5,11 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows;
@@ -71,7 +73,9 @@ namespace FireflyPet
                 }
                 else if (args[i] == "--quit") return Quit();
             }
-            Directory.CreateDirectory(DataDir);
+            try { CheckedFile.EnsureDirectory(DataDir); }
+            catch (IOException) { return hook ? 0 : 1; }
+            catch (UnauthorizedAccessException) { return hook ? 0 : 1; }
             if (hook) return Hook.Run();
             if (watch) return Watcher.Run();
             return RunPet(demo);
@@ -97,14 +101,195 @@ namespace FireflyPet
         public static string InstalledExe { get { return System.IO.Path.Combine(DataDir, "app", "FireflyPet.exe"); } }
 
         const string SyncMutexName = @"Local\FireflyClaudePetSync";
+        const string DefaultSprite = "firefly-spritesheet.png";
+        internal const int SpriteCellWidth = 192, SpriteCellHeight = 208;
+        internal const int SpriteByteLimit = 32 * 1024 * 1024;
+
+        // Check the same bounded PNG stream before installation, launch and WPF decoding.
+        static class SpritePng
+        {
+            static readonly byte[] Signature = { 137, 80, 78, 71, 13, 10, 26, 10 };
+            static readonly uint[] Crc = new uint[256];
+
+            static SpritePng()
+            {
+                for (uint i = 0; i < Crc.Length; ++i)
+                {
+                    uint value = i;
+                    for (int bit = 0; bit < 8; ++bit)
+                        value = (value >> 1) ^ ((value & 1) != 0 ? 0xedb88320u : 0u);
+                    Crc[i] = value;
+                }
+            }
+
+            static uint Word(byte[] data, int i)
+            {
+                return ((uint)data[i] << 24) | ((uint)data[i + 1] << 16) | ((uint)data[i + 2] << 8) | data[i + 3];
+            }
+
+            static bool DepthAllowed(int color, int depth)
+            {
+                if (color == 0 || color == 3)
+                    return depth == 1 || depth == 2 || depth == 4 || depth == 8 || (color == 0 && depth == 16);
+                return (color == 2 || color == 4 || color == 6) && (depth == 8 || depth == 16);
+            }
+
+            const int MaxFilteredBytes = 64 * 1024 * 1024;
+            // Start column, start row, column step, row step. The first entry
+            // is the single non-interlaced pass, the remaining seven are Adam7.
+            static readonly int[,] Passes = {
+                { 0, 0, 1, 1 }, { 0, 0, 8, 8 }, { 4, 0, 8, 8 }, { 0, 4, 4, 8 },
+                { 2, 0, 4, 4 }, { 0, 2, 2, 4 }, { 1, 0, 2, 2 }, { 0, 1, 1, 2 }
+            };
+
+            // DeflateStream can read ahead and treats physical EOF as success.
+            // Supply the last raw byte separately so even one surplus byte is
+            // detectable, and require the end marker before another read.
+            sealed class DeflateInput : MemoryStream
+            {
+                internal DeflateInput(byte[] data, int size) : base(data, 2, size - 6, false) { }
+
+                public override int Read(byte[] buffer, int offset, int count)
+                {
+                    if (count == 0) return 0;
+                    int left = (int)(Length - Position);
+                    if (left == 0) throw new InvalidDataException("Incomplete PNG deflate stream");
+                    return base.Read(buffer, offset, Math.Min(count, left == 1 ? 1 : left - 1));
+                }
+            }
+
+            static bool ValidImage(byte[] data, int size, int width, int height, int bits, int interlace)
+            {
+                if (size < 8) return false;
+                int header = (data[0] << 8) | data[1];
+                if ((header & 0x0f20) != 0x0800 || header >= 0x8000 || header % 31 != 0) return false;
+                int last = interlace == 0 ? 0 : 7, total = 0;
+                var strides = new int[last + 1];
+                var lengths = new int[last + 1];
+                for (int p = interlace; p <= last; ++p)
+                {
+                    // Minimum sheet dimensions ensure every pass has at least one pixel.
+                    int columns = 1 + (width - 1 - Passes[p, 0]) / Passes[p, 2];
+                    int rows = 1 + (height - 1 - Passes[p, 1]) / Passes[p, 3];
+                    long stride = 1 + ((long)columns * bits + 7) / 8;
+                    if (stride > (MaxFilteredBytes - total) / rows) return false;
+                    strides[p] = (int)stride;
+                    lengths[p] = rows * strides[p];
+                    total += lengths[p];
+                }
+
+                try
+                {
+                    using (var input = new DeflateInput(data, size))
+                    using (var inflate = new DeflateStream(input, CompressionMode.Decompress))
+                    {
+                        var buffer = new byte[16384];
+                        uint a = 1, b = 0;
+                        for (int p = interlace; p <= last; ++p)
+                        {
+                            int filter = 0;
+                            for (int left = lengths[p]; left > 0; )
+                            {
+                                int n = inflate.Read(buffer, 0, Math.Min(left, buffer.Length));
+                                if (n == 0) return false;
+                                for (; filter < n; filter += strides[p])
+                                    if (buffer[filter] > 4) return false;
+                                filter -= n;
+                                left -= n;
+                                // Reduce Adler-32 often enough to keep both sums within UInt32.
+                                for (int i = 0; i < n; )
+                                {
+                                    int end = Math.Min(n, i + 4096);
+                                    while (i < end) { a += buffer[i++]; b += a; }
+                                    a %= 65521;
+                                    b %= 65521;
+                                }
+                            }
+                        }
+                        return inflate.ReadByte() == -1 && input.Position == input.Length &&
+                            ((b << 16) | a) == Word(data, size - 4);
+                    }
+                }
+                catch (InvalidDataException) { return false; }
+                catch (IOException) { return false; }
+            }
+
+            internal static bool Valid(byte[] data)
+            {
+                if (data == null || data.Length < 33 || !data.Take(8).SequenceEqual(Signature)) return false;
+                uint width = Word(data, 16), height = Word(data, 20);
+                int depth = data[24], color = data[25], interlace = data[28], compressed = 0;
+                bool palette = false, image = false, ended = false;
+                for (int pos = 8; pos <= data.Length - 12; )
+                {
+                    uint length = Word(data, pos);
+                    if (length > data.Length - pos - 12) return false;
+                    int end = pos + 8 + (int)length;
+                    for (int i = pos + 4; i < pos + 8; ++i)
+                        if ((data[i] | 32) < 'a' || (data[i] | 32) > 'z') return false;
+                    if ((data[pos + 6] & 32) != 0) return false;
+                    uint crc = uint.MaxValue;
+                    for (int i = pos + 4; i < end; ++i) crc = Crc[(crc ^ data[i]) & 255] ^ (crc >> 8);
+                    if (~crc != Word(data, end)) return false;
+                    uint type = Word(data, pos + 4);
+                    if (pos == 8)
+                    {
+                        if (type != 0x49484452 || length != 13 || width < SpriteCellWidth * 8 ||
+                            height < SpriteCellHeight * 11 || width > int.MaxValue || height > int.MaxValue ||
+                            !DepthAllowed(color, depth) || data[26] != 0 || data[27] != 0 || data[28] > 1) return false;
+                    }
+                    else if (type == 0x504c5445) // PLTE
+                    {
+                        if (palette || image || color == 0 || color == 4 || length == 0 || length > 768 ||
+                            length % 3 != 0 || (color == 3 && length / 3 > (1 << depth))) return false;
+                        palette = true;
+                    }
+                    else if (type == 0x49444154) // IDAT
+                    {
+                        if (ended || (color == 3 && !palette)) return false;
+                        image = true;
+                        // Compact verified IDATs in the private file buffer, behind the read position.
+                        Buffer.BlockCopy(data, pos + 8, data, compressed, (int)length);
+                        compressed += (int)length;
+                    }
+                    else if (type == 0x49454e44) // IEND
+                    {
+                        int channels = color == 6 ? 4 : color == 2 ? 3 : color == 4 ? 2 : 1;
+                        return length == 0 && end + 4 == data.Length &&
+                            ValidImage(data, compressed, (int)width, (int)height, channels * depth, interlace);
+                    }
+                    else
+                    {
+                        if ((data[pos + 4] & 32) == 0) return false; // unknown critical chunk, including a second IHDR
+                        if (image) ended = true;
+                    }
+                    pos = end + 4;
+                }
+                return false;
+            }
+        }
+
+        internal static bool ValidSprite(FileStream file)
+        {
+            if (file.Length <= 0 || file.Length > SpriteByteLimit) return false;
+            file.Position = 0;
+            byte[] data = CheckedFile.ReadBounded(file, SpriteByteLimit);
+            file.Position = 0;
+            return SpritePng.Valid(data);
+        }
 
         // 把插件里的 exe 和素材同步到 ~/.claude/firefly-pet/app。
-        // 正在运行的 exe 不能覆盖但可以改名，所以先挪成 .old 再复制，旧进程不受影响，下次启动就是新版。
         public static void SyncInstall()
         {
             string self = System.Reflection.Assembly.GetExecutingAssembly().Location;
+            SyncInstallFrom(self, System.IO.Path.Combine(System.IO.Path.GetDirectoryName(self), "assets"));
+        }
+
+        internal static void SyncInstallFrom(string self, string srcAssets)
+        {
+            if (string.IsNullOrEmpty(DataDir)) return;
             string dst = InstalledExe, dstDir = System.IO.Path.GetDirectoryName(dst);
-            if (string.Equals(System.IO.Path.GetFullPath(self), System.IO.Path.GetFullPath(dst), StringComparison.OrdinalIgnoreCase)) return;
+            string assets = System.IO.Path.Combine(dstDir, "assets");
             using (var m = new Mutex(false, SyncMutexName))
             {
                 bool locked = false;
@@ -113,34 +298,124 @@ namespace FireflyPet
                     try { locked = m.WaitOne(2000); }
                     catch (AbandonedMutexException) { locked = true; }
                     if (!locked) return;
-                    if (File.Exists(dst))
+                    // 逐级核验 DataDir、app、assets，已有文件或目录联接均不能当作安装目录。
+                    using (CheckedFile.GuardDirectory(assets, true))
+                    using (CheckedFile.GuardDirectory(srcAssets, false))
+                    using (var source = CheckedFile.OpenForRead(self))
                     {
-                        var a = new FileInfo(dst);
-                        var b = new FileInfo(self);
-                        if (a.Length == b.Length && a.LastWriteTimeUtc == b.LastWriteTimeUtc) return;
-                        if (a.Length == b.Length && File.ReadAllBytes(dst).SequenceEqual(File.ReadAllBytes(self))) return;
+                        if (source.Length == 0) return;
+                        string previous = null;
+                        bool same = false;
+                        if (CheckedFile.ExistingRegular(dst))
+                        using (var installed = CheckedFile.OpenForInstallation(dst, false))
+                        {
+                            if (CheckedFile.Identity(installed) == CheckedFile.Identity(source)) return;
+                            DateTime a = CheckedFile.LastWriteUtc(installed), b = CheckedFile.LastWriteUtc(source);
+                            same = installed.Length == source.Length && a == b;
+                            if (!same && installed.Length == source.Length)
+                            {
+                                using (var sha = System.Security.Cryptography.SHA256.Create())
+                                    same = sha.ComputeHash(installed).SequenceEqual(sha.ComputeHash(source));
+                                source.Position = 0;
+                            }
+                            if (!same && (a - b).TotalSeconds > 2)
+                            {
+                                Log("安装目录里的版本更新，不用旧版覆盖（来自 " + self + "）");
+                                return;
+                            }
+                            previous = InstallationVersion(installed);
+                        }
+                        // 每次都检查必需的精灵表，失败则保留旧程序，下次同版本仍能修复。
+                        string sheet = System.IO.Path.Combine(assets, DefaultSprite);
+                        SyncAsset(System.IO.Path.Combine(srcAssets, DefaultSprite), sheet, true, same);
+                        using (var required = CheckedFile.OpenForRead(sheet))
+                        {
+                            if (!ValidSprite(required)) return;
+                            if (!same)
+                            {
+                                CleanOldBinaries();
+                                CheckedFile.WritePrivate(dst, stage => CheckedFile.CopyWithTime(source, stage), true,
+                                    stage => PublishInstalled(stage, dst, previous));
+                            }
+                        }
+                        foreach (string path in Directory.EnumerateFiles(srcAssets))
+                        {
+                            string target = System.IO.Path.Combine(assets, System.IO.Path.GetFileName(path));
+                            if (string.Equals(System.IO.Path.GetFileName(path), DefaultSprite, StringComparison.OrdinalIgnoreCase)) continue;
+                            try
+                            {
+                                SyncAsset(path, target, false, same);
+                            }
+                            catch (CheckedFile.UnsafeFileException) { } // 跳过危险素材，不影响其余文件
+                            catch (IOException e) { Log("跳过无法同步的素材 " + target + ": " + e.Message); }
+                            catch (UnauthorizedAccessException e) { Log("跳过无权限的素材 " + target + ": " + e.Message); }
+                        }
+                        if (!same) Log("已同步安装到 " + dstDir);
                     }
-                    // 插件升级后没重启的旧会话，hook 还在用旧插件目录里的 exe：安装目录里已经是更新的版本，就不要倒退回去
-                    if (File.Exists(dst) && ExeTime(dst) > ExeTime(self).AddSeconds(2))
-                    {
-                        Log("安装目录里的版本更新，不用旧版覆盖（来自 " + self + "）");
-                        return;
-                    }
-                    Directory.CreateDirectory(System.IO.Path.Combine(dstDir, "assets"));
-                    foreach (var o in Directory.GetFiles(dstDir, "FireflyPet.exe*.old")) { try { File.Delete(o); } catch { } }
-                    if (File.Exists(dst)) File.Move(dst, dst + "." + DateTime.Now.Ticks + ".old");
-                    File.Copy(self, dst);
-                    string srcAssets = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "assets");
-                    if (Directory.Exists(srcAssets))
-                        foreach (var f in Directory.GetFiles(srcAssets))
-                            File.Copy(f, System.IO.Path.Combine(dstDir, "assets", System.IO.Path.GetFileName(f)), true);
-                    Log("已同步安装到 " + dstDir);
                 }
+                catch (IOException e) { Log("同步安装失败: " + e.Message); }
+                catch (UnauthorizedAccessException e) { Log("同步安装失败: " + e.Message); }
                 finally
                 {
                     if (locked) { try { m.ReleaseMutex(); } catch { } }
                 }
             }
+        }
+
+        static void SyncAsset(string source, string target, bool required, bool sameVersion)
+        {
+            using (var file = CheckedFile.OpenForRead(source))
+            {
+                if ((required || source.EndsWith(".png", StringComparison.OrdinalIgnoreCase)) && !ValidSprite(file))
+                    throw new IOException("精灵表无效");
+                if (sameVersion && CheckedFile.ExistingRegular(target))
+                    using (var existing = CheckedFile.OpenForRead(target))
+                        if (existing.Length == file.Length && CheckedFile.LastWriteUtc(existing) == CheckedFile.LastWriteUtc(file))
+                        {
+                            using (var sha = System.Security.Cryptography.SHA256.Create())
+                                if (sha.ComputeHash(existing).SequenceEqual(sha.ComputeHash(file))) return;
+                            file.Position = 0;
+                        }
+                CheckedFile.WritePrivate(target, stage => CheckedFile.CopyWithTime(file, stage), true);
+            }
+        }
+
+        internal static string InstallationVersion(FileStream file)
+        {
+            return CheckedFile.Identity(file) + ":" + CheckedFile.LastWriteUtc(file).Ticks.ToString(CultureInfo.InvariantCulture)
+                + ":" + file.Length.ToString(CultureInfo.InvariantCulture);
+        }
+
+        internal static void PublishInstalled(FileStream stage, string dst, string previous)
+        {
+            if (previous == null) { CheckedFile.Publish(stage, dst); return; }
+            // 不以路径替换已验证的目标。只有通过版本复核的同一句柄才可移开。
+            using (var current = CheckedFile.OpenForInstallation(dst, true))
+            {
+                if (InstallationVersion(current) != previous ||
+                    (CheckedFile.LastWriteUtc(current) - CheckedFile.LastWriteUtc(stage)).TotalSeconds > 2)
+                    throw new IOException("安装文件已更换或更新");
+                string old = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(dst),
+                    "FireflyPet-" + Guid.NewGuid().ToString("N") + ".old");
+                CheckedFile.Publish(current, old);
+                CompleteInstallation(stage, dst, current);
+            }
+        }
+
+        internal static void CompleteInstallation(FileStream stage, string dst, FileStream displaced)
+        {
+            // Both publication and rollback refuse to replace a competing install.
+            try { CheckedFile.Publish(stage, dst); }
+            catch
+            {
+                try { CheckedFile.Publish(displaced, dst); }
+                catch (IOException) { } // A winner owns dst. Leave the old image for normal cleanup.
+                catch (UnauthorizedAccessException) { }
+                throw;
+            }
+            try { CheckedFile.Remove(displaced); }
+            catch (IOException) { } // Mapped images can remain until the next launch.
+            catch (UnauthorizedAccessException) { }
         }
 
         // 启动时记下自己 exe 的修改时间。插件升级后 SyncInstall 会把更新的 exe 放进安装目录（复制保留修改时间），
@@ -154,36 +429,89 @@ namespace FireflyPet
 
         public static bool NewerInstalled()
         {
-            try { return File.Exists(InstalledExe) && ExeTime(InstalledExe) > SelfTime.AddSeconds(2); } catch { return false; }
+            try { return ExeTime(InstalledExe) > SelfTime.AddSeconds(2) && SafeInstallation(); } catch { return false; }
+        }
+
+        internal static bool SafeInstallation()
+        {
+            try
+            {
+                using (var exe = CheckedFile.OpenForRead(InstalledExe))
+                using (var sprite = CheckedFile.OpenForRead(System.IO.Path.Combine(DataDir, "app", "assets", DefaultSprite)))
+                    return exe.Length > 0 && ValidSprite(sprite);
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
         }
 
         public static void LaunchPet()
         {
             if (Watcher.PetRunning()) return;
-            string exe = File.Exists(InstalledExe) ? InstalledExe : System.Reflection.Assembly.GetExecutingAssembly().Location;
-            Process.Start(new ProcessStartInfo(exe, "--data \"" + DataDir + "\"") { UseShellExecute = false });
+            string exe = SafeInstallation() ? InstalledExe : System.Reflection.Assembly.GetExecutingAssembly().Location;
+            StartChecked(exe, "--data \"" + DataDir + "\"");
+        }
+
+        internal static void StartChecked(string exe, string arguments)
+        {
+            using (CheckedFile.GuardDirectory(System.IO.Path.GetDirectoryName(exe), false))
+            using (CheckedFile.OpenForRead(exe))
+            using (Process.Start(new ProcessStartInfo(exe, arguments) { UseShellExecute = false })) { }
         }
 
         static void CleanOldBinaries()
         {
-            var dirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (!string.IsNullOrEmpty(AppDir)) dirs.Add(AppDir.TrimEnd('\\', '/'));
-            if (!string.IsNullOrEmpty(AppDomain.CurrentDomain.BaseDirectory))
-                dirs.Add(AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/'));
-            if (!string.IsNullOrEmpty(DataDir))
-                dirs.Add(System.IO.Path.Combine(DataDir, "app"));
-            foreach (string dir in dirs)
+            if (string.IsNullOrEmpty(DataDir)) return;
+            try
             {
-                try
+                // 只清理当前数据目录下的安装副本，不扫描插件或宿主进程目录。
+                string dir = System.IO.Path.GetDirectoryName(InstalledExe);
+                using (CheckedFile.GuardDirectory(dir, false))
+                foreach (string pattern in new[] { "FireflyPet.exe*.old", "FireflyPet-*.old" })
                 {
-                    if (!Directory.Exists(dir)) continue;
-                    foreach (string f in Directory.GetFiles(dir, "FireflyPet.exe*.old"))
+                    foreach (string f in Directory.GetFiles(dir, pattern, SearchOption.TopDirectoryOnly))
                     {
-                        try { File.Delete(f); } catch { }
+                        // .NET Framework 的三字符扩展名通配还可能匹配 .older。
+                        string name = System.IO.Path.GetFileName(f);
+                        if (!Regex.IsMatch(name, @"\AFireflyPet(?:\.exe\.(?:[0-9]+|v[0-9]+(?:\.[0-9]+){1,3})|-[0-9a-f]{32})\.old\z",
+                            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) continue;
+                        try { using (var old = CheckedFile.OpenForRemoval(f)) CheckedFile.Remove(old); }
+                        catch (IOException) { } // 旧进程未退出，留给下次启动
+                        catch (UnauthorizedAccessException) { }
                     }
                 }
-                catch { }
             }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        internal static CheckedFile.Stamp WritePid(string path)
+        {
+            try
+            {
+                byte[] bytes;
+                using (var process = Process.GetCurrentProcess())
+                    bytes = Encoding.ASCII.GetBytes(process.Id.ToString(CultureInfo.InvariantCulture));
+                CheckedFile.Stamp stamp = null;
+                CheckedFile.WritePrivate(path, stage =>
+                {
+                    stage.Write(bytes, 0, bytes.Length);
+                    stamp = new CheckedFile.Stamp(stage, bytes);
+                }, true);
+                return stamp;
+            }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+        }
+
+        internal static void RemovePid(string path, CheckedFile.Stamp stamp)
+        {
+            if (stamp == null) return;
+            try
+            {
+                using (var file = CheckedFile.OpenForRemoval(path)) CheckedFile.RemoveIfMatches(file, stamp);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
 
         // 单独成方法：守护模式不会因 JIT 编译 Main 而加载 WPF
@@ -196,31 +524,33 @@ namespace FireflyPet
                 if (!created) return 0;
                 CleanOldBinaries();
                 string pidFile = System.IO.Path.Combine(DataDir, "pet.pid");
-                try { File.WriteAllText(pidFile, Process.GetCurrentProcess().Id.ToString()); } catch { }
-
-                // 透明窗口用显卡渲染时，每帧要从显存读回再贴到桌面，这条路径在画萤火、气泡渐变、夜光时会漏非托管内存
-                // （实测每分钟 5～27MB）。窗口很小，软件渲染反而更省：不再泄漏，启动内存从约 160MB 降到约 80MB，CPU 也更低
-                RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
-                var app = new Application();
-                app.ShutdownMode = ShutdownMode.OnMainWindowClose;
-                app.DispatcherUnhandledException += (s, e) => { Log("未处理异常: " + e.Exception); e.Handled = true; };
-                var win = new PetWindow(demo);
-                var quit = new EventWaitHandle(false, EventResetMode.AutoReset, PetQuit);
-                new Thread(() =>
+                var pid = WritePid(pidFile);
+                try
                 {
-                    quit.WaitOne();
-                    Log("收到退出信号");
-                    win.Dispatcher.BeginInvoke(new Action(() => win.Close()));
-                }) { IsBackground = true }.Start();
-                app.Run(win);
-                GC.KeepAlive(quit);
-                try { File.Delete(pidFile); } catch { }
-                GC.KeepAlive(mutex);
+                    // 透明窗口用显卡渲染时，每帧要从显存读回再贴到桌面，这条路径在画萤火、气泡渐变、夜光时会漏非托管内存
+                    // （实测每分钟 5～27MB）。窗口很小，软件渲染反而更省：不再泄漏，启动内存从约 160MB 降到约 80MB，CPU 也更低
+                    RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
+                    var app = new Application();
+                    app.ShutdownMode = ShutdownMode.OnMainWindowClose;
+                    app.DispatcherUnhandledException += (s, e) => { Log("未处理异常: " + e.Exception); e.Handled = true; };
+                    var win = new PetWindow(demo);
+                    using (var quit = new EventWaitHandle(false, EventResetMode.AutoReset, PetQuit))
+                    {
+                        var wait = ThreadPool.RegisterWaitForSingleObject(quit, (state, timeout) =>
+                        {
+                            Log("收到退出信号");
+                            win.Dispatcher.BeginInvoke(new Action(() => win.Close()));
+                        }, null, Timeout.Infinite, true);
+                        try { app.Run(win); }
+                        finally { wait.Unregister(null); }
+                    }
+                }
+                finally { RemovePid(pidFile, pid); }
             }
             // 互斥量释放之后再启动新版，否则新进程会以为已经有一只在运行
             if (RestartExe != null)
             {
-                try { Process.Start(new ProcessStartInfo(RestartExe, "--data \"" + DataDir + "\"") { UseShellExecute = false }); }
+                try { StartChecked(RestartExe, "--data \"" + DataDir + "\""); }
                 catch (Exception e) { Log("换新版重启失败: " + e.Message); }
             }
             return 0;
@@ -233,12 +563,16 @@ namespace FireflyPet
                 string f = System.IO.Path.Combine(DataDir, "pet.log");
                 if (File.Exists(f) && new FileInfo(f).Length > 256 * 1024)
                 {
-                    string bak = f + ".1";
-                    try { if (File.Exists(bak)) File.Delete(bak); } catch { }
-                    try { File.Move(f, bak); }
-                    catch { try { File.Delete(f); } catch { } }
+                    using (var old = CheckedFile.OpenForRemoval(f))
+                        if (old.Length > 256 * 1024) CheckedFile.ReplaceRegular(old, f + ".1");
                 }
-                File.AppendAllText(f, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + msg + Environment.NewLine);
+                // 损坏档恢复也会写日志，不能通过日志链接改写备份。
+                using (var log = CheckedFile.OpenForAppend(f))
+                {
+                    byte[] bytes = Encoding.UTF8.GetBytes(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + msg + Environment.NewLine);
+                    log.Seek(0, SeekOrigin.End);
+                    log.Write(bytes, 0, bytes.Length);
+                }
             }
             catch { }
         }
@@ -258,7 +592,7 @@ namespace FireflyPet
                 if (!created) return 0;
                 string cfgFile = System.IO.Path.Combine(Program.DataDir, "config.json");
                 bool was = false;
-                var quit = new EventWaitHandle(false, EventResetMode.AutoReset, Program.WatchQuit);
+                using (var quit = new EventWaitHandle(false, EventResetMode.AutoReset, Program.WatchQuit))
                 while (!Program.NewerInstalled())
                 {
                     bool up = AnyHostDesktopRunning();
@@ -274,7 +608,7 @@ namespace FireflyPet
             }
             // 插件升级带来了新版：自己退出，让新版接着守护
             Program.Log("守护进程发现新版，切换到 " + Program.InstalledExe);
-            try { Process.Start(new ProcessStartInfo(Program.InstalledExe, "--watch --data \"" + Program.DataDir + "\"") { UseShellExecute = false }); }
+            try { Program.StartChecked(Program.InstalledExe, "--watch --data \"" + Program.DataDir + "\""); }
             catch (Exception e) { Program.Log("守护进程换新版失败: " + e.Message); }
             return 0;
         }
@@ -475,9 +809,9 @@ namespace FireflyPet
             {
                 if (on)
                 {
-                    string exe = File.Exists(Program.InstalledExe) ? Program.InstalledExe : System.Reflection.Assembly.GetExecutingAssembly().Location;
+                    string exe = Program.SafeInstallation() ? Program.InstalledExe : System.Reflection.Assembly.GetExecutingAssembly().Location;
                     k.SetValue(Name, "\"" + exe + "\" --watch");
-                    Process.Start(new ProcessStartInfo(exe, "--watch") { UseShellExecute = false }); // 已在运行的话会自己退出
+                    Program.StartChecked(exe, "--watch"); // 已在运行的话会自己退出
                 }
                 else k.DeleteValue(Name, false);
             }

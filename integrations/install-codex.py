@@ -4,7 +4,8 @@ import os
 from pathlib import Path
 import shutil
 import sys
-import tempfile
+sys.dont_write_bytecode = True
+from _hook_files import publish_settings, read_snapshot
 
 EVENTS = (
     "SessionStart",
@@ -22,7 +23,7 @@ EVENTS = (
     "SessionEnd",
 )
 
-home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+home = Path(os.path.abspath(os.environ.get("CODEX_HOME") or Path.home() / ".codex"))
 config = home / "hooks.json"
 uninstall = "--uninstall" in sys.argv[1:]
 
@@ -34,7 +35,7 @@ if not uninstall:
 
 bridge = Path(__file__).with_name("codex-hook.cjs").resolve()
 command = f'node "{bridge.as_posix()}"'
-original = config.read_bytes() if config.exists() else None
+original_meta, original = read_snapshot(config)
 settings = json.loads(original.decode("utf-8-sig")) if original else {}
 
 if uninstall:
@@ -94,15 +95,5 @@ else:
         print("Already installed.")
         raise SystemExit(0)
 
-home.mkdir(parents=True, exist_ok=True)
-if original:
-    with tempfile.NamedTemporaryFile(dir=home, prefix="hooks.before-firefly-", suffix=".bak", delete=False) as backup:
-        backup.write(original)
-with tempfile.NamedTemporaryFile(dir=home, suffix=".tmp", delete=False, mode="w", encoding="utf-8") as temp:
-    json.dump(settings, temp, ensure_ascii=False, indent=2)
-    temp.write("\n")
-if (config.read_bytes() if config.exists() else None) != original:
-    Path(temp.name).unlink()
-    raise SystemExit("Hooks changed during installation. Retry.")
-os.replace(temp.name, config)
+publish_settings(config, settings, original_meta, original)
 print("Uninstalled FireflyPet Codex hooks." if uninstall else "Installed FireflyPet Codex hooks.")

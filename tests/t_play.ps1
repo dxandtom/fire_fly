@@ -88,9 +88,11 @@ Check '文件不存在返回 0' (($ctx.Invoke($null, @("$Dir\none.jsonl"))) -eq 
 
 Check '百分比：100K/200K=50%，250K 按 1M 算=25%' (($pct.Invoke($null, @([long]100000))) -eq 50 -and ($pct.Invoke($null, @([long]250000))) -eq 25) ''
 
-$real = Get-ChildItem "$env:USERPROFILE\.claude\projects" -Recurse -Filter *.jsonl -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 10 | Where-Object { Select-String -Path $_.FullName -Pattern '"(input_tokens|cache_read_input_tokens)"\s*:\s*[1-9]' -Quiet } | Select-Object -First 1
-
-if ($real) { $n = $ctx.Invoke($null, @($real.FullName)); Check ("真实会话记录读得出用量（{0} tokens，只读数字）" -f $n) ($n -gt 0) '' }
+$sample = [IO.Path]::Combine($Dir, 'claude-main.jsonl')
+$reply = '{"type":"assistant","isSidechain":false,"message":{"role":"assistant","model":"claude-sonnet-4-5","content":[{"type":"text","text":"完成"}],"usage":{"input_tokens":12,"cache_creation_input_tokens":64,"cache_read_input_tokens":1024,"output_tokens":20}}}'
+[IO.File]::WriteAllLines($sample, [string[]]@($a1, $u, $reply, $side, '{"type":"summary","summary":"done"}'))
+$n = $ctx.Invoke($null, [object[]]@([string]$sample))
+Check '临时 Claude 记录取最新主线完整用量，忽略子代理和摘要' ($n -eq 1120) $n
 
 
 
@@ -104,7 +106,17 @@ function F($n) { $pw.GetField($n, $BF).GetValue($w) }
 
 function SetF($n, $v) { $pw.GetField($n, $BF).SetValue($w, $v) }
 
-function M($n, $a) { $pw.GetMethod($n, $BF).Invoke($w, $a) }
+function M($n, [object[]]$a) {
+  # PowerShell 5.1 反射调用需逐项解包，按下标赋值保留数组参数和空值。
+  $raw = $null
+  if ($null -ne $a) {
+    $raw = [object[]]::new($a.Length)
+    for ($idx = 0; $idx -lt $a.Length; $idx++) {
+      if ($null -ne $a[$idx]) { $raw[$idx] = $a[$idx].PSObject.BaseObject }
+    }
+  }
+  $pw.GetMethod($n, $BF).Invoke($w, $raw)
+}
 
 function Bubble { (F 'bubbleText').Text }
 
@@ -120,7 +132,7 @@ function Ev($ev, $extra) {
 
   foreach ($k in $extra.Keys) { $e[$k] = $extra[$k] }
 
-  M 'Apply' @($e.PSObject.BaseObject, $ms, $true)
+  M 'Apply' @($e, $ms, $true)
 
 }
 
@@ -200,9 +212,16 @@ Ev 'UserPromptSubmit' @{}; Ev 'Stop' @{}
 
 Check '用到 85%：排队提醒' ($null -ne (F 'ctxWarnSession')) ''
 
-SetF 'ctxWarnAt' ([datetime]::MinValue); SetF 'bubbleSticky' $false; M 'CheckCtxWarn' $null
+function Expire-PlayBubble {
+  SetF 'bubbleSticky' $false; SetF 'bubbleHover' $false
+  SetF 'bubbleUntil' ([datetime]::MinValue); M 'ClearBubbleQueue' $null
+}
+# 模拟等待 6 秒，先让完成提示读完，再检查延迟的上下文提醒。
+Expire-PlayBubble
+$deliveredOwner = F 'ctxWarnSession'
+SetF 'ctxWarnAt' ([datetime]::Now.AddSeconds(-1)); M 'CheckCtxWarn' $null
 
-Check '提醒说出来了' ((Bubble) -like '*上下文已经用了 85%*') (Bubble)
+Check '完成气泡到期后显示 85% 提醒，标记已送达并清空定时' ((Bubble) -like '*上下文已经用了 85%*' -and $null -eq (F 'ctxWarnSession') -and (F 'ctxWarnAt') -eq [datetime]::MinValue -and $deliveredOwner.CtxWarned) (Bubble)
 
 Ev 'UserPromptSubmit' @{}; Ev 'Stop' @{}
 
@@ -217,6 +236,43 @@ $cfg.CtxBar = $false; Ev 'UserPromptSubmit' @{}; Ev 'Stop' @{}
 Check '关掉提醒后用到 85% 也不提醒' ($null -eq (F 'ctxWarnSession')) ''
 
 $cfg.CtxBar = $true
+
+# R200-002 每个用例都先由真实结果排队，防止无提醒时误判通过。
+$warnSessions = F 'sessions'
+$warnOwner = $warnSessions['S1']
+function Set-PlayWarning {
+  M 'ApplyCtxResult' @($warnOwner, [int]$warnOwner.CtxGen, [int]$warnOwner.CtxSeq, [long]170000, [long]200000, $true)
+  Check '未送达的告警可重新排队，绑定当前会话代次' (-not $warnOwner.CtxWarned -and (F 'ctxWarnSession') -eq $warnOwner -and (F 'ctxWarnGen') -eq $warnOwner.CtxGen -and (F 'ctxWarnAt') -gt [datetime]::Now) ''
+}
+foreach ($source in 'compact', 'clear', 'resume', 'startup') {
+  Set-PlayWarning
+  $oldSeq = [int]$warnOwner.CtxSeq
+  $oldGen = [int]$warnOwner.CtxGen
+  Ev 'SessionStart' @{ source = $source }
+  M 'ApplyCtxResult' @($warnOwner, $oldGen, $oldSeq, [long]190000, [long]200000, $true)
+  Check "$source 撤销旧告警并拒绝在途结果" ($warnOwner.CtxSeq -gt $oldSeq -and $warnOwner.CtxTokens -ne 190000 -and $null -eq (F 'ctxWarnSession') -and (F 'ctxWarnAt') -eq [datetime]::MinValue) ''
+}
+foreach ($reason in 'disabled', 'generation', 'empty', 'below80', 'removed') {
+  Set-PlayWarning
+  switch ($reason) {
+    'disabled' { $cfg.CtxBar = $false }
+    'generation' { $warnOwner.CtxGen++ }
+    'empty' { $warnOwner.CtxTokens = 0 }
+    'below80' { M 'ApplyCtxResult' @($warnOwner, [int]$warnOwner.CtxGen, [int]$warnOwner.CtxSeq, [long]150000, [long]200000, $true) }
+    'removed' { [void]$warnSessions.Remove('S1') }
+  }
+  Expire-PlayBubble
+  if ($null -ne (F 'ctxWarnSession')) { SetF 'ctxWarnAt' ([datetime]::Now.AddSeconds(-1)) }
+  M 'CheckCtxWarn' $null
+  Check "告警过期校验 $reason 静默撤销" ($null -eq (F 'ctxWarnSession') -and (F 'bubbleUntil') -eq [datetime]::MinValue -and $pw.GetField('bubbleQueue', $BF).GetValue($w).Count -eq 0) (Bubble)
+  $cfg.CtxBar = $true; $warnSessions['S1'] = $warnOwner
+}
+Set-PlayWarning
+Ev 'Stop' @{}
+SetF 'ctxWarnAt' ([datetime]::Now.AddSeconds(-1)); M 'CheckCtxWarn' $null
+Check '关键气泡未到期时告警仍绑定会话，可继续撤销' ((F 'ctxWarnSession') -eq $warnOwner -and (F 'activeTag').Status -eq '待验收') (Bubble)
+Ev 'SessionEnd' @{}
+Check '会话结束立即撤销告警' (-not $warnSessions.ContainsKey('S1') -and $null -eq (F 'ctxWarnSession') -and (F 'ctxWarnAt') -eq [datetime]::MinValue) ''
 
 "  3d) 扔光球"
 
@@ -254,11 +310,22 @@ Check '25 秒没接到就收回' (-not (F 'ballOn')) ''
 
 "  3e) 接萤火小游戏"
 
+Expire-PlayBubble
+Ev 'SessionStart' @{ source = 'startup' }; Ev 'UserPromptSubmit' @{}; Ev 'Stop' @{}
+$doneUntil = F 'bubbleUntil'
+$doneText = Bubble
+Ev 'PreToolUse' @{ sid = 'other'; tool = 'Read'; detail = 'background.cs' }
+Check '开局前 5 秒完成保护仍挡住后台工具动态' ((F 'activeTag').Status -eq '待验收' -and $doneUntil -gt [datetime]::Now -and (Bubble) -eq $doneText) (Bubble)
 M 'StartGame' $null
 
-Check '开局' ((F 'gameOn') -and (Bubble) -like '*接萤火*') ''
+Check '完成保护期内主动开局立即显示准备提示' ((F 'gameOn') -and (Bubble) -like '*接萤火*准备*') (Bubble)
 
-SetF 'gameStart' ([double]((F 'clock').Elapsed.TotalMilliseconds - 1000)); SetF 'nextMote' ([double]0)
+SetF 'gameStart' ([double]((F 'clock').Elapsed.TotalMilliseconds - 1000)); SetF 'nextMote' ([double]1e12)
+M 'UpdateGame' @([double]0)
+Check '准备文案中的 bug 不阻挡第一秒计时' ((Bubble) -like '0 分 · 还剩 * 秒') (Bubble)
+$firstSec = F 'lastGameSec'
+SetF 'gameStart' ([double]((F 'gameStart') - 1000)); M 'UpdateGame' @([double]0)
+Check '下一秒立即更新倒计时' ((F 'lastGameSec') -lt $firstSec -and (Bubble) -eq "0 分 · 还剩 $(F 'lastGameSec') 秒") (Bubble)
 
 $motes = $pw.GetField('motes', $BF).GetValue($w)
 
@@ -270,7 +337,7 @@ function SpawnAt($bug) {
 
   $mt.GetField('X').SetValue($m, $w.Left + $w.Width / 2)
 
-  $mt.GetField('Y').SetValue($m, $w.Top + 70 + (F 'spriteH') * 0.5)
+  $mt.GetField('Y').SetValue($m, $w.Top + $pw.GetField('BubbleArea', $S).GetRawConstantValue() + (F 'spriteH') * 0.5)
 
   $mt.GetField('Bug').SetValue($m, $bug)
 
@@ -280,11 +347,23 @@ function SpawnAt($bug) {
 
 SpawnAt $false; SpawnAt $false; SpawnAt $false
 
-Check '接到 3 颗金色 = 3 分' ((F 'gameScore') -eq 3 -and (Bubble) -like '3 分*') (Bubble)
+Check '连续接到 3 颗金色立刻显示 3 分及倒计时' ((F 'gameScore') -eq 3 -and (Bubble) -like '3 分 · 还剩 * 秒') (Bubble)
+
+foreach ($notice in 'StopFailure', 'Stop') {
+  Ev $notice @{ sid = "game-$notice" }
+  $noticeText = Bubble
+  $expected = if ($notice -eq 'StopFailure') { '出错了' } else { '待验收' }
+  $beforeTick = F 'lastGameSec'
+  SetF 'gameStart' ([double]((F 'gameStart') - 1000)); M 'UpdateGame' @([double]0)
+  Check "$notice 立即显示，下一秒自动计分不能覆盖" ((F 'lastGameSec') -lt $beforeTick -and -not (F 'bubbleIsGame') -and (F 'activeTag').Status -eq $expected -and (Bubble) -eq $noticeText) (Bubble)
+  Expire-PlayBubble
+  SetF 'gameStart' ([double]((F 'gameStart') - 1000)); M 'UpdateGame' @([double]0)
+  Check "$notice 到期后自动恢复计分" ((F 'bubbleIsGame') -and (Bubble) -like '3 分 · 还剩 * 秒') (Bubble)
+}
 
 SpawnAt $true
 
-Check '接到 bug -2 = 1 分' ((F 'gameScore') -eq 1 -and (Bubble) -like '*bug*') (Bubble)
+Check '接到 bug 扣 2 分立即显示剩余 1 分' ((F 'gameScore') -eq 1 -and (Bubble) -like '*bug*1 分 · 还剩 * 秒') (Bubble)
 
 SetF 'nextMote' ([double]0); M 'UpdateGame' @([double]0)
 
@@ -292,12 +371,49 @@ Check '没接到的继续往下落' ($motes.Count -ge 1) ''
 
 SetF 'gameStart' ([double]((F 'clock').Elapsed.TotalMilliseconds - 31000)); M 'UpdateGame' @([double]0)
 
-Check '30 秒到：结束，记最高分，萤火全收回' ((-not (F 'gameOn')) -and $st.GameBest -eq 1 -and $motes.Count -eq 0 -and (Bubble) -like '*新纪录*') (Bubble)
+Check '30 秒到立即结算，记最高分，萤火全收回' ((-not (F 'gameOn')) -and $st.GameBest -eq 1 -and $motes.Count -eq 0 -and (Bubble) -like '时间到*1 分*新纪录*') (Bubble)
 
 $pool = (F 'motePool').Count + (F 'bugPool').Count
 
 Check ("小窗口放回池子复用（{0} 个）" -f $pool) ($pool -ge 1 -and $pool -le 10) ''
 
+foreach ($notice in 'Stop', 'StopFailure') {
+  Expire-PlayBubble
+  M 'StartGame' $null
+  SetF 'gameStart' ([double]((F 'clock').Elapsed.TotalMilliseconds - 29000))
+  SetF 'nextMote' ([double]1e12); M 'UpdateGame' @([double]0)
+  Ev $notice @{ sid = "end-$notice" }
+  $noticeText = Bubble
+  $noticeUntil = F 'bubbleUntil'
+  $expected = if ($notice -eq 'Stop') { '待验收' } else { '出错了' }
+  SetF 'gameStart' ([double]((F 'clock').Elapsed.TotalMilliseconds - 31000)); M 'UpdateGame' @([double]0)
+  Check "最后一秒 $notice 不被自动结算覆盖" (-not (F 'gameOn') -and (F 'activeTag').Status -eq $expected -and (Bubble) -eq $noticeText -and (F 'bubbleUntil') -eq $noticeUntil) (Bubble)
+  M 'AdvanceBubbleQueue' @($noticeUntil.AddSeconds(1))
+  Check "$notice 展示完毕后补发结算" ((Bubble) -like '时间到*0 分*') (Bubble)
+}
+
+Expire-PlayBubble
+$growthType = $asm.GetType('FireflyPet.Growth')
+$nextLevel = [int]((F 'curLevel') + 1)
+$st.Xp = [long]$growthType.GetMethod('TotalXp', $S).Invoke($null, @($nextLevel)) - 1
+M 'StartGame' $null
+SetF 'gameScore' ([int]3)
+SetF 'gameStart' ([double]((F 'clock').Elapsed.TotalMilliseconds - 31000)); M 'UpdateGame' @([double]0)
+Check '自动结算发奖升级时先显示升级' ((F 'curLevel') -eq $nextLevel -and (Bubble) -like '*升级啦*') (Bubble)
+M 'AdvanceBubbleQueue' @([datetime]::Now.AddSeconds(10))
+Check '升级到期后仍展示得分' ((Bubble) -like '时间到*3 分*') (Bubble)
+
+# 显式旧轮结束后，新轮没有 turn 也必须拒绝旧轮迟到回调。
+Ev 'UserPromptSubmit' @{ sid = 'mixed'; turn = 'A' }
+Ev 'Stop' @{ sid = 'mixed'; turn = 'A' }
+Ev 'UserPromptSubmit' @{ sid = 'mixed' }
+$mixed = (F 'sessions')['mixed']
+$currentTs = $mixed.StateTs
+Ev 'PreToolUse' @{ sid = 'mixed'; turn = 'A'; tool = 'Bash'; cwd = 'old-project' }
+Ev 'SessionEnd' @{ sid = 'mixed'; turn = 'A' }
+Check '无 turn 新轮拒绝已结算旧轮的工具和会话结束' ((F 'sessions')['mixed'] -eq $mixed -and $mixed.CurrentTurn -eq '' -and $mixed.StateTs -eq $currentTs -and $mixed.Project -eq 'demo' -and -not $mixed.LastTool -and -not (F 'endedSessions').ContainsKey('mixed')) ''
+Ev 'PreToolUse' @{ sid = 'mixed'; tool = 'Read' }
+Check '无 turn 的当前工具仍被接受' ($mixed.LastTool -eq 'Read') $mixed.LastTool
 
 
 "  3f) 经验上限与收尾"
@@ -308,7 +424,36 @@ Check ("玩耍经验每天最多 10（这次给了 {0}）" -f $got) ($st.TodayPl
 
 Check '再玩不加经验' ((M 'PlayXp' @(3)) -eq 0) ''
 
+Expire-PlayBubble
+Ev 'Notification' @{ sid = 'other'; ntype = 'permission_prompt'; msg = '请确认测试操作' }
 M 'ThrowBall' $null; M 'StartGame' $null
+Check '游戏仍保留常驻授权提示' ((F 'gameOn') -and (F 'bubbleSticky') -and (F 'stickySid') -eq 'other' -and (Bubble) -eq '请确认测试操作') (Bubble)
+$taskIds = @('queued-1','queued-2','queued-3')
+foreach ($taskId in $taskIds) { Ev 'StopFailure' @{ sid = $taskId; error = $taskId } }
+$noticeQueue = $pw.GetField('bubbleQueue', $BF).GetValue($w)
+Check '授权期间关键队列已满' ($noticeQueue.Count -eq 3) $noticeQueue.Count
+# 给结算留 1 XP 并恰好升级，连带的升级提示也不能挤掉任务。
+$st.TodayPlayXp = 9
+$nextLevel = [int]((F 'curLevel') + 1)
+$st.Xp = [long]$growthType.GetMethod('TotalXp', $S).Invoke($null, @($nextLevel)) - 1
+SetF 'gameScore' ([int]3)
+SetF 'gameStart' ([double]((F 'clock').Elapsed.TotalMilliseconds - 31000)); M 'UpdateGame' @([double]0)
+Check '自动结算不顶掉常驻授权' (-not (F 'gameOn') -and (F 'bubbleSticky') -and (Bubble) -eq '请确认测试操作') (Bubble)
+Check '满队列时自动结算进入独立待显槽' ($noticeQueue.Count -eq 3 -and (F 'pendingAutoGameText') -like '时间到*3 分*') ''
+Check '满队列时升级另存待播，不淘汰任务' ((F 'curLevel') -eq $nextLevel -and ((F 'announce') -join '|') -like '*升级啦*') ''
+Ev 'PreToolUse' @{ sid = 'other'; tool = 'Read' }
+foreach ($taskId in $taskIds) {
+  M 'AdvanceBubbleQueue' @([datetime]::Now.AddSeconds(15))
+  Check "按顺序完整展示关键通知 $taskId" ((F 'activeTag').Sid -eq $taskId -and (F 'activeTag').Status -eq '出错了' -and (Bubble) -like "*$taskId*") (Bubble)
+}
+M 'AdvanceBubbleQueue' @([datetime]::Now.AddSeconds(15))
+Check '三条通知读完后只补发一次自动结算' ($noticeQueue.Count -eq 0 -and (Bubble) -like '时间到*3 分*' -and $null -eq (F 'pendingAutoGameText')) (Bubble)
+M 'StartGame' $null
+Ev 'StopFailure' @{ sid = 'before-restart' }
+SetF 'gameStart' ([double]((F 'clock').Elapsed.TotalMilliseconds - 31000)); M 'UpdateGame' @([double]0)
+Check '再次自动结算仍待显' ((F 'pendingAutoGameText') -like '时间到*') ''
+M 'StartGame' $null
+Check '用户主动开新局清除上局待显结果' ($null -eq (F 'pendingAutoGameText') -and (Bubble) -like '*接萤火*准备*') (Bubble)
 
 $w.Hide()
 

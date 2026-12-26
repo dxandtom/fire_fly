@@ -81,7 +81,7 @@ namespace FireflyPet
             if (!stats.Accessories.Contains(lifeRecordedKind))
             {
                 stats.Accessories.Add(lifeRecordedKind);
-                statsDirty = true;
+                MarkStatsDirty();
             }
         }
 

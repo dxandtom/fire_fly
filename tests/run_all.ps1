@@ -11,12 +11,16 @@ $suites = New-Object System.Collections.ArrayList
 if (Test-Path (Join-Path $testsDir 't_integrations.js')) {
   [void]$suites.Add(@{ Name = 't_integrations.js'; Cmd = 'node'; Args = @((Join-Path $testsDir 't_integrations.js')) })
 }
+[void]$suites.Add(@{ Name = 't_event_bridge.js'; Cmd = 'node'; Args = @((Join-Path $testsDir 't_event_bridge.js')) })
 if (Test-Path (Join-Path $testsDir 't_hook.py')) {
   [void]$suites.Add(@{ Name = 't_hook.py'; Cmd = 'python'; Args = @((Join-Path $testsDir 't_hook.py')) })
 }
 $psTests = Get-ChildItem $testsDir -Filter 't_*.ps1' | Sort-Object Name
 foreach ($f in $psTests) {
   [void]$suites.Add(@{ Name = $f.Name; Cmd = 'powershell'; Args = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $f.FullName, '-Exe', $Exe) })
+}
+foreach ($name in 'pipeline_async.ps1', 'queue_trim.ps1') {
+  [void]$suites.Add(@{ Name = $name; Cmd = 'powershell'; Args = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $testsDir $name)) })
 }
 
 $totalSw = [Diagnostics.Stopwatch]::StartNew()
@@ -28,8 +32,14 @@ foreach ($s in $suites) {
   $sw = [Diagnostics.Stopwatch]::StartNew()
   Write-Host ""
   Write-Host ("--- [{0}] ---" -f $s.Name)
-  $out = & $s.Cmd @($s.Args) 2>&1
-  $code = $LASTEXITCODE
+  $suiteArgs = $s.Args
+  try {
+    $out = & $s.Cmd @suiteArgs 2>&1
+    $code = $LASTEXITCODE
+  } catch {
+    $out = $_.Exception.Message
+    $code = 1
+  }
   $sw.Stop()
   $ok = ($code -eq 0)
   if (-not $ok) { $failed++ }

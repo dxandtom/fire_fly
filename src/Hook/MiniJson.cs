@@ -21,10 +21,30 @@ namespace FireflyPet
             try { int i = 0; return Value(s, ref i) as Dictionary<string, object>; } catch { return null; }
         }
 
+        // A retained JSONL row must be a complete object. A valid prefix does
+        // not make an unparsed suffix safe to copy into the new queue.
+        internal static Dictionary<string, object> ParseLine(string s)
+        {
+            try
+            {
+                int i = 0;
+                var row = ReadValue(s, ref i, 100) as Dictionary<string, object>;
+                Ws(s, ref i);
+                return i == s.Length ? row : null;
+            }
+            catch { return null; }
+        }
+
         static void Ws(string s, ref int i) { while (i < s.Length && char.IsWhiteSpace(s[i])) i++; }
 
         static object Value(string s, ref int i)
         {
+            return ReadValue(s, ref i, int.MaxValue);
+        }
+
+        static object ReadValue(string s, ref int i, int remaining)
+        {
+            if (remaining <= 0) throw new FormatException();
             Ws(s, ref i);
             if (i >= s.Length) throw new FormatException();
             char c = s[i];
@@ -40,7 +60,7 @@ namespace FireflyPet
                     string k = Str(s, ref i);
                     Ws(s, ref i);
                     if (i >= s.Length || s[i++] != ':') throw new FormatException();
-                    d[k] = Value(s, ref i);
+                    d[k] = ReadValue(s, ref i, remaining - 1);
                     Ws(s, ref i);
                     if (i >= s.Length) throw new FormatException();
                     char n = s[i++];
@@ -56,7 +76,7 @@ namespace FireflyPet
                 if (s[i] == ']') { i++; return l; }
                 while (true)
                 {
-                    l.Add(Value(s, ref i));
+                    l.Add(ReadValue(s, ref i, remaining - 1));
                     Ws(s, ref i);
                     if (i >= s.Length) throw new FormatException();
                     char n = s[i++];

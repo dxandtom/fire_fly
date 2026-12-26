@@ -4,7 +4,10 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 using System.Web.Script.Serialization;
 using System.Windows.Media;
 
@@ -60,9 +63,482 @@ namespace FireflyPet
 
     // ---------------------------------------------------------------- 持久化
 
+    // 按需申请读、写、删除权限。检查与操作针对同一个不跟随重解析点的文件句柄。
+    static class CheckedFile
+    {
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+        static extern SafeFileHandle CreateFileW(string name, uint access, FileShare share,
+            IntPtr security, uint disposition, uint flags, IntPtr template);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool SetFileInformationByHandle(SafeFileHandle file, int kind, ref int data, uint size);
+
+        [DllImport("kernel32.dll", EntryPoint = "SetFileInformationByHandle", ExactSpelling = true, SetLastError = true)]
+        static extern bool RenameByHandle(SafeFileHandle file, int kind, [In] byte[] data, uint size);
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct FileInfoByHandle
+        {
+            public uint Attributes, CreatedLow, CreatedHigh, AccessLow, AccessHigh, WrittenLow, WrittenHigh;
+            public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInfoByHandle info);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool SetFileTime(SafeFileHandle file, IntPtr creation, IntPtr access, ref long written);
+
+        internal sealed class UnsafeFileException : IOException
+        {
+            internal UnsafeFileException() : this(true) { }
+            internal UnsafeFileException(bool writable)
+                : base("拒绝重解析点、目录或多链接" + (writable ? "写入" : "读取")) { }
+        }
+
+        static FileInfoByHandle Describe(SafeFileHandle handle)
+        {
+            FileInfoByHandle info;
+            if (!GetFileInformationByHandle(handle, out info))
+                throw new IOException("无法识别文件：" + Marshal.GetLastWin32Error());
+            return info;
+        }
+
+        static bool SingleLink(FileAttributes attributes, uint links)
+        {
+            return (attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory | FileAttributes.Device)) == 0 && links == 1;
+        }
+
+        // OPEN_REPARSE_POINT 只作用于最后一级。逐级打开父目录，核验期间禁止改名、换入联接。
+        // 只在打开文件或发布目录项时短暂持有，空闲轮询不创建目录锁。
+        // Windows opens the target parent for FILE_ADD_FILE during a rename.
+        // A concurrent FileShare.Read guard in this process can deny that open.
+        // Serialize only those short guard lifetimes and the rename, never file
+        // contents, flushes, lock retries or dispatch. Keep the original rights.
+        static readonly object directoryAccess = new object();
+
+        sealed class DirectoryGuard : IDisposable
+        {
+            readonly SafeFileHandle[] handles;
+
+            internal DirectoryGuard(string path, bool create, FileShare share)
+            {
+                string full = Path.GetFullPath(path);
+                string current = Path.GetPathRoot(full);
+                string[] parts = full.Substring(current.Length).Split(new[] { Path.DirectorySeparatorChar },
+                    StringSplitOptions.RemoveEmptyEntries);
+                handles = new SafeFileHandle[parts.Length];
+                try
+                {
+                    for (int i = 0; i < parts.Length; ++i)
+                    {
+                        current = Path.Combine(current, parts[i]);
+                        handles[i] = OpenDirectory(current, share);
+                        if (handles[i].IsInvalid)
+                        {
+                            int error = Marshal.GetLastWin32Error();
+                            if (error != 2 && error != 3) throw new IOException("无法核对目录: " + error);
+                            if (!create) throw new DirectoryNotFoundException(current);
+                            handles[i].Dispose();
+                            Directory.CreateDirectory(current);
+                            handles[i] = OpenDirectory(current, share);
+                            if (handles[i].IsInvalid) throw new IOException("无法核对新目录: " + Marshal.GetLastWin32Error());
+                        }
+                        var attrs = (FileAttributes)Describe(handles[i]).Attributes;
+                        if ((attrs & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) != FileAttributes.Directory)
+                            throw new UnsafeFileException();
+                    }
+                }
+                catch { Dispose(); throw; }
+            }
+
+            static SafeFileHandle OpenDirectory(string path, FileShare share)
+            {
+                // FILE_TRAVERSE | FILE_READ_ATTRIBUTES，不共享删除权，不能在操作中换走目录。
+                return CreateFileW(path, 0xA0u, share, IntPtr.Zero, 3, 0x02200000u, IntPtr.Zero);
+            }
+
+            public void Dispose()
+            {
+                for (int i = handles.Length - 1; i >= 0; --i)
+                    if (handles[i] != null) handles[i].Dispose();
+            }
+        }
+
+        internal static IDisposable GuardDirectory(string path, bool create)
+        {
+            // 按句柄改名需要系统打开目标父目录以添加目录项。新建目录时先单独保护每一级。
+            if (create) EnsureDirectory(path);
+            return new DirectoryGuard(path, false, FileShare.ReadWrite);
+        }
+
+        static IDisposable GuardParent(string path, bool publishing = false)
+        {
+            string full = Path.GetFullPath(path);
+            if (full.IndexOf(':', Path.GetPathRoot(full).Length) >= 0) throw new UnsafeFileException();
+            return new DirectoryGuard(Path.GetDirectoryName(full), false, publishing ? FileShare.ReadWrite : FileShare.Read);
+        }
+
+        internal static void EnsureDirectory(string path)
+        {
+            lock (directoryAccess)
+            using (new DirectoryGuard(path, true, FileShare.Read)) { }
+        }
+
+        // 只查询目录项，不请求数据读写权。占位文件即使被独占，也不能阻塞另一条正常队列。
+        static SafeFileHandle OpenEntry(string path)
+        {
+            return CreateFileW(path, 0, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, 3, 0x02200000u, IntPtr.Zero);
+        }
+
+        internal static bool IsSingleLinkFile(string path)
+        {
+            try { return ExistingRegular(path); }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
+        // 只有确认缺失才能当作空槽。共享/权限错误留给原有的保存退避处理。
+        internal static bool ExistingRegular(string path)
+        {
+            path = Path.GetFullPath(path);
+            lock (directoryAccess)
+            using (GuardParent(path)) return RegularEntry(path);
+        }
+
+        static bool RegularEntry(string path)
+        {
+            using (var handle = OpenEntry(path))
+            {
+                if (handle.IsInvalid)
+                {
+                    int error = Marshal.GetLastWin32Error();
+                    if (error == 2 || error == 3) return false;
+                    throw new IOException("无法核对存档目录项: " + error);
+                }
+                var info = Describe(handle);
+                RequireRegular((FileAttributes)info.Attributes, info.Links, true);
+                return true;
+            }
+        }
+
+        internal enum EntryIdentityKind { Unknown, NoFile, RegularFile }
+
+        // 只供收据查找。多硬链接仍有可用的文件标识，绝不能据此打开数据、删除或改名。
+        internal static EntryIdentityKind ProbeEntryIdentity(string path, out string id)
+        {
+            id = null;
+            using (var handle = OpenEntry(path))
+            {
+                if (handle.IsInvalid)
+                {
+                    int error = Marshal.GetLastWin32Error();
+                    return error == 2 || error == 3 ? EntryIdentityKind.NoFile : EntryIdentityKind.Unknown;
+                }
+                FileInfoByHandle info;
+                if (!GetFileInformationByHandle(handle, out info)) return EntryIdentityKind.Unknown;
+                // 句柄指向目录项本身。目录、联接和符号链接都不可能是原快照。
+                if (((FileAttributes)info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                    return EntryIdentityKind.NoFile;
+                id = FormatIdentity(info);
+                return EntryIdentityKind.RegularFile;
+            }
+        }
+
+        internal static bool TryEntryIdentity(string path, out string id)
+        {
+            return ProbeEntryIdentity(path, out id) != EntryIdentityKind.Unknown;
+        }
+
+        internal static void RequireRegular(FileAttributes attributes, uint links, bool writable)
+        {
+            // 只读打开的队列也可能随后按句柄改名、删除，或作为统计输入。
+            if (!SingleLink(attributes, links)) throw new UnsafeFileException(writable);
+        }
+
+        internal static string Identity(FileStream file)
+        {
+            return FormatIdentity(Describe(file.SafeFileHandle));
+        }
+
+        internal static DateTime LastWriteUtc(FileStream file)
+        {
+            var info = Describe(file.SafeFileHandle);
+            return DateTime.FromFileTimeUtc(((long)info.WrittenHigh << 32) | info.WrittenLow);
+        }
+
+        internal static void CopyWithTime(FileStream source, FileStream stage)
+        {
+            long written = LastWriteUtc(source).ToFileTimeUtc();
+            source.CopyTo(stage);
+            stage.Flush(true);
+            if (!SetFileTime(stage.SafeFileHandle, IntPtr.Zero, IntPtr.Zero, ref written))
+                throw new IOException("无法保留安装文件时间: " + Marshal.GetLastWin32Error());
+        }
+
+        static string FormatIdentity(FileInfoByHandle info)
+        {
+            return info.Volume.ToString("X8") + info.IndexHigh.ToString("X8") + info.IndexLow.ToString("X8");
+        }
+
+        internal sealed class Stamp
+        {
+            readonly string fileId;
+            readonly long length;
+            readonly byte[] hash;
+
+            internal Stamp(FileStream file, byte[] data)
+            {
+                fileId = Identity(file);
+                length = data.Length;
+                using (var sha = SHA256.Create()) hash = sha.ComputeHash(data);
+            }
+
+            internal bool Matches(FileStream file)
+            {
+                if (file.Length != length || Identity(file) != fileId) return false;
+                file.Position = 0;
+                using (var sha = SHA256.Create()) return hash.SequenceEqual(sha.ComputeHash(file));
+            }
+        }
+
+        internal static FileStream OpenForRemoval(string path)
+        {
+            return OpenChecked(path, false);
+        }
+
+        internal static FileStream OpenForRead(string path)
+        {
+            return OpenRegular(path, FileAccess.Read, false, false);
+        }
+
+        internal const int ConfigLimit = 256 * 1024;
+
+        // Never narrow the length or allocate a buffer until the byte limit is known.
+        // The final byte detects growth without allowing ReadToEnd to follow the writer.
+        internal static byte[] ReadBounded(Stream source, int limit)
+        {
+            long size = source.Length;
+            if (size < 0 || size > limit) return null;
+            var bytes = new byte[(int)size];
+            for (int offset = 0; offset < bytes.Length;)
+            {
+                int n = source.Read(bytes, offset, bytes.Length - offset);
+                if (n <= 0) throw new EndOfStreamException();
+                offset += n;
+            }
+            if (source.ReadByte() < 0) return bytes;
+            if (source.Length > limit) return null;
+            throw new IOException("读取期间文件长度已变化");
+        }
+
+        internal static FileStream OpenForUpdate(string path)
+        {
+            return OpenRegular(path, FileAccess.ReadWrite, false, false);
+        }
+
+        internal static FileStream OpenForAppend(string path)
+        {
+            return OpenRegular(path, FileAccess.Write, false, false);
+        }
+
+        internal static FileStream OpenChecked(string path, bool create)
+        {
+            return OpenRegular(path, create ? FileAccess.ReadWrite : FileAccess.Read, true, create);
+        }
+
+        static FileStream OpenRegular(string path, FileAccess access, bool remove, bool create)
+        {
+            return OpenVerified(path, access, remove, create, false);
+        }
+
+        // .bak 可能和 .broken 共用一个文件。允许只读恢复，不能取得写入或删除权限。
+        internal static FileStream OpenBackup(string path)
+        {
+            return OpenVerified(path, FileAccess.Read, false, false, true);
+        }
+
+        static FileStream OpenVerified(string path, FileAccess access, bool remove, bool create, bool backup)
+        {
+            return OpenData(path, access, remove, create, backup, create ? 0x80200000u : 0x02200000u);
+        }
+
+        // 排序分卷及锁不使用 WRITE_THROUGH。CREATE_NEW 保证 DeleteOnClose 只作用于新建的独占文件。
+        internal static FileStream CreateScratch(string path, FileAccess access, bool autoDelete)
+        {
+            return OpenData(path, access, autoDelete, true, false, autoDelete ? 0x04200000u : 0x00200000u);
+        }
+
+        static FileStream OpenData(string path, FileAccess access, bool remove, bool create, bool backup, uint flags)
+        {
+            return OpenDataHandle(path, access, remove, create, backup, flags, false);
+        }
+
+        // Only the EXE installer may relax delete sharing. It moves the verified
+        // handle itself and can publish a replacement only to a vacant name.
+        internal static FileStream OpenForInstallation(string path, bool move)
+        {
+            return OpenDataHandle(path, FileAccess.Read, move, false, false, 0x02200000u, true);
+        }
+
+        static FileStream OpenDataHandle(string path, FileAccess access, bool remove, bool create,
+            bool backup, uint flags, bool installing)
+        {
+            // OPEN_REPARSE_POINT 打开链接本身，BACKUP_SEMANTICS 让目录/联接也能按句柄识别并拒绝。
+            // 追加只需写入及查询属性。OPEN_ALWAYS 在同一非跟随句柄上打开或新建，不截断。
+            path = Path.GetFullPath(path);
+            bool append = !create && access == FileAccess.Write;
+            uint rights = access == FileAccess.Write ? 0x40000080u : access == FileAccess.Read ? 0x80000000u : 0xC0000000u;
+            if (remove) rights |= 0x00010000u;
+            SafeFileHandle handle;
+            lock (directoryAccess)
+            using (GuardParent(path))
+            {
+                handle = CreateFileW(path, rights, create ? FileShare.None : FileShare.Read,
+                    IntPtr.Zero, create ? 1u : append ? 4u : 3u, flags, IntPtr.Zero);
+                if (installing && handle.IsInvalid && Marshal.GetLastWin32Error() == 32)
+                {
+                    handle.Dispose();
+                    handle = CreateFileW(path, rights, FileShare.Read | FileShare.Delete,
+                        IntPtr.Zero, 3u, flags, IntPtr.Zero);
+                }
+                if (handle.IsInvalid)
+                {
+                    int error = Marshal.GetLastWin32Error();
+                    handle.Dispose();
+                    if (error == 2 || error == 3) throw new FileNotFoundException(null, path);
+                    if (error == 5) throw new UnauthorizedAccessException("文件访问被拒绝");
+                    throw new IOException("无法独占核对文件: " + error);
+                }
+            }
+            try
+            {
+                var info = Describe(handle);
+                if (backup && access == FileAccess.Read && !create && !remove)
+                {
+                    if (((FileAttributes)info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) != 0)
+                        throw new UnsafeFileException(false);
+                }
+                else RequireRegular((FileAttributes)info.Attributes, info.Links, remove || access != FileAccess.Read);
+                return new FileStream(handle, access);
+            }
+            catch { handle.Dispose(); throw; }
+        }
+
+        // 仅供被链接占据的认领槽位腾空。绝不移动并发换回的普通文件，也不读取链接目标。
+        internal static bool QuarantineLink(string path, string destination)
+        {
+            path = Path.GetFullPath(path);
+            using (GuardParent(path, true))
+            using (var handle = CreateFileW(path, 0x80010000u, FileShare.Read, IntPtr.Zero, 3, 0x02200000u, IntPtr.Zero))
+            {
+                if (handle.IsInvalid) return false;
+                var info = Describe(handle);
+                if (((FileAttributes)info.Attributes & FileAttributes.ReparsePoint) == 0 || info.Links != 1) return false;
+                using (var link = new FileStream(handle, FileAccess.Read)) RenameEntry(link, destination, false);
+                return true;
+            }
+        }
+
+        static void CheckMutation(FileStream file)
+        {
+            var info = Describe(file.SafeFileHandle);
+            RequireRegular((FileAttributes)info.Attributes, info.Links, true);
+        }
+
+        internal static void Publish(FileStream file, string destination)
+        {
+            CheckMutation(file);
+            RenameEntry(file, destination, false);
+        }
+
+        // 只替换目录项，不打开目标的数据流。即使检查后路径被换件，也不会向链接目标写入数据。
+        internal static void ReplaceRegular(FileStream stage, string destination)
+        {
+            CheckMutation(stage);
+            RenameEntry(stage, destination, true);
+        }
+
+        // 只有本次 CREATE_NEW 的句柄可写。发布失败时按原句柄清理，不按路径删除。
+        internal static void WritePrivate(string path, Action<FileStream> write, bool replace,
+            Action<FileStream> publish = null)
+        {
+            path = Path.GetFullPath(path);
+            using (GuardParent(path, true))
+            {
+                if (RegularEntry(path) && !replace) return;
+                string tmp = Path.Combine(Path.GetDirectoryName(path), Guid.NewGuid().ToString("N") + ".tmp");
+                using (var stage = OpenChecked(tmp, true))
+                {
+                    try
+                    {
+                        write(stage);
+                        stage.Flush(true);
+                        if (publish != null) publish(stage);
+                        else if (replace) ReplaceRegular(stage, path);
+                        else Publish(stage, path);
+                    }
+                    catch { Remove(stage); throw; }
+                }
+            }
+        }
+
+        static void RenameEntry(FileStream file, string destination, bool replace)
+        {
+            // FILE_RENAME_INFO：RootDirectory 为 NULL，文件名长度以 UTF-16 字节计。
+            destination = Path.GetFullPath(destination);
+            byte[] name = Encoding.Unicode.GetBytes(destination);
+            int lengthOffset = 2 * IntPtr.Size;
+            var data = new byte[lengthOffset + 4 + name.Length + 2];
+            Buffer.BlockCopy(BitConverter.GetBytes(name.Length), 0, data, lengthOffset, 4);
+            Buffer.BlockCopy(name, 0, data, lengthOffset + 4, name.Length);
+            lock (directoryAccess)
+            using (GuardParent(destination, true))
+            {
+                if (replace && RegularEntry(destination)) data[0] = 1;
+                if (!RenameByHandle(file.SafeFileHandle, 3, data, (uint)data.Length))
+                    throw new IOException("无法按句柄提升文件: " + Marshal.GetLastWin32Error());
+            }
+        }
+
+        internal static void RemoveIfMatches(FileStream file, Stamp expected)
+        {
+            if (expected.Matches(file)) Remove(file);
+        }
+
+        internal static void Remove(FileStream file)
+        {
+            CheckMutation(file);
+            int delete = 1; // FileDispositionInfo
+            if (!SetFileInformationByHandle(file.SafeFileHandle, 4, ref delete, 4))
+                throw new IOException("无法按句柄删除文件: " + Marshal.GetLastWin32Error());
+        }
+    }
+
+    sealed class PrimaryObservation
+    {
+        public string BrokenHash; // null 表示主档缺失
+        public bool Reload;
+        public string OversizedId;
+        public long Size;
+        public DateTime Written;
+
+        internal bool Matches(FileStream file)
+        {
+            if (OversizedId != null)
+                return file.Length > Json.MaxStorageBytes && file.Length == Size &&
+                    CheckedFile.Identity(file) == OversizedId && CheckedFile.LastWriteUtc(file) == Written;
+            if (BrokenHash == null || file.Length > Json.MaxStorageBytes) return false;
+            using (var sha = SHA256.Create())
+                return Convert.ToBase64String(sha.ComputeHash(file)) == BrokenHash;
+        }
+    }
+
     static class Json
     {
-        public static readonly JavaScriptSerializer S = new JavaScriptSerializer();
+        const int MaxStorageChars = 8 * 1024 * 1024;
+        internal const int MaxStorageBytes = MaxStorageChars * 4 + 4; // includes a possible UTF-32 BOM
+        public static readonly JavaScriptSerializer S = new JavaScriptSerializer { MaxJsonLength = MaxStorageChars };
 
         public static Dictionary<string, object> Parse(string s)
         {
@@ -83,52 +559,244 @@ namespace FireflyPet
             try { return (long)Convert.ToDouble(v, CultureInfo.InvariantCulture); } catch { return 0; }
         }
 
-        // 读不出来时依次试 .bak（上一份好的）和 .tmp（写完但没来得及换上的），都不行才从空白开始；坏文件留一份 .broken 备查
+        // 只有确认缺失或内容损坏才能回退。共享锁、权限及设备错误不能证明主档损坏。
         public static T Load<T>(string file) where T : new()
         {
-            bool broken = false;
+            var reader = new JavaScriptSerializer { MaxJsonLength = MaxStorageChars }; // 后台重试不能与 UI 共用 S
+            var observed = new PrimaryObservation();
             foreach (string f in new[] { file, file + ".bak", file + ".tmp" })
             {
-                if (!File.Exists(f)) continue;
+                string text;
+                byte[] bytes;
                 try
                 {
-                    T v = S.Deserialize<T>(File.ReadAllText(f, Encoding.UTF8));
+                    using (var source = f == file + ".bak" ? CheckedFile.OpenBackup(f) : CheckedFile.OpenForRead(f))
+                    {
+                        bytes = CheckedFile.ReadBounded(source, typeof(T) == typeof(Config) ? CheckedFile.ConfigLimit : MaxStorageBytes);
+                        if (bytes == null)
+                        {
+                            // Permanent format failure, not a sharing violation. Never copy or hash
+                            // an attacker-sized file. Recheck the observed entry at promotion time.
+                            if (f == file && typeof(T) == typeof(Stats))
+                            {
+                                observed.OversizedId = CheckedFile.Identity(source);
+                                observed.Size = source.Length;
+                                observed.Written = CheckedFile.LastWriteUtc(source);
+                            }
+                            Program.Log("存档过大，尝试备份: " + f);
+                            continue;
+                        }
+                    }
+                    using (var input = new StreamReader(new MemoryStream(bytes), Encoding.UTF8, true))
+                        text = input.ReadToEnd();
+                }
+                catch (FileNotFoundException) { continue; }
+                catch (DirectoryNotFoundException) { continue; }
+                catch (CheckedFile.UnsafeFileException)
+                {
+                    if (f == file && typeof(T) == typeof(Stats)) return (T)(object)new Stats { LoadPending = true };
+                    continue;
+                }
+                catch (Exception e)
+                {
+                    if (typeof(T) == typeof(Stats))
+                        return (T)(object)new Stats { LoadPending = true };
+                    Program.Log("读取失败 " + f + ": " + e.Message);
+                    continue;
+                }
+                try
+                {
+                    T v = reader.Deserialize<T>(text);
                     if (v == null) throw new InvalidDataException("空内容");
-                    if (f != file) Program.Log("从 " + System.IO.Path.GetFileName(f) + " 恢复了 " + System.IO.Path.GetFileName(file));
+                    if (f != file)
+                    {
+                        var restored = (object)v as Stats;
+                        if (restored != null)
+                        {
+                            restored.FromFallback = true;
+                            restored.FromTemp = f == file + ".tmp";
+                            restored.ObservedPrimary = observed;
+                        }
+                        Program.Log("从 " + System.IO.Path.GetFileName(f) + " 恢复了 " + System.IO.Path.GetFileName(file));
+                    }
                     return v;
                 }
                 catch (Exception e)
                 {
                     Program.Log("读取失败 " + f + ": " + e.Message);
-                    if (f == file && !broken) { broken = true; try { File.Copy(file, file + ".broken", true); } catch { } }
+                    if (f == file)
+                    {
+                        using (var sha = SHA256.Create()) observed.BrokenHash = Convert.ToBase64String(sha.ComputeHash(bytes));
+                        try { using (var damaged = new MemoryStream(bytes, false)) SaveCopy(file + ".broken", damaged); }
+                        catch { } // 留存失败也要继续尝试唯一的备份
+                    }
                 }
             }
+            if (observed.OversizedId != null)
+                return (T)(object)new Stats { FromFallback = true, ObservedPrimary = observed };
             return new T();
         }
 
         // 先完整写进 .tmp 并刷到磁盘，再原子替换；旧的那份留作 .bak。任何时刻被打断，至少有一份完整的
         public static bool Save(string file, object o)
         {
-            try { return SaveText(file, S.Serialize(o)); }
+            var state = o as Stats;
+            if (state != null && state.LoadPending) return false;
+            try
+            {
+                var observed = state != null && state.FromFallback ? state.ObservedPrimary : null;
+                bool saved = WriteChecked(file, S.Serialize(o), state != null && state.FromTemp, observed);
+                if (saved && state != null)
+                {
+                    state.FromTemp = state.FromFallback = false;
+                    state.ObservedPrimary = null;
+                }
+                return saved;
+            }
             catch (Exception e) { Program.Log("保存失败 " + file + ": " + e.Message); return false; }
         }
 
         public static bool SaveText(string file, string json)
         {
+            return WriteAtomic(file, json, false);
+        }
+
+        internal static bool WriteAtomic(string file, string json, bool protectTemp)
+        {
+            return WriteChecked(file, json, protectTemp, null);
+        }
+
+        internal static void PromoteChecked(FileStream stage, CheckedFile.Stamp stamp, string file, PrimaryObservation observed)
+        {
+            if (!stamp.Matches(stage)) throw new IOException("恢复暂存文件已变化");
+            if (observed != null && (observed.BrokenHash != null || observed.OversizedId != null))
+            {
+                try
+                {
+                    using (var original = CheckedFile.OpenForRemoval(file))
+                    {
+                        if (!observed.Matches(original))
+                        {
+                            observed.Reload = true;
+                            throw new IOException("主档已变化，重新加载");
+                        }
+                        if (observed.OversizedId == null) CheckedFile.Remove(original);
+                        else
+                        {
+                            // Preserve a large (possibly sparse) original by rename, never a whole-file copy.
+                            try { CheckedFile.Publish(original, file + ".broken"); }
+                            catch (IOException)
+                            {
+                                CheckedFile.Publish(original, file + "." + observed.OversizedId + ".broken");
+                            }
+                        }
+                    }
+                }
+                catch (FileNotFoundException) { }
+            }
+            try { CheckedFile.Publish(stage, file); }
+            catch (IOException)
+            {
+                if (observed != null) observed.Reload = File.Exists(file);
+                throw;
+            }
+        }
+
+        static string PrivateStage(string path)
+        {
+            return Path.Combine(Path.GetDirectoryName(path), Guid.NewGuid().ToString("N") + ".tmp");
+        }
+
+        // 旧暂存文件不就地截断。正常文件被锁时仍须退避，链接占位则改用独立新文件。
+        static FileStream HoldOldStage(ref string path, bool recovery)
+        {
             try
             {
-                string tmp = file + ".tmp";
-                byte[] data = new UTF8Encoding(false).GetBytes(json);
-                using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+                if (!CheckedFile.ExistingRegular(path)) return null;
+                string alternate = PrivateStage(path);
+                var held = recovery ? CheckedFile.OpenForRead(path) : CheckedFile.OpenForRemoval(path);
+                path = alternate;
+                return held;
+            }
+            catch (CheckedFile.UnsafeFileException) { path = PrivateStage(path); return null; }
+        }
+
+        // 备份和损坏档也只向 CREATE_NEW 的独立句柄写入，保留被链接占据的目录项。
+        static void SaveCopy(string path, Stream source)
+        {
+            try { CheckedFile.ExistingRegular(path); }
+            catch (CheckedFile.UnsafeFileException) { return; }
+            using (var copy = CheckedFile.OpenChecked(PrivateStage(path), true))
+            {
+                try
                 {
-                    fs.Write(data, 0, data.Length);
-                    fs.Flush(true);
+                    source.CopyTo(copy);
+                    copy.Flush(true);
+                    CheckedFile.ReplaceRegular(copy, path);
                 }
-                if (!File.Exists(file)) File.Move(tmp, file);
-                else File.Replace(tmp, file, file + ".bak", true);
+                catch { CheckedFile.Remove(copy); throw; }
+            }
+        }
+
+        static void PublishSnapshot(FileStream stage, string file)
+        {
+            FileStream primary;
+            try { primary = CheckedFile.OpenForRemoval(file); }
+            catch (FileNotFoundException) { CheckedFile.Publish(stage, file); return; }
+            // 先从禁止写入、删除的原件生成完整备份，再原子发布主档。主档从不经历删除窗口。
+            using (primary)
+            {
+                if (primary.Length > MaxStorageBytes) throw new IOException("拒绝用过大的主档覆盖备份");
+                SaveCopy(file + ".bak", primary);
+            }
+            CheckedFile.ReplaceRegular(stage, file);
+        }
+
+        internal static bool WriteChecked(string file, string json, bool protectTemp, PrimaryObservation observed)
+        {
+            bool recovery = protectTemp || observed != null;
+            string tmp = file + (recovery ? ".save.tmp" : ".tmp");
+            try
+            {
+                if (observed != null && File.Exists(file))
+                {
+                    using (var primary = CheckedFile.OpenForRead(file))
+                        observed.Reload = !observed.Matches(primary);
+                    if (observed.Reload) return false;
+                }
+                byte[] data = new UTF8Encoding(false).GetBytes(json);
+                using (var previous = HoldOldStage(ref tmp, recovery))
+                using (var stage = CheckedFile.OpenChecked(tmp, true))
+                {
+                    CheckedFile.Stamp stamp = null;
+                    try
+                    {
+                        stage.Write(data, 0, data.Length);
+                        stage.Flush(true);
+                        if (recovery)
+                        {
+                            stamp = new CheckedFile.Stamp(stage, data);
+                            PromoteChecked(stage, stamp, file, observed);
+                        }
+                        else PublishSnapshot(stage, file);
+                    }
+                    catch
+                    {
+                        // 出错只清理本次创建的句柄。恢复时保留原 .tmp 和外来的 .save.tmp。
+                        if (stamp == null) CheckedFile.Remove(stage);
+                        else CheckedFile.RemoveIfMatches(stage, stamp);
+                        throw;
+                    }
+                    if (previous != null && !recovery)
+                        try { CheckedFile.Remove(previous); } catch (IOException) { }
+                }
                 return true;
             }
-            catch (Exception e) { Program.Log("保存失败 " + file + ": " + e.Message); return false; }
+            catch (Exception e)
+            {
+                Program.Log("保存失败 " + file + ": " + e.Message);
+                return false;
+            }
         }
     }
 
@@ -281,8 +949,58 @@ namespace FireflyPet
         }
     }
 
+    // 与统计一起原子替换。完整批只记字节偏移，分片还需固定排序范围和已应用的行数。
+    public sealed class EventCheckpoint
+    {
+        internal long StatsSeq; // 仅本进程使用。暂时不安全的快照重新出现时，原刷盘可能还未完成。
+        public string BatchEpoch { get; set; } // 逻辑水位，旧档缺省为第 0 纪元
+        public long Batch { get; set; }
+        public string Epoch { get; set; } // 物理快照的纪元与逻辑水位独立
+        public long Spool { get; set; } // 保留原快照文件名的序号，旧存档为 0 时等于 Batch
+        public string FileId { get; set; }
+        public string Fingerprint { get; set; }
+        // 旧档只读迁移。新档的轮次状态只保存一份，不随每份收据重复写入。
+        [ScriptIgnore]
+        public Dictionary<string, long> ClosedTurns { get; set; }
+        public long Offset { get; set; }
+        public long Limit { get; set; }
+        public int Rows { get; set; }
+    }
+
+    public sealed class TurnCheckpoint
+    {
+        public string App { get; set; }
+        public bool ExplicitApp { get; set; } // 无 turn 时也能区分提交来源和显示用的默认值
+        public string TurnHash { get; set; }
+        public string DefaultHash { get; set; } // 只为未显式提供 app 的轮次保留
+        public string AliasHash { get; set; }
+        public string AliasApp { get; set; }
+        public bool Closed { get; set; }
+        public long StateTs { get; set; }
+        public long StartTs { get; set; }
+        public long PromptTs { get; set; }
+        public long EndedTs { get; set; } // 主槽的 SessionEnd 时间，与单轮 Stop 结算独立。旧档缺省为 0。
+        internal LinkedListNode<string> Recency;
+    }
+
     public class Stats
     {
+        internal bool FromFallback, FromTemp, LoadPending; // 只用于启动恢复，不写入 JSON
+        internal PrimaryObservation ObservedPrimary;
+        public EventCheckpoint EventCursor { get; set; }
+        public List<EventCheckpoint> EventReceipts { get; set; }
+        public Dictionary<string, TurnCheckpoint> TurnStates { get; set; }
+
+        // 读锁解除后在 UI 线程还原，保留各窗口持有的 Stats 引用。
+        internal void RestoreFrom(Stats disk)
+        {
+            foreach (var p in typeof(Stats).GetProperties())
+                if (p.CanWrite) p.SetValue(this, p.GetValue(disk, null), null);
+            FromFallback = disk.FromFallback;
+            ObservedPrimary = disk.ObservedPrimary;
+            FromTemp = disk.FromTemp;
+            LoadPending = disk.LoadPending;
+        }
         public long Xp { get; set; }
         public long Prompts { get; set; }
         public long Tools { get; set; }
@@ -633,8 +1351,12 @@ namespace FireflyPet
         public string LastToastTitle = "";
         public DateTime LastToastAt;
         public string CurrentTurn = "";
+        public string CurrentTurnHash = "", DefaultTurnHash = "", TurnKey = "", TurnApp = "";
+        public string TurnAliasHash = "", TurnAliasApp = "";
         public bool TurnClosed;
         public long TurnStartTs;
+        public long EndedTs;
+        public long PromptTs;           // 提交时的 UTC 毫秒，跨夏令时回拨仍可比较
         public DateTime Last;
         public long StateTs;            // 最近一次改动状态的事件时间（毫秒）；异步 hook 可能晚到，更早的事件不再改状态
         public DateTime? PromptAt;      // 这一轮任务开始的时间，用来算耗时

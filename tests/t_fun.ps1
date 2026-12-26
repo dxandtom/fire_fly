@@ -40,10 +40,15 @@ function M($n, $a) { $pw.GetMethod($n, $BF).Invoke($w, $a) }
 $fx = F 'fx'; $st = F 'stats'; $cfg = F 'cfg'
 function Bubble { (F 'bubbleText').Text }
 
-$n0 = $fx.Children.Count; M 'Beat' $null
-Check '打节拍：冒出 1 颗光点' ($fx.Children.Count -eq $n0 + 1) ($fx.Children.Count - $n0)
+SetF 'lastBeat' ([double]-1000)
+$n0 = $fx.Children.Count; M 'Beat' $null; M 'ActionBeat' @('Read')
+Check '默认丰富模式由 ActionBeat 切到阅读动作，Beat 不额外冒光点' ($cfg.RichMotion -and (F 'nextWork').ToString() -eq 'Read' -and (F 'toolUntil') -gt 0 -and $fx.Children.Count -eq $n0) ''
+$cfg.RichMotion = $false
+M 'Beat' $null
+Check '关闭丰富动作后打节拍冒出 1 颗光点' ($fx.Children.Count -eq $n0 + 1) ($fx.Children.Count - $n0)
 $n0 = $fx.Children.Count; M 'Beat' $null
 Check '打节拍：150ms 内不重复' ($fx.Children.Count -eq $n0) ''
+$cfg.RichMotion = $true
 
 function ClearBubble { SetF 'bubbleSticky' $false; SetF 'bubbleUntil' ([datetime]::MinValue); M 'ClearBubbleQueue' $null }
 ClearBubble

@@ -50,9 +50,16 @@ namespace FireflyPet
         readonly Queue<KeyValuePair<double, Point>> ballTrail = new Queue<KeyValuePair<double, Point>>();
         const double BallSize = 22;
 
+        bool RewardsPaused()
+        {
+            if (!stats.LoadPending && !stats.FromFallback) return false;
+            if (!ReadingImportant(DateTime.Now)) Say("存档同步中，稍后再一起玩吧～", 1, 2500, true);
+            return true;
+        }
+
         void ThrowBall()
         {
-            if (!IsVisible || perched || gameOn) return;
+            if (RewardsPaused() || !IsVisible || perched || gameOn) return;
             if (perchReturning) FinishPerchReturn(false);
             var wa = MyWorkArea();
             if (ball == null)
@@ -159,8 +166,9 @@ namespace FireflyPet
         void CatchBall()
         {
             EndBall();
+            if (RewardsPaused()) return;
             stats.Balls++;
-            statsDirty = true;
+            MarkStatsDirty();
             string[] got = { "接到啦！", "好球～", "嘿嘿，再来一个？", "稳稳接住！" };
             int xp = PlayXp(1);
             TriggerSquash(1.15, 0.86, 200);
@@ -180,10 +188,11 @@ namespace FireflyPet
         // 玩耍得的经验每天最多 Growth.PlayXpPerDay 点
         int PlayXp(int n)
         {
+            if (RewardsPaused()) return 0;
             RollDay();
             n = Math.Max(0, Math.Min(n, Growth.PlayXpPerDay - stats.TodayPlayXp));
             if (n > 0) { stats.TodayPlayXp += n; GainXp(n, true); }
-            statsDirty = true;
+            MarkStatsDirty();
             return n;
         }
 
@@ -193,20 +202,35 @@ namespace FireflyPet
         readonly List<Mote> motes = new List<Mote>();
         readonly Stack<FloatWin> motePool = new Stack<FloatWin>(), bugPool = new Stack<FloatWin>();
         bool gameOn;
-        double gameStart, nextMote, gamePoolReleaseAt;
+        string pendingAutoGameText;
+        double gameStart, nextMote, gamePoolReleaseAt, gameBugUntil;
         int gameScore, lastGameSec = -1;
         const double GameMs = 30000, MoteSize = 18;
 
         void StartGame()
         {
-            if (gameOn || !IsVisible || perched) return;
+            if (RewardsPaused() || gameOn || !IsVisible || perched) return;
+            pendingAutoGameText = null;
             if (perchReturning) FinishPerchReturn(false);
             EndBall();
-            gamePoolReleaseAt = 0;
+            gamePoolReleaseAt = gameBugUntil = 0;
             gameOn = true; gameScore = 0; lastGameSec = -1; walking = false;
             gameStart = clock.Elapsed.TotalMilliseconds + 2500; nextMote = gameStart;
             Overlay("waving", 1);
-            Say("接萤火！按住我左右拖：金色 +1，红色是 bug，-2。准备…", 2, 2500, true);
+            ShowGameBubble("接萤火！按住我左右拖：金色 +1，红色是 bug，-2。准备…", 2500);
+        }
+
+        void ShowGameScore(double now, int secs)
+        {
+            // 秒表和碰撞只更新游戏自己的气泡。关键通知显示完毕后再恢复计分。
+            DateTime deadline = bubbleUntil;
+            bool waiting = bubbleQueue.Any(item => item.Importance >= 2);
+            if (bubbleSticky || (!bubbleIsGame && (bubbleHover || DateTime.Now < deadline)) ||
+                (waiting && DateTime.Now >= deadline)) return;
+            string prefix = now < gameBugUntil ? "呀，是 bug！" : "";
+            ShowGameBubble(prefix + gameScore + " 分 · 还剩 " + secs + " 秒", 1500);
+            // 开局前已经排队的关键消息不能因倒计时不断续期而饿死。
+            if (waiting && bubbleUntil > deadline) bubbleUntil = deadline;
         }
 
         void UpdateGame(double dt)
@@ -215,13 +239,12 @@ namespace FireflyPet
             double now = clock.Elapsed.TotalMilliseconds;
             if (now < gameStart) return;
             double el = now - gameStart;
-            if (el >= GameMs) { EndGame(true); return; }
+            if (el >= GameMs) { FinishGame(true, true); return; }
             int secs = (int)Math.Ceiling((GameMs - el) / 1000.0);
             if (secs != lastGameSec)
             {
                 lastGameSec = secs;
-                if (DateTime.Now >= bubbleUntil.AddMilliseconds(-400) || (bubbleText.Text ?? "").IndexOf("bug") < 0)
-                    Say(gameScore + " 分 · 还剩 " + secs + " 秒", 1, 1500, true);
+                ShowGameScore(now, secs);
             }
             var wa = MyWorkArea();
             if (now >= nextMote && motes.Count < 10)
@@ -258,13 +281,14 @@ namespace FireflyPet
                 if (box.Contains(m.X, m.Y))
                 {
                     gameScore = Math.Max(0, gameScore + (m.Bug ? -2 : 1));
-                    if (m.Bug) { Overlay("failed", 1); Say("呀，是 bug！" + gameScore + " 分 · 还剩 " + secs + " 秒", 1, 1500, true); }
+                    gameBugUntil = m.Bug ? now + 1000 : 0;
+                    if (m.Bug) Overlay("failed", 1);
                     else
                     {
                         double k = Math.Max(scale, 0.6), px = m.X - l, py = Math.Max(spriteH * 0.1, m.Y - top);
                         Particle(Dot(7 * k), GlowGold, px, py, px, py - 30 * k, 500, 0, true);
-                        Say(gameScore + " 分 · 还剩 " + secs + " 秒", 1, 1500, true);
                     }
+                    ShowGameScore(now, secs);
                     RecycleMote(i);
                     continue;
                 }
@@ -283,19 +307,30 @@ namespace FireflyPet
 
         void EndGame(bool finished)
         {
+            FinishGame(finished, false);
+        }
+
+        void FinishGame(bool finished, bool automatic)
+        {
             if (!gameOn) return;
             gameOn = false; lastGameSec = -1;
             for (int i = motes.Count - 1; i >= 0; i--) RecycleMote(i);
             gamePoolReleaseAt = clock.Elapsed.TotalMilliseconds + 5000; // 5 秒内未开新局则释放隐藏透明窗体
             SavePos();
-            if (!finished) return;
+            if (!finished || RewardsPaused()) return;
             bool record = gameScore > stats.GameBest;
             if (record) stats.GameBest = gameScore;
-            statsDirty = true;
+            MarkStatsDirty();
+            int before = curLevel;
             int xp = PlayXp(gameScore / 3);
             Overlay("jumping", 1);
             if (record) FireworkShow();
-            Say("时间到！得了 " + gameScore + " 分" + (record ? "，新纪录！" : "（最高 " + stats.GameBest + " 分）") + (xp > 0 ? "  +" + xp + " XP" : ""), 1, 5000, true);
+            string result = "时间到！得了 " + gameScore + " 分" + (record ? "，新纪录！" : "（最高 " + stats.GameBest + " 分）") + (xp > 0 ? "  +" + xp + " XP" : "");
+            // 自动结算（包括发奖触发升级）独占一个待显槽，不能挤掉任务通知。
+            if ((automatic || curLevel > before) && ((!bubbleIsGame && ReadingImportant(DateTime.Now)) ||
+                bubbleQueue.Any(item => item.Importance >= 2)))
+                pendingAutoGameText = result;
+            else ShowGameBubble(result, 5000);
         }
 
         void ReleaseGamePools()

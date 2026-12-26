@@ -46,12 +46,15 @@ namespace FireflyPet
 
         void CheckRelease()
         {
-            File.WriteAllText(eventsFile, "{}" + Environment.NewLine);
+            File.WriteAllText(eventsFile, "{bad" + Environment.NewLine);
             using (File.Open(eventsFile + ".lock", FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 AssertCase(!TryClaimEventBatch() && File.Exists(eventsFile), "do not steal a writer's batch");
             File.Delete(eventsFile + ".lock");
             AssertCase(TryClaimEventBatch() && File.Exists(processingFile), "claim when writer finishes");
             ClearProcessingFile();
+            AssertCase(File.Exists(processingFile), "unverified file cannot be deleted");
+            PollEvents();
+            AssertCase(!File.Exists(processingFile), "verified invalid batch safely retired");
             SendCase("UserPromptSubmit","A","a1");
             SendCase("Notification","A","a1","permission_prompt");
             SendCase("UserPromptSubmit","B","b1");
@@ -133,8 +136,10 @@ namespace FireflyPet
             stats.History.Clear();
             for (int n = 750; n > 0; n--)
                 stats.History.Add(new DayStat { Day = Program.Today.AddDays(-n).ToString("yyyy-MM-dd"), Completes = 1 });
+            stats.History.Insert(0, null);
             TrimJournal();
-            AssertCase(stats.History.Count == 740 && stats.HistoryFrom == stats.History[0].Day,"retain previous year");
+            AssertCase(stats.History.Count == 740 && !stats.History.Contains(null) &&
+                stats.HistoryFrom == Program.Today.AddDays(-740).ToString("yyyy-MM-dd"), "trim valid days only");
             MarkMilestone("lv15");
             AssertCase(stats.MilestoneDates["lv15"] == Program.Today.ToString("yyyy-MM-dd"),"milestone");
             var reportView = new ReportWindow(stats, "流萤", "day");
@@ -167,6 +172,298 @@ namespace FireflyPet
             }
             CheckWorkMotion();
             CheckPatHearts();
+        }
+
+        void CheckTurnRecovery(string root)
+        {
+            const string sid = "private-canceled-session";
+            SendCase("TaskCanceled", sid, "private-turn-B");
+            SendCase("UserPromptSubmit", "open", "private-turn-X");
+            long submitted = at;
+            Apply(new Dictionary<string, object> {
+                { "ev", "PreToolUse" }, { "sid", "open" }, { "turn", "private-turn-X" }, { "app", "codex" }
+            }, ++at, false);
+            SaveStats();
+            var disk = Json.Load<Stats>(statsFile);
+            string serialized = File.ReadAllText(statsFile);
+            AssertCase(disk.TurnStates.Count == 2 && !serialized.Contains(sid) && !serialized.Contains("private-turn-"),
+                "only irreversible session and turn fingerprints reach disk");
+            var next = new PetWindow(root);
+            next.ResumeStats(disk);
+            next.at = at;
+            next.SendCase("Stop", sid, "private-turn-B");
+            AssertCase(next.stats.Completes == 0 && next.stats.Xp == Growth.XpPrompt,
+                "canceled explicit turn remains closed after reload");
+            next.SendCase("Stop", sid, "private-turn-C");
+            next.SendCase("Stop", sid, "private-turn-C");
+            AssertCase(next.stats.Completes == 1 && next.stats.Xp == Growth.XpPrompt + Growth.XpComplete &&
+                next.sessions[sid].TurnClosed && next.sessions[sid].CurrentTurn == "private-turn-C",
+                "different explicit terminal without a prompt settles once after restart");
+            next.SendCase("UserPromptSubmit", "open", "private-turn-X");
+            next.SendCase("PreToolUse", "open", "wrong");
+            AssertCase(!next.sessions.ContainsKey("open"), "wrong callback cannot populate a restored active session");
+            next.SendCase("PreToolUse", "open", "private-turn-X");
+            AssertCase(next.stats.Prompts == 1 && next.sessions["open"].PromptTs == submitted &&
+                next.sessions["open"].LastTool == "Bash", "resume active explicit turn with its prompt boundary");
+            next.SendCase("SessionStart", sid, "");
+            next.SendCase("Stop", sid, "");
+            AssertCase(next.stats.Completes == 2, "fresh session start reopens a closed turn");
+
+            // 老版本的指纹在收据里，读入时并到唯一的全局轮次表。
+            string oldKey = TurnDigest("", "legacy-sid", "");
+            var old = Json.S.Deserialize<Stats>("{\"EventCursor\":{\"Batch\":1,\"FileId\":\"old\"," +
+                "\"ClosedTurns\":{\"" + oldKey + "\":123}}}");
+            var upgraded = new PetWindow(root);
+            upgraded.ResumeStats(old);
+            upgraded.SendCase("Stop", "legacy-sid", "");
+            AssertCase(upgraded.stats.Completes == 0 && upgraded.stats.TurnStates[oldKey].Closed &&
+                !Json.S.Serialize(upgraded.stats).Contains("\"ClosedTurns\""), "migrate legacy receipt without duplicating its table");
+        }
+
+        void CheckCompactTask()
+        {
+            long start = at - 31 * 60000L;
+            Apply(new Dictionary<string, object> {
+                { "ev", "UserPromptSubmit" }, { "sid", "job" }, { "turn", "A" }
+            }, start, false);
+            var s = sessions["job"];
+            DateTime? prompt = s.PromptAt;
+            string fingerprint = s.CurrentTurnHash;
+            Apply(new Dictionary<string, object> { { "ev", "PreCompact" }, { "sid", "job" } }, start + 1, false);
+            ctxWarnSession = s; ctxWarnAt = DateTime.Now.AddSeconds(6);
+            s.CtxTokens = 170000; s.CtxWarned = true;
+            int gen = s.CtxGen, seq = s.CtxSeq;
+            Apply(new Dictionary<string, object> {
+                { "ev", "SessionStart" }, { "sid", "job" }, { "source", "compact" }
+            }, start + 2, false);
+            AssertCase(prompt.HasValue && s.PromptAt == prompt && s.PromptTs == start && s.TurnStartTs == start &&
+                s.CurrentTurn == "A" && s.CurrentTurnHash == fingerprint && !s.TurnClosed &&
+                s.CtxTokens == 0 && s.CtxSeq == seq + 1 && s.CtxGen == gen + 1 &&
+                ctxWarnSession == null && ctxWarnAt == DateTime.MinValue, "compact resets context but preserves active turn");
+            Apply(new Dictionary<string, object> {
+                { "ev", "PostToolUse" }, { "sid", "job" }, { "turn", "A" }, { "tool", "Bash" }
+            }, start + 3, false);
+            AssertCase(stats.Tools == 1 && s.Commands == 1, "post-compact command belongs to current task");
+            Apply(new Dictionary<string, object> { { "ev", "Stop" }, { "sid", "job" }, { "turn", "A" } }, at, false);
+            AssertCase(stats.Completes == 1 && activityTasks[0].Commands == 1 &&
+                activityTasks[0].Elapsed == TimeSpan.FromMinutes(31) && stats.Achievements.Contains("marathon"),
+                "completion includes the command and all 31 minutes across compaction");
+            SendCase("UserPromptSubmit", "job", "B");
+            SendCase("SessionStart", "job", "");
+            AssertCase(!s.PromptAt.HasValue && s.PromptTs == 0 && s.CurrentTurnHash == "",
+                "real session start still clears the task boundary");
+        }
+
+        static bool HasReportText(DependencyObject root, string expected)
+        {
+            var label = root as TextBlock;
+            if (label != null) return label.Text == expected;
+            foreach (object child in LogicalTreeHelper.GetChildren(root))
+            {
+                var element = child as DependencyObject;
+                if (element != null && HasReportText(element, expected)) return true;
+            }
+            return false;
+        }
+
+        void CheckPendingWindows()
+        {
+            stats.LoadPending = true;
+            handbook = new HandbookWindow(stats, "流萤");
+            report = new ReportWindow(stats, "流萤", "recent7");
+            try
+            {
+                string title = ((TextBlock)report.Body.Children[0]).Text;
+                AssertCase(((TextBlock)handbook.Body.Children[1]).Text.Contains("累计 0 经验") &&
+                    !HasReportText(report.Body, "137"), "pending views initially show placeholder data");
+                ResumeStats(new Stats { Xp = 4567, TodayCompletes = 137, Completes = 137 });
+                AssertCase(!stats.LoadPending && ((TextBlock)handbook.Body.Children[1]).Text.Contains("累计 4567 经验") &&
+                    badgeText.Text == "Lv." + Growth.Level(4567), "handbook and badge follow recovered XP");
+                AssertCase(((TextBlock)report.Body.Children[0]).Text == title && HasReportText(report.Body, "137"),
+                    "open report refreshes recovered totals without changing the selected period");
+            }
+            finally { handbook.Close(); report.Close(); }
+        }
+
+        void CheckPendingIdle()
+        {
+            tickTimer = new System.Windows.Threading.DispatcherTimer { Interval = ActiveTickSpan };
+            curAnim = "idle";
+            DateTime noon = DateTime.Today.AddHours(12);
+            long before = statsMutationSeq;
+            foreach (bool locked in new[] { true, false })
+            {
+                stats.LoadPending = locked;
+                stats.FromFallback = !locked;
+                WakeFrameRate();
+                UpdateIdleTick(noon, 15);
+                AssertCase(lastIdleSeconds == 15 && tickTimer.Interval == TimeSpan.FromMilliseconds(120),
+                    "locked primary and pending promotion still reduce idle frame rate");
+                UpdateIdleTick(noon, AwaySeconds + 1);
+                AssertCase(lastIdleSeconds == AwaySeconds + 1 && tickTimer.Interval == TimeSpan.FromMilliseconds(250) &&
+                    !away && statsMutationSeq == before, "away rate changes without updating pending stats or away rewards");
+            }
+        }
+
+        void CheckTurnBound()
+        {
+            for (int i = 0; i < 5500; ++i)
+            {
+                string sid = "private-session-" + i;
+                RememberTurnState(new Session { TurnClosed = true, StateTs = at + i,
+                    CurrentTurnHash = TurnDigest("codex", sid, "private-turn"), TurnApp = "codex", App = "codex" }, sid);
+            }
+            for (int i = 1; i <= MaxPendingAcks; ++i)
+            {
+                stats.EventCursor = new EventCheckpoint { Batch = i, Spool = i, FileId = "file-" + i };
+                RememberReceipt(stats.EventCursor);
+            }
+            MarkStatsDirty();
+            SaveStats();
+            var disk = Json.Load<Stats>(statsFile);
+            string text = File.ReadAllText(statsFile);
+            AssertCase(!statsDirty && MaxTurnStates <= 1024 && turnRecency.Count == MaxTurnStates &&
+                disk.TurnStates.Count == MaxTurnStates && disk.EventReceipts.Count == MaxPendingAcks &&
+                !disk.TurnStates.ContainsKey(TurnDigest("", "private-session-0", "")) &&
+                disk.TurnStates.ContainsKey(TurnDigest("", "private-session-5499", "")),
+                "5500 sessions retain only the most recent bounded checkpoints");
+            AssertCase(text.Length < 512 * 1024 && !text.Contains("private-session-") && !text.Contains("\"ClosedTurns\"") &&
+                text.IndexOf("\"TurnStates\"", StringComparison.Ordinal) == text.LastIndexOf("\"TurnStates\"", StringComparison.Ordinal) &&
+                Json.S.MaxJsonLength >= 8 * 1024 * 1024, "cursor and receipts do not duplicate the session table");
+        }
+
+        void CheckProtectedStage()
+        {
+            string target = statsFile + ".promotion", path = target + ".save.tmp";
+            byte[] bytes = System.Text.Encoding.UTF8.GetBytes("{\"Xp\":111}");
+            CheckedFile.Stamp expected;
+            bool denied = false;
+            using (var stage = CheckedFile.OpenChecked(path, true))
+            {
+                stage.Write(bytes, 0, bytes.Length);
+                stage.Flush(true);
+                expected = new CheckedFile.Stamp(stage, bytes);
+                try { File.Move(path, path + ".moved"); }
+                catch (IOException) { denied = true; }
+                catch (UnauthorizedAccessException) { denied = true; }
+                AssertCase(denied && expected.Matches(stage), "exclusive stage cannot be swapped while it is in use");
+            }
+            // 即使把路径换成内容完全相同的另一文件，或对原文件等长改写，也不能提升或清理。
+            File.Move(path, path + ".ours");
+            File.WriteAllBytes(path, bytes);
+            foreach (string candidate in new[] { path, path + ".ours" })
+            {
+                if (candidate != path) File.WriteAllText(candidate, "{\"Xp\":222}");
+                string before = File.ReadAllText(candidate);
+                bool refused = false;
+                using (var foreign = CheckedFile.OpenForRemoval(candidate))
+                {
+                    try { Json.PromoteChecked(foreign, expected, target, new PrimaryObservation()); }
+                    catch (IOException) { refused = true; }
+                    CheckedFile.RemoveIfMatches(foreign, expected);
+                }
+                AssertCase(refused && !File.Exists(target) && File.ReadAllText(candidate) == before,
+                    "file identity and hash guard both promotion and cleanup");
+            }
+        }
+
+        void CheckLateEvents()
+        {
+            SendCase("UserPromptSubmit", "A", "old");
+            SendCase("SessionEnd", "A", "old");
+            long endedAt = at;
+            AssertCase(endedSessions.ContainsKey("A") && !sessions.ContainsKey("A"), "fresh end removes session");
+            SendCase("SessionStart", "A", "new");
+            SendCase("UserPromptSubmit", "A", "new");
+            long prompt = at;
+            var current = sessions["A"];
+            Apply(new Dictionary<string, object> { { "sid", "A" }, { "ev", "SessionEnd" } }, endedAt, true);
+            AssertCase(sessions["A"] == current && current.State == "running" && !endedSessions.ContainsKey("A"),
+                "QR-003 late end cannot remove a resumed session");
+            string lastTool = current.LastTool;
+            SendCase("PreToolUse", "A", "old");
+            SendCase("SessionEnd", "A", "old");
+            AssertCase(sessions["A"] == current && current.StateTs == prompt && current.LastTool == lastTool &&
+                !endedSessions.ContainsKey("A"), "newer timestamp does not authorize old pre-tool or session end");
+
+            SendCase("SubagentStart", "A", "new");
+            var stop = new Dictionary<string, object> { { "sid", "A" }, { "ev", "SubagentStop" } };
+            Apply(stop, endedAt, false);
+            AssertCase(current.Subagents == 1, "QR-004 reject stale agent stop without turn");
+            stop["turn"] = "old";
+            Apply(stop, at + 100, false);
+            AssertCase(current.Subagents == 1 && current.StateTs == at, "QR-004 reject newer callback from old turn");
+            SendCase("SubagentStop", "A", "new");
+            AssertCase(current.Subagents == 0, "QR-004 accept current agent stop");
+
+            long before = stats.Tools;
+            var tool = new Dictionary<string, object> {
+                { "sid", "A" }, { "ev", "PostToolUse" }, { "tool", "Edit" }, { "detail", "old.cs" }
+            };
+            Apply(tool, endedAt, false);
+            tool["turn"] = "old";
+            Apply(tool, at + 100, false);
+            tool["ev"] = "PostToolUseFailure"; tool["tool"] = "Bash";
+            Apply(tool, at + 100, false);
+            tool.Remove("turn");
+            Apply(tool, endedAt, false);
+            AssertCase(current.Files.Count == 0 && current.Commands == 0 && stats.Tools == before + 4 &&
+                stats.ByAppTools["codex"] == 4, "QR-005 old work affects global counts only");
+            AssertCase(current.PromptTs == prompt, "prompt boundary retains UTC milliseconds");
+            DateTime? localPrompt = current.PromptAt;
+            current.PromptAt = localPrompt.Value.AddHours(1); // 模拟夏令时回拨，回调墙钟早于提交
+            Apply(tool, prompt, false); // 同一毫秒、无显式 ts/turn 的同轮回调
+            SendCase("SubagentStart", "A", "new");
+            long stoppedAt = ++at;
+            tool["turn"] = "new"; tool["ev"] = "PostToolUse"; tool["tool"] = "Edit"; tool["detail"] = "new.cs";
+            Apply(tool, ++at, false);
+            AssertCase(current.Subagents == 1 && current.Files.Count == 1 && current.Commands == 1,
+                "same-turn work uses UTC boundary even across local clock rollback");
+            current.PromptAt = localPrompt;
+            stop["turn"] = "new";
+            Apply(stop, stoppedAt, true);
+            AssertCase(current.Subagents == 0 && current.StateTs == at,
+                "out-of-order current agent stop decrements without rolling back StateTs");
+            ClearBubbleQueue();
+            ExpireBubble();
+            SendCase("Stop", "A", "new");
+            AssertCase(activityTasks[0].Files == 1 && activityTasks[0].Commands == 1 &&
+                bubbleText.Text.Contains("1 个文件") && bubbleText.Text.Contains("1 条命令"),
+                "QR-005 completion and recent tasks show current work only");
+
+            SessionFocused(SessionRows().First(row => row[6] == "A"));
+            ExpireBubble();
+            GainXp((int)(Growth.TotalXp(curLevel + 1) - stats.Xp), true);
+            string upgrade = bubbleText.Text;
+            OnClick();
+            SendCase("PreToolUse", "B", "background");
+            AssertCase(upgrade.Contains("升级啦") && bubbleText.Text == upgrade,
+                "ordinary pat and background progress cannot interrupt an upgrade");
+
+            cfg.CtxBar = true;
+            int seq = current.CtxSeq, gen = current.CtxGen;
+            ApplyCtxResult(current, gen, seq, 170000, 200000, true);
+            DateTime due = ctxWarnAt;
+            Apply(new Dictionary<string, object> {
+                { "sid", "A" }, { "ev", "SessionStart" }, { "source", "compact" }
+            }, prompt - 1, false);
+            AssertCase(ctxWarnSession == current && ctxWarnAt == due && current.CtxTokens == 170000 &&
+                current.CtxSeq == seq && current.CtxGen == gen, "stale session start keeps newer warning and reads");
+            ApplyCtxResult(current, gen, seq, 150000, 200000, true);
+            AssertCase(ctxWarnSession == null && !current.CtxWarned, "75% cancels undelivered warning");
+            ApplyCtxResult(current, gen, seq, 170000, 200000, true);
+            AssertCase(ctxWarnSession == current, "85% can warn again without a manual reset");
+
+            stats.History = Json.S.Deserialize<List<DayStat>>("[null,{\"Day\":\"2020-01-01\"},null]");
+            stats.HistoryFrom = null;
+            PrepareJournal();
+            AssertCase(stats.History.Count == 1 && stats.HistoryFrom == "2020-01-01", "R200-001 sanitize legacy history");
+            stats.Today = "2020-01-02"; stats.TodayCompletes = 3;
+            stats.History.Add(null);
+            stats.History.Add(new DayStat { Day = stats.Today, Completes = 1 });
+            RollDay();
+            AssertCase(stats.History.Count == 2 && stats.History.Last().Completes == 3 &&
+                !stats.History.Contains(null), "R200-001 safe rollover replaces previous day");
         }
 
         void CheckPatHearts()
@@ -463,9 +760,16 @@ namespace FireflyPet
             {
                 var w = new PetWindow(temp);
                 w.CheckRelease();
+                new PetWindow(temp).CheckLateEvents();
                 new PetWindow(temp).CheckApprovalSignals();
                 new PetWindow(temp).CheckPatLimit();
                 new PetWindow(temp).CheckInteractions();
+                new PetWindow(temp).CheckTurnRecovery(temp);
+                new PetWindow(temp).CheckCompactTask();
+                new PetWindow(temp).CheckPendingIdle();
+                new PetWindow(temp).CheckPendingWindows();
+                new PetWindow(temp).CheckTurnBound();
+                new PetWindow(temp).CheckProtectedStage();
                 // v1.11.0 的两处估算字段应能安全跳过，其他记录仍能读写。
                 string legacy = System.IO.Path.Combine(temp, "stats-1.11.0.json");
                 File.WriteAllText(legacy, "{\"Xp\":1234,\"TodayCompletes\":7,\"TodayClaudeSeconds\":3600," +

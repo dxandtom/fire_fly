@@ -234,12 +234,12 @@ namespace FireflyPet
                 Say("去吧～这边有我盯着。", 1, 3000, true);
                 return;
             }
-            if (CheckPoke()) return;
+            if (RewardsPaused() || CheckPoke()) return;
             stats.Pats++;
             OnBondPat();
             bool lastReward = stats.TodayPats == Growth.PatsPerDay - 1;
             if (stats.TodayPats < Growth.PatsPerDay) { stats.TodayPats++; GainXp(Growth.XpPat, true); }
-            statsDirty = true;
+            MarkStatsDirty();
             TriggerSquash(1.12, 0.88, 200);
             Overlay("jumping", 1);
             bool summary = MaybeSummary();
