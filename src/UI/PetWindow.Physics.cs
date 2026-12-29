@@ -81,6 +81,8 @@ namespace FireflyPet
                 if (!allowed) { walking = false; dodging = false; SavePos(); return; }
                 double step = 70 * dt / 1000 * Math.Max(scale, 0.6) / 0.7 * (free ? 3.2 : 1);
                 double d = walkTarget - Left;
+                if (!free && HasV4Bridge(0, d > 0 ? 0 : 4) && cfg.RichMotion && !FocusQuiet)
+                    step *= Math.Max(0.40, Math.Min(1, Math.Abs(d) / (18 * Math.Max(scale, 0.6))));
                 if (Math.Abs(d) <= step) { Left = walkTarget; walking = false; dodging = false; if (!ballOn) SavePos(); nextWander = t.AddSeconds(25 + rnd.Next(40)); }
                 else Left += Math.Sign(d) * step;
                 return;
@@ -240,8 +242,11 @@ namespace FireflyPet
             bool lastReward = stats.TodayPats == Growth.PatsPerDay - 1;
             if (stats.TodayPats < Growth.PatsPerDay) { stats.TodayPats++; GainXp(Growth.XpPat, true); }
             MarkStatsDirty();
-            TriggerSquash(1.12, 0.88, 200);
-            Overlay("jumping", 1);
+            if (!OptionalOverlay("pat"))
+            {
+                TriggerSquash(1.12, 0.88, 200);
+                Overlay("jumping", 1);
+            }
             bool summary = MaybeSummary();
             if (lastReward && !FocusQuiet)
                 SayTagged("今天的摸头经验拿满啦，明天再来吧～", 2, 3200, true, null, patLimit: true);

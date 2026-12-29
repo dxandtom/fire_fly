@@ -331,6 +331,12 @@ namespace FireflyPet
                 return;
             }
 
+            // 独立休息素材优先于旧版整身缩放的午睡：只调整视觉，不改生活设置或奖励。
+            if (away && cfg.RichMotion && !perched && HasV3Track("rest"))
+            {
+                ClearLife();
+                return;
+            }
             // 摸头爱心可以和跳跃叠加，衣饰只跟随站立或看向鼠标的帧。
             if (lifePatEnd > 0)
             {
@@ -343,7 +349,9 @@ namespace FireflyPet
                     lifePat.RenderTransform = lifePatFrames[(int)(24 * progress)];
                 }
             }
-            bool still = !overlay.HasValue && !squashOn && (curAnim == "idle" || curAnim == "look");
+            bool expandedCelebrating = loadedMotionV2 && cfg.RichMotion && resultPose == WorkPose.Celebrate &&
+                now - resultSince < ActiveCelebrationMs();
+            bool still = !expandedCelebrating && !overlay.HasValue && !squashOn && (curAnim == "idle" || curAnim == "look");
             DateTime local = DateTime.Now;
             bool quiet = still && cfg.RichMotion && lifePatEnd == 0 && !sprite.IsMouseOver &&
                 (sprite.ContextMenu == null || !sprite.ContextMenu.IsOpen) &&

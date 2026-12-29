@@ -25,13 +25,275 @@ namespace FireflyPet
 {
     public partial class PetWindow : Window
     {
+        // 兼容原 8×11 精灵表和第12行自定义坐姿。只有显式选择新流萤皮肤，
+        // 且对应扩展行的每个格子都有可见像素，才使用新增动作；互不依赖。
+        const string MotionV2Skin = "firefly-motion-v2.png";
+        const int MotionJumpRow = 12, MotionWaveRow = 13, MotionCelebrateRow = 14;
+        const int MotionJumpMs = 910, MotionWaveMs = 985, MotionCelebrateMs = 1230;
+        static readonly Anim MotionJumpAnim = new Anim(MotionJumpRow, 130, 65, 80, 135, 100, 70, 140, 190);
+        static readonly Anim MotionWaveAnim = new Anim(MotionWaveRow, 140, 100, 100, 95, 110, 100, 120, 220);
+        static readonly Anim MotionCelebrateAnim = new Anim(MotionCelebrateRow, 110, 120, 150, 160, 140, 150, 220, 180);
+        bool loadedMotionV2, motionV2Jump, motionV2Wave, motionV2Celebrate;
+
+        // V3 不执行外部脚本。仅识别三个明确命名的新皮肤及固定、可选的透明动作行。
+        // 每轨最多16格，占2行；8/12格允许尾部留空，中间缺格则整轨回退。不同皮肤不共享位图。
+        const string MotionV3Skin = "firefly-motion-v3.png", MilitaryV3Skin = "firefly-v3-military.png",
+            CasualV3Skin = "firefly-v3-casual.png";
+        const int MotionV3FirstRow = 15;
+        static readonly string[] MotionV3Tracks = { "idle", "think", "read", "type", "wave", "approval", "fail", "pat",
+            "rest", "play", "subagent", "celebrate", "jump", "run-right", "run-left" };
+        readonly Dictionary<string, Anim> v3Tracks = new Dictionary<string, Anim>(StringComparer.Ordinal);
+        bool loadedMotionV3, wardrobeV3, casualV3;
+
+        static bool IsV3Skin(string name)
+        {
+            return string.Equals(name, MotionV3Skin, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, MilitaryV3Skin, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, CasualV3Skin, StringComparison.OrdinalIgnoreCase);
+        }
+
+        static int[] TrackTiming(string key, int count)
+        {
+            // 新绘12格的关键节拍按资产分镜设定；8/16格使用下面的通用规则。
+            if ((key == "run-right" || key == "run-left") && count == 12)
+                return new[] { 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60 };
+            if (key == "jump" && count == 16)
+                return new[] { 90, 60, 60, 90, 55, 55, 60, 100, 80, 60, 60, 60, 100, 75, 90, 150 };
+            if (count == 12)
+            {
+                if (key == "read") return new[] { 180, 130, 500, 420, 180, 130, 130, 220, 450, 100, 360, 450 };
+                if (key == "type") return new[] { 180, 120, 90, 100, 100, 90, 160, 90, 130, 100, 90, 170 };
+                if (key == "pat") return new[] { 100, 110, 130, 160, 150, 160, 135, 125, 140, 130, 130, 150 };
+                if (key == "think") return new[] { 100, 120, 150, 240, 180, 200, 240, 220, 150, 170, 110, 180 };
+                if (key == "approval") return new[] { 150, 160, 130, 120, 180, 220, 160, 220, 130, 180, 130, 1000 };
+                if (key == "play") return new[] { 130, 115, 140, 105, 105, 150, 175, 140, 140, 130, 120, 150 };
+                if (key == "rest") return new[] { 170, 140, 220, 150, 140, 140, 175, 175, 220, 240, 400, 600 };
+            }
+            // 按行为类型设计时序，不统一帧延迟；首尾关键姿势保留停顿。
+            var dur = new int[count];
+            int baseMs = key == "type" ? 95 : key == "read" ? 165 : key == "think" ? 145 :
+                key == "rest" ? 320 : key == "run-left" || key == "run-right" ? 90 :
+                key == "jump" ? 90 : key == "idle" ? 140 : 110;
+            for (int i = 0; i < count; i++) dur[i] = baseMs;
+            if (key == "rest") { dur[0] = 480; dur[count - 1] = 3400; }
+            else if (key == "idle") { dur[0] = 1700; dur[count - 1] = 1300; }
+            else if (key == "run-left" || key == "run-right") { /* 方向循环不留长停顿 */ }
+            else if (key == "jump") { dur[0] = 140; dur[count - 2] = 150; dur[count - 1] = 200; }
+            else if (key == "approval") { dur[0] = 160; dur[count - 2] = 160; dur[count - 1] = 320; }
+            else if (key == "fail") { dur[0] = 140; dur[count / 2] = 240; dur[count - 1] = 320; }
+            else if (key == "think" || key == "read" || key == "type")
+            { dur[0] = baseMs + 55; dur[count - 1] = baseMs + 100; }
+            else { dur[0] = 140; dur[count - 2] = 140; dur[count - 1] = 220; }
+            return dur;
+        }
+
+        bool HasV3Ink(BitmapSource frame)
+        {
+            if (frame == null || frame.PixelWidth != CellW || frame.PixelHeight != CellH) return false;
+            // 休息可能是低位睡姿，不能只扫描站姿胸部。
+            for (int y = 16; y < CellH; y += 16)
+            {
+                frame.CopyPixels(new Int32Rect(0, y, CellW, 1), sitScan, sitScan.Length, 0);
+                int count = 0;
+                for (int i = 3; i < sitScan.Length; i += 4)
+                    if (sitScan[i] >= 64 && ++count >= 8) return true;
+            }
+            return false;
+        }
+
+        Anim ReadV3Track(BitmapSource[,] source, string key, int row)
+        {
+            if (source == null || source.GetLength(1) != 8 || source.GetLength(0) <= row) return null;
+            int count = 0;
+            bool gap = false;
+            for (int i = 0; i < 16; i++)
+            {
+                int r = row + i / 8;
+                BitmapSource f = r < source.GetLength(0) ? source[r, i % 8] : null;
+                bool ink = HasV3Ink(f);
+                if (!ink) { gap = true; continue; }
+                if (gap) return null;
+                count++;
+            }
+            return count == 8 || count == 12 || count == 16 ? new Anim(row, true, TrackTiming(key, count)) : null;
+        }
+
+        Anim V3Track(string key)
+        {
+            Anim a;
+            return v3Tracks.TryGetValue(key, out a) ? a : null;
+        }
+        bool HasV3Track(string key) { return V3Track(key) != null; }
+        static string V3AnimationKey(string name)
+        {
+            if (name == "jumping") return "jump";
+            if (name == "waving") return "wave";
+            if (name == "failed") return "fail";
+            if (name == "running-right") return "run-right";
+            if (name == "running-left") return "run-left";
+            return name;
+        }
+
+        bool CanUseAnimation(string name)
+        {
+            return Anims.ContainsKey(name) || HasV3Track(V3AnimationKey(name));
+        }
+
+        bool OptionalOverlay(string name)
+        {
+            if (!cfg.RichMotion || (name == "subagent" && FocusQuiet) || !HasV3Track(name)) return false;
+            Overlay(name, 1);
+            return true;
+        }
+
+        bool HasMotionRow(BitmapSource[,] source, int row)
+        {
+            if (source == null || source.GetLength(1) != 8 || source.GetLength(0) <= row) return false;
+            for (int col = 0; col < 8; col++)
+            {
+                BitmapSource f = source[row, col];
+                if (f == null || f.PixelWidth != CellW || f.PixelHeight != CellH || !HasSitInk(f)) return false;
+            }
+            return true;
+        }
+
+        void ConfigureMotionRows(string loadedName, BitmapSource[,] source)
+        {
+            loadedMotionV3 = IsV3Skin(loadedName);
+            wardrobeV3 = loadedMotionV3 && !string.Equals(loadedName, MotionV3Skin, StringComparison.OrdinalIgnoreCase);
+            casualV3 = string.Equals(loadedName, CasualV3Skin, StringComparison.OrdinalIgnoreCase);
+            loadedMotionV2 = loadedMotionV3 || string.Equals(loadedName, MotionV2Skin, StringComparison.OrdinalIgnoreCase);
+            v3Tracks.Clear();
+            if (loadedMotionV3)
+                for (int i = 0; i < MotionV3Tracks.Length; i++)
+                {
+                    string key = MotionV3Tracks[i];
+                    Anim track = ReadV3Track(source, key, MotionV3FirstRow + 2 * i);
+                    if (track != null) v3Tracks.Add(key, track);
+                }
+            Anim rest = V3Track("rest");
+            if (casualV3 && rest != null && rest.Dur.Length == 12)
+                v3Tracks.Add("wake", new Anim(rest.RowAt(8), false, rest.Dur.Skip(8).Take(4).ToArray()));
+            motionV2Jump = loadedMotionV2 && HasMotionRow(source, MotionJumpRow);
+            motionV2Wave = loadedMotionV2 && HasMotionRow(source, MotionWaveRow);
+            motionV2Celebrate = loadedMotionV2 && HasMotionRow(source, MotionCelebrateRow);
+            // 皮肤热切换时动画可能恰在第8帧；回退五帧皮肤不得保留越界索引。
+            frameIdx = 0;
+            frameElapsed = curFrameDur = 0;
+            actionFrame = actionSheetKey = null;
+            sitColumns = -1;
+            ResetIdleGlance();
+            if (actionTorso != null) ResetActionLayer();
+        }
+
+        Anim ActiveAnimation(string name)
+        {
+            Anim a = V3Track(V3AnimationKey(name));
+            if (a != null) return a;
+            if (name == "jumping" && motionV2Jump) return MotionJumpAnim;
+            if (name == "waving" && motionV2Wave) return MotionWaveAnim;
+            // 切换皮肤后可能仍有旧装扮的可选动作排队，仅从新装扮自己的基础行复位。
+            if (name == "pat" || name == "play") name = "jumping";
+            else if (name == "subagent") name = "running";
+            else if (name == "rest" || name == "wake") name = "idle";
+            return Anims.TryGetValue(name, out a) ? a : Anims["idle"];
+        }
+
+        bool CosmeticBeforeApproval(string name)
+        {
+            return name == "jumping" || (loadedMotionV3 && (name == "pat" || name == "play" || name == "subagent" || name == "wake"));
+        }
+
+        void InterruptExpandedJumpForWait()
+        {
+            // 新动作不能延迟真正的授权招手。只清理视觉上的过时动作；
+            // 不碰会话、气泡、经验及其他等待播放的动作。
+            if (!loadedMotionV3 && !motionV2Jump && !motionV2Celebrate) return;
+            RemoveVisualOverlays(CosmeticBeforeApproval);
+        }
+
+        void InterruptV3CosmeticsForResult()
+        {
+            if (!loadedMotionV3 || BaseState() == "waiting") return;
+            // 确定的任务结果接管视觉，避免在接球或子代理提示期间消耗庆祝时序。
+            RemoveVisualOverlays(name => CosmeticBeforeApproval(name) || name == "waving" ||
+                name == "failed" || name == "rest" || name == "running-right" || name == "running-left");
+        }
+
+        void RemoveVisualOverlays(Predicate<string> remove)
+        {
+            if ((!overlay.HasValue || !remove(overlay.Value.Key)) &&
+                !overlays.Any(item => remove(item.Key))) return;
+            int count = overlays.Count;
+            for (int i = 0; i < count; i++)
+            {
+                var pending = overlays.Dequeue();
+                if (!remove(pending.Key)) overlays.Enqueue(pending);
+            }
+            if (overlay.HasValue && remove(overlay.Value.Key))
+            {
+                overlay = overlays.Count > 0 ? (KeyValuePair<string, int>?)overlays.Dequeue() : null;
+                frameIdx = 0;
+                frameElapsed = curFrameDur = 0;
+            }
+            lastOverlayKey = overlays.Count > 0 ? overlays.Last().Key : null;
+        }
+
+        bool IsIdleHoldFrame(int step)
+        {
+            Anim idle = ActiveAnimation("idle");
+            if (step < 0 || step >= idle.Dur.Length) return false;
+            if (HasV3Track("idle")) return step == 0 || step == idle.Dur.Length - 1;
+            return idle.Column(step) == 0 || idle.Column(step) == 5;
+        }
+
+        // 供矢量动作同步使用：到达末帧后保持，不重新从第一格开始。
+        static int FrameStepAt(Anim anim, double age)
+        {
+            for (int i = 0; i < anim.Dur.Length - 1; i++)
+            {
+                if (age < anim.Dur[i]) return i;
+                age -= anim.Dur[i];
+            }
+            return anim.Dur.Length - 1;
+        }
+        static int FrameColumnAt(Anim anim, double age) { return anim.Column(FrameStepAt(anim, age)); }
+        static int FrameCellAt(Anim anim, double age) { return anim.CellAt(FrameStepAt(anim, age)); }
+
+        static int TrackRangeMs(Anim anim, int first, int last)
+        {
+            int ms = 0; for (int i = first; i <= last; i++) ms += anim.Dur[i]; return ms;
+        }
+        static int TrackRangeStep(Anim anim, int first, int last, double age, bool loop)
+        {
+            if (loop) age %= TrackRangeMs(anim, first, last);
+            for (int i = first; i < last; i++)
+            {
+                if (age < anim.Dur[i]) return i;
+                age -= anim.Dur[i];
+            }
+            return last;
+        }
+        void UseActionRange(Anim anim, int first, int last, double age, bool loop)
+        {
+            if (frames == null || anim == null) return;
+            int step = TrackRangeStep(anim, first, last, age, loop);
+            actionFrame = frames[anim.RowAt(step), anim.Column(step)];
+        }
+
+        void UseActionTrack(Anim anim, double age, bool loop)
+        {
+            if (frames == null || anim == null) return;
+            int step = FrameStepAt(anim, loop ? age % anim.TotalMs : age);
+            actionFrame = frames[anim.RowAt(step), anim.Column(step)];
+        }
+
         double FrameDur(string animName, int idx)
         {
-            Anim a = Anims[animName];
-            int d = a.Dur[idx];
-            if (animName == "idle" && (idx == 0 || idx == 5))
-                return 700 + rnd.Next(1101); // 700~1800ms 随机停留，使眨眼节奏更自然
-            return d;
+            Anim a = ActiveAnimation(animName);
+            if (animName == "idle" && IsIdleHoldFrame(idx))
+                return idx == 0 ? 1450 + rnd.Next(1401) : 700 + rnd.Next(751);
+            return a.Dur[idx];
         }
 
         void TriggerSquash(double sx, double sy, double durMs)
@@ -62,8 +324,59 @@ namespace FireflyPet
             squashTx.ScaleY = 1.0 + (squashSy - 1.0) * env;
         }
 
+        // 偶尔自主瞥一眼，复用已绘制的 16 个视线方向，不拉伸身体、不依赖鼠标移动。
+        const double IdleGlanceMs = 1130;
+        double idleGlanceStart = -1, nextIdleGlance = -1;
+        bool idleGlanceRight;
+
+        static int IdleGlanceCell(double age, bool right)
+        {
+            if (age < 110 || age >= 970) return 0;
+            if (age < 260 || age >= 820) return right ? 73 : 87;
+            return right ? 74 : 86;
+        }
+
+        void ResetIdleGlance()
+        {
+            idleGlanceStart = nextIdleGlance = -1;
+        }
+
+        int IdleGlance()
+        {
+            if (curAnim != "idle" || !cfg.RichMotion ||
+                wardrobeV3 ||
+                overlay.HasValue || overlays.Count > 0 ||
+                pressed || dragging || throwing || walking || perched || perchArriving || perchReturning ||
+                gameOn || ballOn || looking || lifeNapping || lifePeeking || away ||
+                lastIdleSeconds >= AwaySeconds || actionFrame != null)
+            {
+                ResetIdleGlance();
+                return -1;
+            }
+            double now = clock.Elapsed.TotalMilliseconds;
+            if (idleGlanceStart >= 0)
+            {
+                double age = now - idleGlanceStart;
+                if (age < IdleGlanceMs) return IdleGlanceCell(age, idleGlanceRight);
+                ResetIdleGlance();
+            }
+            if (nextIdleGlance < 0) nextIdleGlance = now + 9000 + rnd.Next(8001);
+            if (now < nextIdleGlance || !IsIdleHoldFrame(frameIdx) || curFrameDur - frameElapsed < IdleGlanceMs)
+                return -1;
+            idleGlanceStart = now;
+            idleGlanceRight = rnd.Next(2) == 0;
+            WakeFrameRate();
+            return IdleGlanceCell(0, idleGlanceRight);
+        }
+
+        int RestHoldStep(Anim anim)
+        {
+            return casualV3 && anim.Dur.Length == 12 ? 7 : anim.Dur.Length - 1;
+        }
+
         void Advance(double dt)
         {
+            if (curAnim != "idle") ResetIdleGlance();
             if (curAnim == "look")
             {
                 int li = lookIdx < 0 ? 0 : lookIdx;
@@ -71,13 +384,20 @@ namespace FireflyPet
                 SetFrame(r, c);
                 return;
             }
-            Anim a = Anims[curAnim];
+            Anim a = ActiveAnimation(curAnim);
             if (curFrameDur <= 0) curFrameDur = FrameDur(curAnim, frameIdx);
             frameElapsed += dt;
             while (frameElapsed >= curFrameDur)
             {
                 frameElapsed -= curFrameDur;
                 frameIdx++;
+                if (curAnim == "rest" && !overlay.HasValue && frameIdx > RestHoldStep(a))
+                {
+                    frameIdx = RestHoldStep(a);
+                    frameElapsed = 0;
+                    curFrameDur = FrameDur(curAnim, frameIdx);
+                    break;
+                }
                 if (frameIdx >= a.Dur.Length)
                 {
                     if (overlay.HasValue && overlay.Value.Key == curAnim && !dragging && !walking)
@@ -110,7 +430,7 @@ namespace FireflyPet
                                 }
                                 curAnim = next;
                             }
-                            a = Anims[curAnim];
+                            a = ActiveAnimation(curAnim);
                             frameIdx = 0; frameElapsed = 0;
                             curFrameDur = FrameDur(curAnim, 0);
                             break;
@@ -119,8 +439,23 @@ namespace FireflyPet
                     frameIdx = 0;
                 }
                 curFrameDur = FrameDur(curAnim, frameIdx);
+                // 长时间待机保持原有节电节奏，仅在眼睛动作进入时临时提到 33ms。
+                // 丢掉来自慢速 Tick 的余量，让第一个短帧不会被 120ms 的旧 Tick 吃掉。
+                if (curAnim == "idle" && !IsIdleHoldFrame(frameIdx) &&
+                    lastIdleSeconds < AwaySeconds && tickTimer != null && tickTimer.Interval >= IdleTickSpan)
+                {
+                    frameElapsed = 0;
+                    WakeFrameRate();
+                    break;
+                }
             }
-            SetFrame(a.Row, frameIdx);
+            // When a valid V4 rig owns autonomous idle expressions, don't advance an invisible
+            // legacy glance state. Cursor-directed Look still uses the original look atlas.
+            bool layeredIdle = v4IdleEligible && v4LayerPixels != null;
+            if (layeredIdle) ResetIdleGlance();
+            int glance = curAnim == "idle" && !layeredIdle ? IdleGlance() : -1;
+            if (glance >= 0) SetFrame(glance / 8, glance % 8);
+            else SetFrame(a.RowAt(frameIdx), a.Column(frameIdx));
         }
 
         BitmapSource shown;
@@ -128,12 +463,13 @@ namespace FireflyPet
         {
             // 动作只替换本次显示帧，原动画的计时、队列和眨眼照常推进。换肤时立即丢弃旧帧。
             var f = actionFrame != null && actionSheetKey == frames[0, 0] ? actionFrame : frames[r, c];
+            f = V4Frame(f);
             if (f != shown) { shown = f; sprite.Source = f; }
         }
 
         void Overlay(string name, int loops)
         {
-            if (!Anims.ContainsKey(name) || loops <= 0) return;
+            if (!CanUseAnimation(name) || loops <= 0) return;
             WakeFrameRate();
             if (!overlay.HasValue)
             {
@@ -376,8 +712,12 @@ namespace FireflyPet
             if (now - lastBeat < 150 || !IsVisible) return;
             lastBeat = now;
             Anim a;
-            if (!overlay.HasValue && !dragging && !walking && Anims.TryGetValue(curAnim, out a) && frameIdx < a.Dur.Length)
-                frameElapsed = Math.Max(frameElapsed, curFrameDur > 0 ? curFrameDur : a.Dur[frameIdx]);
+            if (!overlay.HasValue && !dragging && !walking && Anims.TryGetValue(curAnim, out a))
+            {
+                a = ActiveAnimation(curAnim);
+                if (frameIdx < a.Dur.Length)
+                    frameElapsed = Math.Max(frameElapsed, curFrameDur > 0 ? curFrameDur : a.Dur[frameIdx]);
+            }
             double k = Math.Max(scale, 0.6), x = spriteW * (0.35 + 0.3 * rnd.NextDouble()), y = spriteH * 0.58;
             Particle(Dot(6 * k), GlowGold, x, y, x + (rnd.NextDouble() - 0.5) * 24 * k, y - 26 * k, 600, 0, true);
         }

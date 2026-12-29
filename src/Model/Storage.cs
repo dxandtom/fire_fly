@@ -1339,7 +1339,20 @@ namespace FireflyPet
     {
         public int Row;
         public int[] Dur;
+        readonly int[] columns;
+        readonly bool spanRows;
         public Anim(int row, params int[] dur) { Row = row; Dur = dur; }
+        public Anim(int row, bool spanRows, params int[] dur) { Row = row; Dur = dur; this.spanRows = spanRows; }
+        public Anim(int row, int[] columns, params int[] dur)
+        {
+            Row = row; Dur = dur;
+            if (columns == null || columns.Length != dur.Length) throw new ArgumentException("Animation cells and timing differ");
+            this.columns = columns;
+        }
+        public int RowAt(int step) { return spanRows ? Row + step / 8 : Row; }
+        public int Column(int step) { return spanRows ? step % 8 : columns == null ? step : columns[step]; }
+        public int CellAt(int step) { return RowAt(step) * 8 + Column(step); }
+        public int TotalMs { get { int ms = 0; foreach (int d in Dur) ms += d; return ms; } }
     }
 
     class Session

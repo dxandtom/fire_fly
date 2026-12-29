@@ -214,7 +214,7 @@ namespace FireflyPet
                 catch (IOException) { return false; }
             }
 
-            internal static bool Valid(byte[] data)
+            internal static bool Valid(byte[] data, int companionRows = 0)
             {
                 if (data == null || data.Length < 33 || !data.Take(8).SequenceEqual(Signature)) return false;
                 uint width = Word(data, 16), height = Word(data, 20);
@@ -235,7 +235,7 @@ namespace FireflyPet
                     if (pos == 8)
                     {
                         if (type != 0x49484452 || length != 13 || width < SpriteCellWidth * 8 ||
-                            height < SpriteCellHeight * 11 || width > int.MaxValue || height > int.MaxValue ||
+                            (companionRows == 0 ? height < SpriteCellHeight * 11 : (height != SpriteCellHeight * companionRows || width != SpriteCellWidth * 8)) || width > int.MaxValue || height > int.MaxValue ||
                             !DepthAllowed(color, depth) || data[26] != 0 || data[27] != 0 || data[28] > 1) return false;
                     }
                     else if (type == 0x504c5445) // PLTE
@@ -276,6 +276,27 @@ namespace FireflyPet
             byte[] data = CheckedFile.ReadBounded(file, SpriteByteLimit);
             file.Position = 0;
             return SpritePng.Valid(data);
+        }
+
+        internal static int MotionCompanionRows(string name)
+        {
+            string[] stems = { "firefly-motion-v3", "firefly-v3-military", "firefly-v3-casual" };
+            foreach (string stem in stems)
+            {
+                if (string.Equals(name, stem + "-rig.png", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(name, stem + "-moments.png", StringComparison.OrdinalIgnoreCase)) return 2;
+                if (string.Equals(name, stem + "-transitions.png", StringComparison.OrdinalIgnoreCase)) return 3;
+            }
+            return 0;
+        }
+
+        internal static bool ValidMotionCompanion(FileStream file, int rows)
+        {
+            if ((rows != 2 && rows != 3) || file.Length <= 0 || file.Length > SpriteByteLimit) return false;
+            file.Position = 0;
+            byte[] data = CheckedFile.ReadBounded(file, SpriteByteLimit);
+            file.Position = 0;
+            return SpritePng.Valid(data, rows);
         }
 
         // 把插件里的 exe 和素材同步到 ~/.claude/firefly-pet/app。
@@ -366,7 +387,9 @@ namespace FireflyPet
         {
             using (var file = CheckedFile.OpenForRead(source))
             {
-                if ((required || source.EndsWith(".png", StringComparison.OrdinalIgnoreCase)) && !ValidSprite(file))
+                int companionRows = MotionCompanionRows(System.IO.Path.GetFileName(source));
+                if ((required || source.EndsWith(".png", StringComparison.OrdinalIgnoreCase)) &&
+                    !(companionRows > 0 ? ValidMotionCompanion(file, companionRows) : ValidSprite(file)))
                     throw new IOException("精灵表无效");
                 if (sameVersion && CheckedFile.ExistingRegular(target))
                     using (var existing = CheckedFile.OpenForRead(target))
