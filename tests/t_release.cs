@@ -274,10 +274,11 @@ namespace FireflyPet
             AssertCase(V4BlinkActive && v4IdleFace == 2 && tickTimer.Interval == ActiveTickSpan &&
                 !ShouldSlowIdle(noon, "idle") && sprite.Source == V4Frame(null),
                 "visible rig blink wakes the timer, not the covered legacy frame");
-            UpdateV4Visual(4200, "idle", "idle");
-            UpdateTickInterval(noon, 0, "idle");
+            UpdateV4Visual(v4FaceUntil - 1, "idle", "idle");
+            AssertCase(V4BlinkActive && tickTimer.Interval == ActiveTickSpan, "blink keeps fast ticks until expiry");
+            UpdateV4Visual(v4FaceUntil, "idle", "idle");
             AssertCase(!V4BlinkActive && v4IdleFace == 1 && tickTimer.Interval == IdleTickSpan,
-                "short rig blink restores neutral and sparse idle cadence");
+                "blink expiry itself restores neutral and sparse idle cadence");
             cfg.LifeEnabled = false;
             UpdateV4Visual(4250, "idle", "idle");
             frameIdx = 0; curFrameDur = 1900; frameElapsed = 1890;
@@ -642,6 +643,62 @@ namespace FireflyPet
             finally { Program.AppDir = savedApp; }
         }
 
+        void CheckResultPats(string skin)
+        {
+            DateTime noon = DateTime.Today.AddHours(12);
+            cfg.PatHearts = true;
+            foreach (bool fail in new[] { false, true })
+            {
+                ActionResult(fail);
+                TickAt(0, noon);
+                WorkPose expected = fail ? WorkPose.Rally : WorkPose.Celebrate;
+                double duration = fail ? ActiveRallyMs() : ActiveCelebrationMs();
+                long xp = stats.Xp, pats = stats.Pats;
+                int daily = stats.TodayPats;
+                OnClick();
+                AssertCase(stats.Xp == xp + Growth.XpPat && stats.Pats == pats + 1 && stats.TodayPats == daily + 1 &&
+                    lifePatEnd > 0 && !squashOn && !overlay.HasValue && overlays.Count == 0,
+                    "pat rewards and hearts without displacing " + expected + " on " + skin);
+                foreach (double age in new[] { 150.0, duration - 1 })
+                {
+                    TickAt(age, noon);
+                    int cell = fail ? FrameCellAt(ActiveAnimation("failed"), age) : ActiveCelebrationCell(age, false);
+                    AssertCase(ResultActive(age) && workPose == expected && actionFrame == frames[cell / 8, cell % 8] &&
+                        sprite.Source == actionFrame, "pat preserves " + expected + " at " + age + " on " + skin);
+                }
+                // 事件时钟固定为零。让结果恰好到期，下一次点击应立即响应。
+                resultSince = -duration;
+                lastTickMs = 0;
+            }
+            cfg.PatHearts = false;
+        }
+
+        void CheckPerchedPat(string skin, Anim pat)
+        {
+            // 固定在已落稳的窗沿，直接推进绘制，避免 UpdatePerch 查询真实前台窗口。
+            cfg.Perch = perched = true;
+            curLevel = Growth.PerchLevel;
+            stats.Xp = Growth.TotalXp(curLevel);
+            UpdateActions(0, 0, "idle");
+            OnClick();
+            AssertCase(overlay.HasValue && overlay.Value.Key == "pat", "perched click starts pat on " + skin);
+            curAnim = overlay.Value.Key;
+            Matrix expected = Matrix.Identity;
+            if (skin != Program.DefaultSprite) expected.Translate(0, (SeatPivot - 203) * (spriteH / CellH));
+            double age = 0;
+            for (int i = 0; i < pat.Dur.Length; i++)
+            {
+                int dt = i == 0 ? 0 : pat.Dur[i - 1];
+                age += dt;
+                UpdateActions(age, dt, "idle");
+                Advance(dt);
+                AssertCase(sprite.Source == frames[pat.RowAt(i), pat.Column(i)] && actionBody.Matrix == expected,
+                    "perched pat keeps its window edge alignment on " + skin + " frame " + i);
+            }
+            cfg.Perch = perched = false;
+            RemoveVisualOverlays(name => true);
+        }
+
         static void CheckBundledPat(string temp, string assetsDir, string skin)
         {
             string bin = IOPath.GetDirectoryName(IOPath.GetFullPath(assetsDir));
@@ -672,16 +729,18 @@ namespace FireflyPet
                     if (!p0.SequenceEqual(p1)) anyMotion = true;
                 }
                 AssertCase(anyMotion, "pat must not be repeated neutral bitmap: " + skin);
+                pet.CheckResultPats(skin);
                 long xp = pet.stats.Xp, pats = pet.stats.Pats;
                 pet.OnEnter(null, null);
                 pet.OnClick();
                 pet.TickAt(33, DateTime.Today.AddHours(12));
                 AssertCase(pet.curAnim == "pat" && pet.frameIdx == 0 &&
-                    pet.sprite.Source == pet.frames[pat.Row, 0] &&
+                    pet.sprite.Source == pet.frames[pat.Row, 0] && pet.actionBody.Matrix.IsIdentity &&
                     pet.stats.Xp == xp + Growth.XpPat && pet.stats.Pats == pats + 1 &&
                     pet.lifePatEnd == 0,
                     "real click immediately shows same-skin pat with hearts off and one XP award: " + skin);
                 pet.RemoveVisualOverlays(name => true);
+                pet.CheckPerchedPat(skin, pat);
                 pet.cfg.RichMotion = false;
                 pet.OnClick();
                 pet.TickAt(66, DateTime.Today.AddHours(12));
@@ -1468,6 +1527,17 @@ namespace FireflyPet
                 rest = V3Track("rest");
                 AssertCase(wardrobeV3 && casualV3 && RestHoldStep(rest) == 7 && HasV3Track("wake") &&
                     ActiveAnimation("wake").Row == rest.Row + 1, "casual sleep holds asleep then separate once-only wake tail");
+                double sy = spriteH / CellH;
+                foreach (string key in new[] { "pat", "play", "subagent", "wake" })
+                {
+                    overlay = new KeyValuePair<string, int>(key, 1);
+                    DrawActionPose(WorkPose.Rest, 0, true, false, 1, sy);
+                    AssertCase(Math.Abs(203 * sy + actionBody.Matrix.OffsetY - SeatPivot * sy) < 0.001,
+                        "standing overlay stays on the window edge: " + key);
+                    DrawActionPose(WorkPose.Rest, 0, true, true, 1, sy);
+                    AssertCase(actionBody.Matrix.IsIdentity, "custom seat keeps its own alignment: " + key);
+                }
+                overlay = null;
                 int readRow = MotionV3FirstRow + 2 * Array.IndexOf(MotionV3Tracks, "read");
                 atlas[readRow, 3] = null;
                 ConfigureMotionRows(Program.MilitarySprite, atlas); cfg.Spritesheet = Program.MilitarySprite;

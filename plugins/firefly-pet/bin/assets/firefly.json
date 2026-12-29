@@ -5,7 +5,7 @@
   "is_custom": true,
   "active_pet_id": "pet_6ad3345d9a188191a8df466e89681eee",
   "spritesheet": "firefly-classic.png",
-  "sha256": "43bf7bfa859d800d2fe931c2afdc68ee0f0a2393673f7af9512dbd9d062c59c0",
+  "sha256": "2c5821ecdb4964ad08403a211f363f1cc41a2d9e0b6a61cbc59167252bce3df6",
   "generation_mode": "built-in image_gen",
   "prompt_set": "archive: firefly-pixel/prompts",
   "storage": "local, authorized by user",

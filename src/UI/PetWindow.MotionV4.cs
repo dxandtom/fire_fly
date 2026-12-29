@@ -231,6 +231,7 @@ namespace FireflyPet
                 return;
             }
             if (v4IdleFace != 1 && now < v4FaceUntil) return;
+            bool wasBlinking = V4BlinkActive;
             v4IdleFace = 1;
             if (now >= v4NextBlink)
             {
@@ -250,6 +251,8 @@ namespace FireflyPet
                     v4IdleFace = pick; v4FaceUntil = now + 350 + rnd.Next(501);
                 }
             }
+            if (wasBlinking && !V4BlinkActive)
+                UpdateTickInterval(DateTime.Now, lastIdleSeconds, BaseState());
         }
         void CancelV4Moment(double now)
         {

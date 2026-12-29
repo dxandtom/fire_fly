@@ -162,6 +162,8 @@ namespace FireflyPet
         bool OptionalOverlay(string name)
         {
             if (!cfg.RichMotion || !HasV3Track(name)) return false;
+            // 摸头已记账，结果展示期间不排队，也不触发调用方的弹跳回退。
+            if (name == "pat" && ResultActive(clock.Elapsed.TotalMilliseconds)) return true;
             if (name == "subagent" && !CanGreetSubagent()) return false;
             if (jumpPreparation == name && overlay.HasValue && overlay.Value.Key == "jumping")
                 FinishOverlay();

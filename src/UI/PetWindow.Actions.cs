@@ -576,13 +576,9 @@ namespace FireflyPet
             if (actionProps.Visibility != props) actionProps.Visibility = props;
             if (actionMarks.Visibility != marks) actionMarks.Visibility = marks;
 
-            if (cosmeticTrack)
-            {
-                actionBody.Matrix = Matrix.Identity;
-                return;
-            }
+            // 互动帧跳过工作姿势，仍与其他站立帧共用下方的窗沿对齐。
             double tilt = 0, lift = 0, width = 1, height = 1;
-            switch (pose)
+            switch (cosmeticTrack ? WorkPose.Rest : pose)
             {
                 case WorkPose.Start:
                 {
@@ -745,7 +741,7 @@ namespace FireflyPet
                 lift *= 0.3;
                 if (wardrobeV3 && !custom) lift += 203 - SeatPivot; // 同装扮中性落脚帧对齐窗沿
                 // 工作时只动道具，避免自定义坐姿把整个人带歪。
-                if (custom && !v4SeatActive && pose != WorkPose.Start && pose != WorkPose.Celebrate && !IsWorkingPose(pose))
+                if (custom && !cosmeticTrack && !v4SeatActive && pose != WorkPose.Start && pose != WorkPose.Celebrate && !IsWorkingPose(pose))
                     tilt += looking && lookIdx >= 0 ? 2.4 * Math.Sin(lookIdx * FullTurn / 16) : 1.6 * Math.Sin(phase / 2);
             }
             double pivot = (sitting ? SeatPivot : pose == WorkPose.Celebrate ? 203 : 196) * sy;
