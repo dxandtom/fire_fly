@@ -1,0 +1,40 @@
+plugins/firefly-pet/.claude-plugin/plugin.json
+  s_886a95fe775a38::t_b151cb010034f4 3
+README.md
+  h_f7f0ea5d4240cc 34,54-55
+docs/animation-v4/usage.md
+  h_f7f0ea5d4240cc 1
+plugins/firefly-pet/bin/assets/firefly.json
+  h_f7f0ea5d4240cc 8
+src/UI/PetWindow.Actions.cs
+  h_f7f0ea5d4240cc 579,581,744
+src/UI/PetWindow.Animation.cs
+  h_f7f0ea5d4240cc 165-166
+src/UI/PetWindow.MotionV4.cs
+  h_f7f0ea5d4240cc 234,254-255
+tests/t_release.cs
+  h_f7f0ea5d4240cc 277-279,281,646-701,732,738,743,1530-1540
+tests/t_release.ps1
+  h_f7f0ea5d4240cc 1
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "99d6bd3b6a4541d502229f633934b86ba87911d0",
+  "prompts": {},
+  "humans": {
+    "h_f7f0ea5d4240cc": {
+      "author": "dxandtom <x7730716@gmail.com>"
+    }
+  },
+  "sessions": {
+    "s_886a95fe775a38": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1e9b9-6be5-7322-b7b4-04baa56fe669",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "dxandtom <x7730716@gmail.com>"
+    }
+  }
+}
