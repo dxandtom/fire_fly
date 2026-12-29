@@ -9,13 +9,112 @@ namespace FireflyPet
 {
     public partial class PetWindow
     {
-        enum WorkPose { Rest, Start, Read, Type, Think, Wave, Rally, Spin }
+        enum WorkPose { Rest, Start, Read, Type, Think, Wave, Approval, Rally, Celebrate }
 
-        const double SeatPivot = 171, StartMs = 560, RallyMs = 1530, SpinMs = 1080;
+        const double SeatPivot = 171, StartMs = 560, RallyMs = 1530, CelebrateMs = 1360, WaveMs = 880;
+        // 庆祝顺序：原有起跳、落地、抬手、笑眼、收手。不将正面图镜像压扁来模拟转身。
+        static readonly int[] CelebrateCells = { 32, 33, 34, 35, 36, 25, 26, 25, 27 };
+        static readonly int[] CelebrateEnds = { 90, 230, 400, 510, 650, 780, 1070, 1200, 1360 };
+        static readonly int[] RallyEnds = { 130, 280, 460, 710, 940, 1120, 1280, 1530 };
+
+        static int ChoreographyCell(int[] cells, int[] ends, double age)
+        {
+            for (int i = 0; i < ends.Length - 1; i++)
+                if (age < ends[i]) return cells == null ? i : cells[i];
+            return cells == null ? ends.Length - 1 : cells[ends.Length - 1];
+        }
+
+        static int CelebrationCell(double age, bool sitting)
+        {
+            // 坐姿不离开窗沿；没有专用坐姿时只用抬手/笑眼的上半身。
+            if (sitting) return age < 220 || age >= 1200 ? 27 : age < 410 || age >= 1070 ? 25 : 26;
+            return ChoreographyCell(CelebrateCells, CelebrateEnds, age);
+        }
+
+        double ActiveRallyMs()
+        {
+            Anim fail = V3Track("fail");
+            return fail == null ? RallyMs : fail.TotalMs;
+        }
+
+        double ThinkExitMs()
+        {
+            Anim thoughtTrack = V3Track("think");
+            return celebrateWithIdea && thoughtTrack != null && thoughtTrack.Dur.Length == 12 ?
+                TrackRangeMs(thoughtTrack, 8, 11) : 0;
+        }
+        double CelebrationJumpMs()
+        {
+            Anim jump = V3Track("jump");
+            return jump != null ? jump.TotalMs : motionV2Jump ? MotionJumpMs : wardrobeV3 ? 0 : 650;
+        }
+
+        double ActiveCelebrationMs()
+        {
+            Anim celebrate = V3Track("celebrate"), greeting = V3Track("wave");
+            return V4SuccessBridgeMs - V4JumpEntryOffset + ThinkExitMs() + CelebrationJumpMs() +
+                (celebrate != null ? celebrate.TotalMs : motionV2Celebrate ? MotionCelebrateMs :
+                 greeting != null ? greeting.TotalMs : motionV2Wave ? MotionWaveMs : CelebrateMs - 650);
+        }
+
+        double ActiveWaveMs()
+        {
+            Anim greeting = V3Track("wave");
+            return greeting != null ? greeting.TotalMs : motionV2Wave ? MotionWaveMs : WaveMs;
+        }
+
+        int ActiveCelebrationCell(double age, bool sitting)
+        {
+            Anim jump = V3Track("jump"), greeting = V3Track("wave"), celebrate = V3Track("celebrate");
+            // 坐姿只从招手行采样，不误用腾空的头尾帧。
+            if (sitting)
+                return greeting != null ? FrameCellAt(greeting, age) :
+                    motionV2Wave ? MotionWaveRow * 8 + FrameColumnAt(MotionWaveAnim, age) : CelebrationCell(age, true);
+            double ideaMs = ThinkExitMs();
+            if (ideaMs > 0 && age < ideaMs)
+            {
+                Anim idea = V3Track("think");
+                return idea.CellAt(TrackRangeStep(idea, 8, 11, age, false));
+            }
+            age = Math.Max(0, age - ideaMs);
+            double jumpMs = CelebrationJumpMs();
+            if (age < jumpMs)
+                return jump != null ? FrameCellAt(jump, age) :
+                    motionV2Jump ? MotionJumpRow * 8 + FrameColumnAt(MotionJumpAnim, age) : CelebrationCell(age, false);
+            double waveAge = age - jumpMs;
+            if (celebrate != null) return FrameCellAt(celebrate, waveAge);
+            if (motionV2Celebrate) return MotionCelebrateRow * 8 + FrameColumnAt(MotionCelebrateAnim, waveAge);
+            return greeting != null ? FrameCellAt(greeting, waveAge) :
+                motionV2Wave ? MotionWaveRow * 8 + FrameColumnAt(MotionWaveAnim, waveAge) : CelebrationCell(650 + waveAge, false);
+        }
+
+        static double SmoothUnit(double p)
+        {
+            p = Math.Max(0, Math.Min(1, p));
+            return p * p * (3 - 2 * p);
+        }
+
+        // 流萤原跳跃图的各格高度不同。沿已绘制的蓄力/起跳/落地调整少量纵向位移，
+        // 让脸部在切换关键姿势时不会突然上/下窜。地面上的首尾不位移，不改变真实窗口坐标。
+        static double CelebrationLift(double age)
+        {
+            if (age < 175) return 0;
+            if (age < 230) return 8 * SmoothUnit((age - 175) / 55);
+            if (age < 315) return -3 + 9 * SmoothUnit((age - 230) / 85);
+            if (age < 400) return 6 - 9 * SmoothUnit((age - 315) / 85);
+            if (age < 510) return 7 - 14 * SmoothUnit((age - 400) / 110);
+            return 0;
+        }
+
+        static double LandingAccent(double age)
+        {
+            // 落地后轻微收势，首尾为零，与精灵自带的跳跃高度不叠加。
+            return age > 510 && age < 650 ? Math.Sin(Math.PI * (age - 510) / 140) : 0;
+        }
         const double FullTurn = Math.PI * 2;
         WorkPose workPose, nextWork, resultPose;
         double poseSince, readyUntil, toolUntil, resultSince, seatAge;
-        bool workRunning, actionVisible, seatCut, spinAfterRally;
+        bool workRunning, actionVisible, seatCut, celebrateAfterRally, celebrateWithIdea;
         BitmapSource actionFrame, actionSheetKey;
         int sitColumns = -1;
 
@@ -27,7 +126,7 @@ namespace FireflyPet
         Decorator actionTorso;
         Canvas actionProps, actionMarks;
         ActionPart cushion, leftBoot, rightBoot, book, leaf, keyboard, leftPaw, rightPaw;
-        ActionPart thought, rays, wave, slump, flash, trail, starOne, starTwo;
+        ActionPart thought, rays, wave, slump, flash, starOne, starTwo;
 
         // 每个活动部件只录制一次矢量图。以后仅修改变换，不重建图形或触发布局。
         sealed class ActionPart : Canvas
@@ -176,9 +275,6 @@ namespace FireflyPet
             slump.Paint("M-5 -7 L-6 3 M1 -8 L0 9 M7 -5 L6 4", null, Periwinkle, 2);
             flash = new ActionPart(actionMarks);
             flash.Paint("M-4 9 L-12 -9 -5 -11 0 7Z M3 7 L6 -5 12 -3 6 9Z", Honey, Outline, 1.6);
-            trail = new ActionPart(actionMarks);
-            trail.Paint("M-84 -7 Q-87 13 1 14 Q63 14 79 3 Q33 17 -52 7 Q-76 3 -84 -7Z", Mint, Marine, 1.3);
-            trail.Paint("M-42 18 Q-16 22 16 19 M65 -9 Q81 -7 85 -1", null, Honey, 2.5);
             starOne = MakeActionStar(actionMarks, Honey);
             starTwo = MakeActionStar(actionMarks, Mint);
         }
@@ -208,13 +304,25 @@ namespace FireflyPet
             return WorkPose.Think;
         }
 
+        Anim WorkTrackForPose(WorkPose pose)
+        {
+            if (pose == WorkPose.Think) return V3Track("think");
+            if (pose == WorkPose.Type) return V3Track("type");
+            if (pose != WorkPose.Read) return null;
+            // 便装/制服中的平板或书本动作允许同装扮共享给检索；不跨皮肤借用旧位图。
+            return V3Track("read") ?? (wardrobeV3 ? V3Track("think") : null);
+        }
+
         void ActionBeat(string tool)
         {
             if (!cfg.RichMotion || !IsVisible) return;
             double now = clock.Elapsed.TotalMilliseconds;
-            if (!workRunning && now >= toolUntil) readyUntil = now + StartMs;
+            bool starts = !workRunning && now >= toolUntil;
+            if (starts) readyUntil = now + StartMs;
             nextWork = PoseForTool(tool);
-            toolUntil = now + 2450;
+            Anim track = WorkTrackForPose(nextWork);
+            // 阅读翻页的实画关键姿势比旧道具动画长，保留最低播放窗口；新工具仍按既有规则可接替。
+            toolUntil = now + Math.Max(2450, track == null ? 0 : track.TotalMs + (starts ? StartMs : 0));
             WakeFrameRate();
         }
 
@@ -222,15 +330,19 @@ namespace FireflyPet
         {
             if (!cfg.RichMotion || !IsVisible) return;
             double now = clock.Elapsed.TotalMilliseconds;
-            WorkPose outcome = fail ? WorkPose.Rally : WorkPose.Spin;
-            if (!fail && resultPose == WorkPose.Rally && now - resultSince < RallyMs)
+            WorkPose outcome = fail ? WorkPose.Rally : WorkPose.Celebrate;
+            if (!fail && resultPose == WorkPose.Rally && now - resultSince < ActiveRallyMs())
             {
                 // 失败与完成可能在同一轮事件轮询到达。只留一次庆祝，先完成振作动作。
-                spinAfterRally = true;
+                celebrateAfterRally = true;
+                celebrateWithIdea = false;
                 return;
             }
-            spinAfterRally = false;
-            if (resultPose == outcome && now - resultSince < 1800) return;
+            celebrateAfterRally = false;
+            if (resultPose == outcome && now - resultSince < Math.Max(1800, fail ? ActiveRallyMs() : ActiveCelebrationMs())) return;
+            InterruptV3CosmeticsForResult();
+            v4SuccessBridge = !fail && HasV4Bridge(2, 0) && IsWorkingPose(workPose) && actionVisible && !perched && !FocusQuiet;
+            celebrateWithIdea = !v4SuccessBridge && !fail && workPose == WorkPose.Think && HasV3Track("think");
             resultPose = outcome;
             resultSince = now;
             readyUntil = toolUntil = 0;
@@ -252,17 +364,20 @@ namespace FireflyPet
             if (state == "waiting")
             {
                 toolUntil = readyUntil = 0;
-                spinAfterRally = false;
+                celebrateAfterRally = celebrateWithIdea = false;
+                v4SuccessBridge = false;
                 resultPose = WorkPose.Rest;
-                return WorkPose.Wave;
+                return HasV3Track("approval") ? WorkPose.Approval : WorkPose.Wave;
             }
-            if (spinAfterRally && now >= resultSince + RallyMs)
+            if (celebrateAfterRally && now >= resultSince + ActiveRallyMs())
             {
-                spinAfterRally = false;
-                resultPose = WorkPose.Spin;
-                resultSince += RallyMs;
+                celebrateAfterRally = false;
+                InterruptV3CosmeticsForResult();
+                resultPose = WorkPose.Celebrate;
+                v4SuccessBridge = false;
+                resultSince += ActiveRallyMs();
             }
-            if (resultPose != WorkPose.Rest && now - resultSince < (resultPose == WorkPose.Rally ? RallyMs : SpinMs))
+            if (resultPose != WorkPose.Rest && now - resultSince < (resultPose == WorkPose.Rally ? ActiveRallyMs() : ActiveCelebrationMs()))
                 return resultPose;
             if (!active) return WorkPose.Rest;
             if (now < readyUntil) return WorkPose.Start;
@@ -332,10 +447,11 @@ namespace FireflyPet
         void UpdateActions(double now, double dt, string baseState)
         {
             actionFrame = null;
+            v4SeatActive = false;
             if (actionTorso == null) return;
             if (!cfg.RichMotion || !IsVisible)
             {
-                spinAfterRally = false;
+                celebrateAfterRally = celebrateWithIdea = false;
                 workRunning = false;
                 readyUntil = toolUntil = 0;
                 resultPose = WorkPose.Rest;
@@ -345,8 +461,9 @@ namespace FireflyPet
 
             WorkPose pose = ChooseAction(now, baseState);
             bool sitting = perched && !perchArriving;
+            bool urgentApproval = pose == WorkPose.Approval && baseState == "waiting";
             if (lifeNapping || lifePeeking || dragging || throwing || walking || perchArriving ||
-                perchReturning || gameOn || ballOn || (pressed && !sitting) ||
+                perchReturning || ((gameOn || ballOn) && !urgentApproval) || (pressed && !sitting) ||
                 (!sitting && pose == WorkPose.Rest))
             {
                 ResetActionLayer();
@@ -363,8 +480,9 @@ namespace FireflyPet
                 poseSince = now;
                 workPose = pose;
                 actionVisible = true;
+                if (loadedMotionV3) WakeFrameRate(); // 新动作开始即刻恢复快帧
             }
-            double age = (pose == WorkPose.Spin || pose == WorkPose.Rally) ? now - resultSince : now - poseSince;
+            double age = (pose == WorkPose.Celebrate || pose == WorkPose.Rally) ? now - resultSince : now - poseSince;
             age = Math.Max(0, age);
             double sx = spriteW / CellW, sy = spriteH / CellH;
             if (actionUnits.Matrix.OffsetX != -spriteW / 2 || actionUnits.Matrix.OffsetY != -spriteH / 2)
@@ -376,37 +494,56 @@ namespace FireflyPet
 
             seatAge = sitting ? seatAge + Math.Max(0, dt) : 0;
             double phase = seatAge * FullTurn / 1820;
-            bool custom = sitting && !overlay.HasValue && (baseState == "idle" || baseState == "running")
-                && pose != WorkPose.Rally && pose != WorkPose.Wave && SitColumns() > 0;
-            if (custom)
+            bool v4Seat = sitting && pose == WorkPose.Rest && CanV4Seat(baseState);
+            bool custom = sitting && ((!overlay.HasValue && (baseState == "idle" || baseState == "running") &&
+                pose != WorkPose.Rally && pose != WorkPose.Wave && pose != WorkPose.Approval) ||
+                (pose == WorkPose.Celebrate && (!overlay.HasValue || overlay.Value.Key == "jumping"))) && SitColumns() > 0;
+            if (v4Seat) { custom = true; actionFrame = V4SeatFrame(seatAge); }
+            else if (custom)
                 actionFrame = frames[SitRow, (int)(seatAge / 230 % sitColumns)];
             else if (sitting && overlay.HasValue && overlay.Value.Key == "jumping")
                 actionFrame = frames[0, 0]; // 坐稳后跳跃帧的腰线会离开坐垫
-            UpdateSeat(sitting && !custom, phase, sx, sy);
+            // 新装扮没有专属坐姿时，保留同装扮的落脚图，不拼接原裙装的矢量靴子。
+            UpdateSeat(sitting && !custom && !wardrobeV3, phase, sx, sy);
             DrawActionPose(pose, age, sitting, custom, phase, sy);
         }
 
         void DrawActionPose(WorkPose pose, double age, bool sitting, bool custom, double phase, double sy)
         {
-            bool reading = pose == WorkPose.Read, typing = pose == WorkPose.Type;
-            bool waving = pose == WorkPose.Wave && age % 4800 < 760;
-            bool rally = pose == WorkPose.Rally, spin = pose == WorkPose.Spin;
-            bool rising = rally && age >= 530;
+            bool approval = pose == WorkPose.Approval;
+            // 独立真实互动如摸头、接球、子代理出现先播放其自身画面，不能被工作道具/循环遮住。
+            bool cosmeticTrack = !approval && overlay.HasValue && loadedMotionV3 &&
+                (overlay.Value.Key == "pat" || overlay.Value.Key == "play" || overlay.Value.Key == "subagent" || overlay.Value.Key == "wake") &&
+                HasV3Track(overlay.Value.Key);
+            Anim workTrack = !custom && !overlay.HasValue ? WorkTrackForPose(pose) : null;
+            bool reading = pose == WorkPose.Read && workTrack == null && !cosmeticTrack;
+            bool typing = pose == WorkPose.Type && workTrack == null && !cosmeticTrack;
+            bool waving = pose == WorkPose.Wave && age % 4800 < ActiveWaveMs() && !cosmeticTrack;
+            bool rally = pose == WorkPose.Rally && !cosmeticTrack;
+            Anim rallyTrack = rally && !custom ? V3Track("fail") : null;
+            // 不盖住排队中的其他独立动作；刚完成的跳跃是庆祝动作的一部分。
+            bool celebrating = pose == WorkPose.Celebrate && (!overlay.HasValue || overlay.Value.Key == "jumping");
+            bool rising = rally && rallyTrack == null && age >= 940;
             book.Show(reading);
             keyboard.Show(typing);
-            thought.Show(pose == WorkPose.Think);
-            wave.Show(waving);
-            slump.Show(rally && !rising);
-            flash.Show(pose == WorkPose.Start);
-            trail.Show(spin);
-            starOne.Show(spin || rising);
-            starTwo.Show(spin || rising);
+            thought.Show(pose == WorkPose.Think && workTrack == null && !cosmeticTrack);
+            wave.Show(waving && !motionV2Wave && !HasV3Track("wave"));
+            slump.Show(rally && rallyTrack == null && !rising);
+            flash.Show(pose == WorkPose.Start && !cosmeticTrack);
+            starOne.Show(celebrating || rising);
+            starTwo.Show(celebrating || rising);
             Visibility props = seatCut || reading || typing ? Visibility.Visible : Visibility.Hidden;
-            Visibility marks = pose == WorkPose.Think || waving || rally || spin || pose == WorkPose.Start
-                ? Visibility.Visible : Visibility.Hidden;
+            Visibility marks = !cosmeticTrack && ((pose == WorkPose.Think && workTrack == null) ||
+                (waving && !motionV2Wave && !HasV3Track("wave")) || (rally && rallyTrack == null) ||
+                celebrating || pose == WorkPose.Start) ? Visibility.Visible : Visibility.Hidden;
             if (actionProps.Visibility != props) actionProps.Visibility = props;
             if (actionMarks.Visibility != marks) actionMarks.Visibility = marks;
 
+            if (cosmeticTrack)
+            {
+                actionBody.Matrix = Matrix.Identity;
+                return;
+            }
             double tilt = 0, lift = 0, width = 1, height = 1;
             switch (pose)
             {
@@ -416,15 +553,29 @@ namespace FireflyPet
                     double p = Math.Min(1, age / StartMs);
                     double dip = Math.Sin(Math.PI * Math.Min(1, p * 3));
                     double up = Math.Sin(Math.PI * Math.Max(0, (p - 0.26) / 0.74));
-                    height += 0.043 * up - 0.072 * dip;
-                    width += 0.045 * dip - 0.025 * up;
-                    lift = 9 * up;
+                    if (!loadedMotionV3)
+                    {
+                        height += 0.043 * up - 0.072 * dip;
+                        width += 0.045 * dip - 0.025 * up;
+                        lift = 9 * up;
+                    }
                     double size = 0.6 + 0.54 * up;
                     flash.Place(153, 54 - 12 * up, 16 - 10 * up, size, size);
                     break;
                 }
                 case WorkPose.Read:
                 {
+                    if (workTrack != null)
+                    {
+                        if (workTrack.Dur.Length == 12 && V3Track("read") == workTrack)
+                        {
+                            double entry = TrackRangeMs(workTrack, 0, 1);
+                            if (age < entry) UseActionRange(workTrack, 0, 1, age, false);
+                            else UseActionRange(workTrack, 2, 11, age - entry, true);
+                        }
+                        else UseActionTrack(workTrack, age, true);
+                        break;
+                    }
                     double beat = age % 1640;
                     double page = Math.Min(1, Math.Max(0, (beat - 845) / 625));
                     double flick = Math.Sin(page * Math.PI);
@@ -437,6 +588,17 @@ namespace FireflyPet
                 }
                 case WorkPose.Type:
                 {
+                    if (workTrack != null)
+                    {
+                        if (workTrack.Dur.Length == 12)
+                        {
+                            double entry = workTrack.Dur[0];
+                            if (age < entry) UseActionRange(workTrack, 0, 0, age, false);
+                            else UseActionRange(workTrack, 1, 11, age - entry, true);
+                        }
+                        else UseActionTrack(workTrack, age, true);
+                        break;
+                    }
                     double beat = Math.Sin(age * FullTurn / 390);
                     keyboard.Place(96, sitting ? 149 : 160, -1.8);
                     leftPaw.Place(-16 + 4 * beat, -7 + 5 * beat, 6 * beat);
@@ -445,6 +607,17 @@ namespace FireflyPet
                 }
                 case WorkPose.Think:
                 {
+                    if (workTrack != null)
+                    {
+                        if (workTrack.Dur.Length == 12)
+                        {
+                            double entry = TrackRangeMs(workTrack, 0, 2);
+                            if (age < entry) UseActionRange(workTrack, 0, 2, age, false);
+                            else UseActionRange(workTrack, 3, 7, age - entry, true);
+                        }
+                        else UseActionTrack(workTrack, age, true);
+                        break;
+                    }
                     double ponder = Math.Sin(age * FullTurn / 3250);
                     thought.Place(158, 51 - 4 * ponder, 9 + 5 * ponder);
                     rays.Show(age % 3250 > 2040);
@@ -454,46 +627,78 @@ namespace FireflyPet
                     if (waving)
                     {
                         double t = age % 4800;
-                        double hello = Math.Sin(t * FullTurn / 380);
-                        tilt = 4 * hello;
-                        wave.Place(154 + 3 * hello, 89 - 7 * hello, -12 + 15 * hello);
-                        if (!overlay.HasValue) actionFrame = frames[3, Math.Min(3, (int)(t / 175))];
+                        double hello = Math.Sin(t * FullTurn / 460);
+                        double accent = Math.Sin(Math.PI * t / ActiveWaveMs());
+                        wave.Place(156 + 3 * hello, 89 - 4 * hello, -12 + 10 * hello, accent, accent);
+                        if (!overlay.HasValue && frames != null)
+                        {
+                            Anim greeting = ActiveAnimation("waving");
+                            UseActionTrack(greeting, t, false);
+                        }
                     }
                     break;
-                case WorkPose.Rally:
+                case WorkPose.Approval:
                 {
-                    double down = Math.Sin(Math.PI * Math.Min(1, age / 670));
-                    double p = Math.Max(0, (age - 530) / (RallyMs - 530));
-                    double up = Math.Sin(Math.PI * p);
-                    height += 0.047 * up - 0.093 * down;
-                    tilt = -7 * down + 4 * up;
-                    lift = 10 * up;
-                    if (!rising)
+                    Anim waiting = V3Track("approval");
+                    // 真实待确认期间短动作+静止停留；普通权限检查不进入该状态。
+                    if (!custom && waiting != null)
                     {
-                        slump.Place(35, 49 + 13 * down, -12);
-                        actionFrame = frames[5, Math.Min(3, (int)(age / 150))];
-                    }
-                    else
-                    {
-                        actionFrame = frames[3, Math.Min(3, (int)(p * 4))];
-                        starOne.Place(151, 84 - 32 * p, 22 * p, up, up);
-                        starTwo.Place(42, 115 - 21 * p, -20 * p, 0.7 * up, 0.7 * up);
+                        if (waiting.Dur.Length == 12)
+                        {
+                            double entry = TrackRangeMs(waiting, 0, 9);
+                            if (age < entry) UseActionRange(waiting, 0, 9, age, false);
+                            else UseActionRange(waiting, 10, 11, age - entry, true);
+                        }
+                        else UseActionTrack(waiting, age % (waiting.TotalMs + 3000), false);
                     }
                     break;
                 }
-                case WorkPose.Spin:
+                case WorkPose.Rally:
                 {
-                    // 绕竖轴转一周，微跳和星轨保持正向。侧身时保留极窄投影，避免奇异变换。
-                    double p = Math.Min(1, age / SpinMs);
-                    double turn = FullTurn * p * p * (3 - 2 * p);
-                    double c = Math.Cos(turn), s = Math.Sin(turn), bounce = Math.Sin(Math.PI * p);
-                    width = c < 0 ? Math.Min(-0.075, c) : Math.Max(0.075, c);
-                    height += 0.044 * bounce;
-                    tilt = 7 * s;
-                    lift = 14 * bounce;
-                    trail.Place(96, 156 - 8 * bounce, -7 + 5 * s, 0.72 + 0.28 * bounce, bounce);
-                    starOne.Place(96 + 80 * c, 142 - 17 * s, 90 * p, bounce, bounce);
-                    starTwo.Place(96 - 80 * c, 142 + 17 * s, -90 * p, 0.8 * bounce, 0.8 * bounce);
+                    if (rallyTrack != null) { UseActionTrack(rallyTrack, age, false); break; }
+                    double down = Math.Sin(Math.PI * Math.Min(1, age / 940));
+                    double p = Math.Max(0, Math.Min(1, (age - 940) / (RallyMs - 940)));
+                    double up = Math.Sin(Math.PI * p);
+                    // 失败行有完整的低头、蹲下、抬头、起身过程；不再从蹲姿突变到招手。
+                    int col = ChoreographyCell(null, RallyEnds, age);
+                    if (sitting) col = col >= 2 && col < 5 ? 1 : col;
+                    if (frames != null) actionFrame = frames[5, col];
+                    if (!rising)
+                        slump.Place(35, 49 + 10 * down, -10, 0.85, 0.85);
+                    else
+                    {
+                        starOne.Place(158, 91 - 19 * p, 22 * p, 0.64 * up, 0.64 * up);
+                        starTwo.Place(34, 115 - 18 * p, -20 * p, 0.5 * up, 0.5 * up);
+                    }
+                    break;
+                }
+                case WorkPose.Celebrate:
+                {
+                    if (!celebrating) break;
+                    double p = Math.Min(1, age / ActiveCelebrationMs());
+                    double bridge = sitting ? 0 : V4SuccessBridgeMs;
+                    if (bridge > 0 && age < bridge)
+                    {
+                        actionFrame = V4BridgeFrame(2, 0, age);
+                        starOne.Show(false); starTwo.Show(false);
+                        actionBody.Matrix = Matrix.Identity;
+                        return;
+                    }
+                    age = Math.Max(0, age - bridge) + (bridge > 0 ? V4JumpEntryOffset : 0);
+                    int cell = ActiveCelebrationCell(age, sitting);
+                    if (!custom && frames != null) actionFrame = frames[cell / 8, cell % 8];
+                    // 新图集已经画出起跳、落地、衣摆和发丝的 Follow-through，不再二次拉伸整个人。
+                    bool legacyJump = !wardrobeV3 && !motionV2Jump && !HasV3Track("jump");
+                    double jumpAge = age - ThinkExitMs();
+                    double settle = sitting || !legacyJump ? 0 : LandingAccent(jumpAge);
+                    if (!sitting && legacyJump && jumpAge >= 0 && (loadedMotionV2 ||
+                        string.Equals(cfg.Spritesheet, "firefly-spritesheet.png", StringComparison.OrdinalIgnoreCase)))
+                        lift = CelebrationLift(jumpAge);
+                    width += 0.022 * settle;
+                    height -= 0.03 * settle;
+                    double gleam = Math.Sin(Math.PI * p);
+                    starOne.Place(159 + 8 * p, 94 - 28 * p, 34 * p, 0.72 * gleam, 0.72 * gleam);
+                    starTwo.Place(34 - 6 * p, 131 - 35 * p, -36 * p, 0.52 * gleam, 0.52 * gleam);
                     break;
                 }
             }
@@ -502,11 +707,12 @@ namespace FireflyPet
             {
                 tilt *= 0.68;
                 lift *= 0.3;
+                if (wardrobeV3 && !custom) lift += 203 - SeatPivot; // 同装扮中性落脚帧对齐窗沿
                 // 工作时只动道具，避免自定义坐姿把整个人带歪。
-                if (custom && pose != WorkPose.Start && !IsWorkingPose(pose))
+                if (custom && !v4SeatActive && pose != WorkPose.Start && pose != WorkPose.Celebrate && !IsWorkingPose(pose))
                     tilt += looking && lookIdx >= 0 ? 2.4 * Math.Sin(lookIdx * FullTurn / 16) : 1.6 * Math.Sin(phase / 2);
             }
-            double pivot = (sitting ? SeatPivot : 196) * sy;
+            double pivot = (sitting ? SeatPivot : pose == WorkPose.Celebrate ? 203 : 196) * sy;
             Matrix body = Matrix.Identity;
             body.ScaleAt(width, height, spriteW / 2, pivot);
             body.RotateAt(tilt, spriteW / 2, pivot);

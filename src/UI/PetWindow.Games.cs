@@ -171,8 +171,11 @@ namespace FireflyPet
             MarkStatsDirty();
             string[] got = { "接到啦！", "好球～", "嘿嘿，再来一个？", "稳稳接住！" };
             int xp = PlayXp(1);
-            TriggerSquash(1.15, 0.86, 200);
-            Overlay("jumping", 1);
+            if (!OptionalOverlay("play"))
+            {
+                TriggerSquash(1.15, 0.86, 200);
+                Overlay("jumping", 1);
+            }
             Firework(spriteW / 2, spriteH * 0.45, GlowGold, 8, 0);
             Say(got[rnd.Next(got.Length)] + (xp > 0 ? "  +" + xp + " XP" : ""), 1, 2500, true);
         }

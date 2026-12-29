@@ -6,6 +6,7 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 
 namespace FireflyPet
 {
@@ -44,8 +45,34 @@ namespace FireflyPet
             }, ++at, true);
         }
 
+        void CheckV4()
+        {
+            AssertCase(Program.MotionCompanionRows("firefly-motion-v3-rig.png") == 2 &&
+                Program.MotionCompanionRows("firefly-v3-casual-transitions.png") == 3 &&
+                Program.MotionCompanionRows("firefly-v3-military-moments.png") == 2 &&
+                Program.MotionCompanionRows("firefly-v3-custom-rig.png") == 0,
+                "V4 only fixed local companion names");
+            AssertCase(V4BridgeRequest(true, 1, 0) == 0 && V4BridgeRequest(true, -1, 0) == 1 &&
+                V4BridgeRequest(true, 1, -1) == 2 && V4BridgeRequest(true, -1, 1) == 3,
+                "V4 stop and alternating reversal route without queue");
+            AssertCase(V4BridgeRequest(false, -1, 1) == -1 && V4BridgeRequest(true, 1, 1) == -1 &&
+                V4BridgeRequest(true, 0, -1) == -1, "V4 urgent/physical state rejects obsolete bridge");
+            byte[] dest = new byte[CellW * CellH * 4], overlayTest = new byte[dest.Length];
+            dest[3] = 255; dest[0] = 20;
+            overlayTest[0] = 40; overlayTest[3] = 128;
+            V4Blend(dest, overlayTest, 0, 0);
+            AssertCase(dest[0] == 50 && dest[3] == 255, "V4 premultiplied source-over");
+            Array.Clear(dest, 0, dest.Length);
+            V4Blend(dest, overlayTest, 1, 0);
+            AssertCase(dest[3] == 0 && dest[7] == 128 && dest[4] == 40, "V4 independent translation without changing body");
+            AssertCase(V4Step(V4BridgeDur, 0) == 0 && V4Step(V4BridgeDur, 70) == 1 &&
+                V4Step(V4BridgeDur, 255) == 3 && V4Step(V4BridgeDur, 380) == 3,
+                "V4 bridge timing clamped at final recovery frame");
+        }
+
         void CheckRelease()
         {
+            CheckV4();
             File.WriteAllText(eventsFile, "{bad" + Environment.NewLine);
             using (File.Open(eventsFile + ".lock", FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 AssertCase(!TryClaimEventBatch() && File.Exists(eventsFile), "do not steal a writer's batch");
@@ -170,8 +197,11 @@ namespace FireflyPet
                 ActionResult(false); UpdateActions(300,33,"review");
                 ActionResult(true); UpdateActions(400,33,"failed");
             }
+            CheckGestureTiming();
             CheckWorkMotion();
             CheckPatHearts();
+            CheckExpandedMotionRows();
+            CheckV3MotionRouting();
         }
 
         void CheckTurnRecovery(string root)
@@ -493,6 +523,294 @@ namespace FireflyPet
             AssertCase(lifePatEnd == 0 && stats.Pats == pats + 3 && stats.TodayPats == 3, "hearts stay off on next pat");
         }
 
+        void CheckGestureTiming()
+        {
+            Anim idle = Anims["idle"], waving = Anims["waving"];
+            AssertCase(Enumerable.Range(0, idle.Dur.Length).Select(i => idle.Column(i)).SequenceEqual(
+                new[] { 0, 1, 2, 3, 2, 4, 5 }), "blink reopens through half-open pose");
+            AssertCase(IsIdleHoldFrame(0) && IsIdleHoldFrame(6) && !IsIdleHoldFrame(2) && !IsIdleHoldFrame(4),
+                "only neutral holds can reduce idle refresh");
+            AssertCase(waving.Dur.Sum() == WaveMs && FrameColumnAt(waving, 270) == 2 &&
+                FrameColumnAt(waving, 540) == 1 && FrameColumnAt(waving, 690) == 3,
+                "wave smile and independent release pose");
+            AssertCase(CelebrateEnds.Last() == CelebrateMs && RallyEnds.Last() == RallyMs &&
+                CelebrateCells.Length == CelebrateEnds.Length, "choreography completes on its declared deadline");
+            for (int i = 0; i < CelebrateEnds.Length; i++)
+            {
+                double first = i == 0 ? 0 : CelebrateEnds[i - 1];
+                AssertCase(CelebrationCell(first, false) == CelebrateCells[i] &&
+                    CelebrationCell(CelebrateEnds[i] - 0.01, false) == CelebrateCells[i],
+                    "celebration includes each pose " + i);
+            }
+            AssertCase(CelebrationCell(315, false) == 34 && CelebrationCell(900, false) == 26 &&
+                CelebrationCell(315, true) / 8 == 3 && CelebrationCell(900, true) == 26,
+                "real jump apex and happy greeting, seated greeting never jumps");
+            AssertCase(CelebrationLift(0) == 0 && CelebrationLift(315) == 6 &&
+                CelebrationLift(510) == 0 && LandingAccent(510) == 0 &&
+                Math.Abs(LandingAccent(580) - 1) < 0.00001 && LandingAccent(650) == 0,
+                "jump settles at original ground");
+            AssertCase(IdleGlanceCell(0, true) == 0 && IdleGlanceCell(400, true) == 74 &&
+                IdleGlanceCell(400, false) == 86 && IdleGlanceCell(IdleGlanceMs, false) == 0,
+                "occasional gaze returns to neutral in both directions");
+
+            var savedFrames = frames;
+            var savedSource = sprite.Source;
+            var savedShown = shown;
+            var savedTimer = tickTimer;
+            var savedOverlay = overlay;
+            var savedActionFrame = actionFrame;
+            string savedAnim = curAnim;
+            int savedIndex = frameIdx;
+            double savedElapsed = frameElapsed, savedDur = curFrameDur, savedIdle = lastIdleSeconds;
+            bool savedRich = cfg.RichMotion;
+            try
+            {
+                // 用独立的 1×1 位图验证真实 Advance/SetFrame，完全不接触用户皮肤文件。
+                frames = new BitmapSource[11, 8];
+                for (int r = 0; r < 11; r++)
+                    for (int c = 0; c < 8; c++)
+                        frames[r, c] = BitmapSource.Create(1, 1, 96, 96, PixelFormats.Pbgra32,
+                            null, new byte[] { (byte)r, (byte)c, 0, 255 }, 4);
+                actionFrame = null;
+                cfg.RichMotion = false;
+                overlay = null;
+                curAnim = "idle"; frameIdx = 0; curFrameDur = 1900; frameElapsed = 1890;
+                lastIdleSeconds = 0;
+                tickTimer = new System.Windows.Threading.DispatcherTimer { Interval = IdleTickSpan };
+                Advance(120);
+                AssertCase(frameIdx == 1 && frameElapsed == 0 && tickTimer.Interval == ActiveTickSpan &&
+                    sprite.Source == frames[0, 1], "slow tick wakes before short eye poses");
+                Advance(180); Advance(85); Advance(105);
+                AssertCase(frameIdx == 4 && sprite.Source == frames[0, 2], "half-open recovery displays mapped cell");
+                cfg.RichMotion = true;
+                double sy = spriteH / CellH;
+                for (int ms = 0; ms <= CelebrateMs; ms += 17)
+                {
+                    DrawActionPose(WorkPose.Celebrate, ms, false, false, 0, sy);
+                    AssertCase(actionBody.Matrix.M11 >= 1 && actionBody.Matrix.M11 <= 1.023 &&
+                        actionBody.Matrix.M22 >= 0.969 && actionBody.Matrix.M22 <= 1 &&
+                        actionBody.Matrix.M12 == 0 && actionBody.Matrix.M21 == 0,
+                        "celebration never flips or tilts body " + ms);
+                    AssertCase(actionFrame == frames[CelebrationCell(ms, false) / 8, CelebrationCell(ms, false) % 8],
+                        "actual celebration frame " + ms);
+                }
+                for (int ms = 0; ms < RallyMs; ms += 17)
+                {
+                    DrawActionPose(WorkPose.Rally, ms, false, false, 0, sy);
+                    AssertCase(actionFrame == frames[5, ChoreographyCell(null, RallyEnds, ms)],
+                        "actual full recovery frame " + ms);
+                }
+                overlay = new KeyValuePair<string, int>("waving", 1);
+                actionFrame = null;
+                DrawActionPose(WorkPose.Celebrate, 300, false, false, 0, sy);
+                AssertCase(actionFrame == null && actionBody.Matrix.IsIdentity,
+                    "celebration does not overwrite a different overlay");
+            }
+            finally
+            {
+                frames = savedFrames; sprite.Source = savedSource; shown = savedShown; tickTimer = savedTimer;
+                overlay = savedOverlay; actionFrame = savedActionFrame; curAnim = savedAnim;
+                frameIdx = savedIndex; frameElapsed = savedElapsed; curFrameDur = savedDur; lastIdleSeconds = savedIdle;
+                cfg.RichMotion = savedRich;
+                ResetIdleGlance();
+            }
+        }
+
+        void CheckExpandedMotionRows()
+        {
+            var savedFrames = frames;
+            var savedOverlay = overlay;
+            var savedQueue = overlays.ToArray();
+            var savedLast = lastOverlayKey;
+            string savedAnim = curAnim;
+            int savedIndex = frameIdx;
+            double savedElapsed = frameElapsed, savedDur = curFrameDur;
+            bool savedLoaded = loadedMotionV2, savedJump = motionV2Jump, savedWave = motionV2Wave, savedCelebrate = motionV2Celebrate;
+            try
+            {
+                var pixels = new byte[CellW * CellH * 4];
+                for (int x = 0; x < 12; x++) pixels[(48 * CellW + x) * 4 + 3] = 255;
+                var ink = BitmapSource.Create(CellW, CellH, 96, 96, PixelFormats.Pbgra32, null, pixels, CellW * 4);
+                var empty = BitmapSource.Create(CellW, CellH, 96, 96, PixelFormats.Pbgra32, null,
+                    new byte[pixels.Length], CellW * 4);
+                var expanded = new BitmapSource[15, 8];
+                for (int r = 0; r < 15; r++)
+                    for (int c = 0; c < 8; c++)
+                        expanded[r, c] = r == MotionJumpRow || r == MotionWaveRow ? ink : empty;
+
+                ConfigureMotionRows("older-custom-skin.png", expanded);
+                AssertCase(!motionV2Jump && !motionV2Wave && ActiveAnimation("jumping").Row == 4,
+                    "unrelated old custom skin cannot opt into extended motion by size alone");
+                ConfigureMotionRows(MotionV2Skin, new BitmapSource[12, 8]);
+                AssertCase(!motionV2Jump && !motionV2Wave && ActiveAnimation("waving").Row == 3,
+                    "11/12-row fallback remains compatible");
+                ConfigureMotionRows(MotionV2Skin, expanded);
+                frames = expanded;
+                AssertCase(motionV2Jump && motionV2Wave && !motionV2Celebrate &&
+                    ActiveAnimation("jumping").Row == MotionJumpRow && ActiveAnimation("waving").Row == MotionWaveRow,
+                    "only complete named extension rows are selected");
+                AssertCase(MotionJumpAnim.Dur.Sum() == MotionJumpMs && MotionWaveAnim.Dur.Sum() == MotionWaveMs &&
+                    MotionCelebrateAnim.Dur.Sum() == MotionCelebrateMs && ActiveCelebrationMs() == MotionJumpMs + MotionWaveMs &&
+                    ActiveCelebrationCell(MotionJumpMs - 1, false) == MotionJumpRow * 8 + 7 &&
+                    ActiveCelebrationCell(MotionJumpMs, false) == MotionWaveRow * 8 &&
+                    ActiveCelebrationCell(ActiveCelebrationMs() - 1, false) == MotionWaveRow * 8 + 7,
+                    "jump recovery transitions exactly into dedicated wave cells");
+                for (int ms = 0; ms < ActiveCelebrationMs(); ms += 33)
+                    AssertCase(ActiveCelebrationCell(ms, true) / 8 == MotionWaveRow,
+                        "expanded seated reaction never uses airborne frames " + ms);
+
+                for (int c = 0; c < 8; c++) expanded[MotionCelebrateRow, c] = ink;
+                ConfigureMotionRows(MotionV2Skin, expanded);
+                AssertCase(motionV2Celebrate && ActiveCelebrationMs() == MotionJumpMs + MotionCelebrateMs &&
+                    ActiveCelebrationCell(MotionJumpMs - 1, false) == MotionJumpRow * 8 + 7 &&
+                    ActiveCelebrationCell(MotionJumpMs, false) == MotionCelebrateRow * 8 &&
+                    ActiveCelebrationCell(ActiveCelebrationMs() - 1, false) == MotionCelebrateRow * 8 + 7 &&
+                    ActiveCelebrationCell(MotionJumpMs, true) / 8 == MotionWaveRow,
+                    "dedicated celebration takes over after jump; seated reaction stays on wave");
+
+                // 模拟独立的授权招手到达，过时跳跃必须立即让位。其它动作照原队列。
+                overlay = new KeyValuePair<string, int>("jumping", 1);
+                overlays.Clear();
+                overlays.Enqueue(new KeyValuePair<string, int>("waving", 1));
+                overlays.Enqueue(new KeyValuePair<string, int>("jumping", 1));
+                overlays.Enqueue(new KeyValuePair<string, int>("failed", 1));
+                curAnim = "jumping"; frameIdx = 7; frameElapsed = 60; curFrameDur = 100;
+                InterruptExpandedJumpForWait();
+                AssertCase(overlay.HasValue && overlay.Value.Key == "waving" && overlays.Count == 1 &&
+                    overlays.Peek().Key == "failed" && frameIdx == 0 && frameElapsed == 0 && curFrameDur == 0,
+                    "new authorization interrupts obsolete jump, preserves other overlays");
+
+                expanded[MotionJumpRow, 7] = empty;
+                ConfigureMotionRows(MotionV2Skin, expanded);
+                AssertCase(!motionV2Jump && motionV2Wave && motionV2Celebrate && ActiveAnimation("jumping").Row == 4,
+                    "partially empty extension only disables its own track");
+                frameIdx = 7; frameElapsed = 90; curFrameDur = 120;
+                ConfigureMotionRows("firefly-spritesheet.png", new BitmapSource[11, 8]);
+                AssertCase(!motionV2Jump && !motionV2Wave && !motionV2Celebrate && frameIdx == 0 && frameElapsed == 0 &&
+                    curFrameDur == 0 && ActiveAnimation("jumping").Dur.Length == 5,
+                    "hot switching cannot retain an out-of-range extended frame");
+            }
+            finally
+            {
+                frames = savedFrames; overlay = savedOverlay;
+                overlays.Clear(); foreach (var o in savedQueue) overlays.Enqueue(o);
+                lastOverlayKey = savedLast; curAnim = savedAnim; frameIdx = savedIndex;
+                frameElapsed = savedElapsed; curFrameDur = savedDur;
+                loadedMotionV2 = savedLoaded; motionV2Jump = savedJump; motionV2Wave = savedWave; motionV2Celebrate = savedCelebrate;
+            }
+        }
+
+        void CheckV3MotionRouting()
+        {
+            var savedFrames = frames; var savedOverlay = overlay; var savedQueue = overlays.ToArray();
+            var savedAction = actionFrame; var savedSheet = actionSheetKey;
+            var savedTracks = v3Tracks.ToArray();
+            string savedAnim = curAnim, savedSkin = cfg.Spritesheet, savedLast = lastOverlayKey;
+            int savedIndex = frameIdx; double savedElapsed = frameElapsed, savedDur = curFrameDur;
+            bool savedV2 = loadedMotionV2, savedJump = motionV2Jump, savedWave = motionV2Wave,
+                savedCelebrate = motionV2Celebrate, savedV3 = loadedMotionV3, savedWardrobe = wardrobeV3, savedCasual = casualV3;
+            bool savedRunning = workRunning, savedQueued = celebrateAfterRally, savedIdea = celebrateWithIdea;
+            WorkPose savedResult = resultPose, savedNext = nextWork, savedPose = workPose;
+            double savedResultSince = resultSince, savedReady = readyUntil, savedTool = toolUntil;
+            long xp = stats.Xp;
+            try
+            {
+                var pixels = new byte[CellW * CellH * 4];
+                for (int x = 0; x < 12; x++) pixels[(48 * CellW + x) * 4 + 3] = 255;
+                var ink = BitmapSource.Create(CellW, CellH, 96, 96, PixelFormats.Pbgra32, null, pixels, CellW * 4);
+                pixels[(48 * CellW + 1) * 4] = 42;
+                var second = BitmapSource.Create(CellW, CellH, 96, 96, PixelFormats.Pbgra32, null, pixels, CellW * 4);
+                var atlas = new BitmapSource[45, 8];
+                var counts = new Dictionary<string, int> { { "think", 12 }, { "read", 12 }, { "type", 12 },
+                    { "approval", 12 }, { "fail", 12 }, { "pat", 12 }, { "rest", 12 }, { "play", 12 },
+                    { "subagent", 12 }, { "jump", 16 }, { "run-right", 12 }, { "run-left", 12 }, { "idle", 8 } };
+                foreach (var item in counts)
+                {
+                    int row = MotionV3FirstRow + 2 * Array.IndexOf(MotionV3Tracks, item.Key);
+                    for (int i = 0; i < item.Value; i++) atlas[row + i / 8, i % 8] = i == 8 ? second : ink;
+                }
+                ConfigureMotionRows("unrelated-custom.png", atlas);
+                AssertCase(v3Tracks.Count == 0 && ActiveAnimation("jumping").Dur.Length == 5,
+                    "unrelated skin cannot activate optional tracks");
+                ConfigureMotionRows(MotionV3Skin, atlas); frames = atlas; cfg.Spritesheet = MotionV3Skin;
+                AssertCase(v3Tracks.Count == counts.Count && ActiveAnimation("jumping").Dur.Length == 16 &&
+                    ActiveAnimation("running-right").Row == V3Track("run-right").Row &&
+                    ActiveAnimation("running-left").Row == V3Track("run-left").Row &&
+                    ActiveAnimation("running-right").Dur.Length == 12 &&
+                    ActiveAnimation("running-right").TotalMs == 720 &&
+                    ActiveAnimation("running-right").RowAt(8) == V3Track("run-right").Row + 1 &&
+                    ActiveAnimation("running-left").Dur.Length == 12 &&
+                    ActiveAnimation("running-left").RowAt(8) == V3Track("run-left").Row + 1 &&
+                    ActiveAnimation("jumping").RowAt(8) == ActiveAnimation("jumping").Row + 1 &&
+                    ActiveAnimation("jumping").Column(8) == 0, "classic 16-frame and directional tracks map across rows");
+                Anim read = V3Track("read"), type = V3Track("type"), think = V3Track("think"), approval = V3Track("approval");
+                AssertCase(FrameCellAt(read, TrackRangeMs(read, 0, 7)) == (read.Row + 1) * 8,
+                    "12-frame work track reaches second row");
+                overlay = null; overlays.Clear();
+                DrawActionPose(WorkPose.Read, TrackRangeMs(read, 0, 7), false, false, 0, spriteH / CellH);
+                AssertCase(actionFrame == second && book.Visibility == Visibility.Hidden && actionBody.Matrix.IsIdentity,
+                    "actual reading uses drawn page frame and does not double-render book");
+                DrawActionPose(WorkPose.Type, TrackRangeMs(type, 0, 7), false, false, 0, spriteH / CellH);
+                AssertCase(actionFrame == second && keyboard.Visibility == Visibility.Hidden && actionBody.Matrix.IsIdentity,
+                    "actual typing uses drawn terminal and keeps body stable");
+                int activeThink = TrackRangeStep(think, 3, 7, 100000, true);
+                AssertCase(activeThink >= 3 && activeThink <= 7, "active thought never uses reserved idea-success frames");
+                celebrateWithIdea = true;
+                AssertCase(ThinkExitMs() == TrackRangeMs(think, 8, 11) &&
+                    ActiveCelebrationCell(0, false) == think.CellAt(8),
+                    "actual result can use thought exit before jump");
+                AssertCase(ChooseAction(0, "waiting") == WorkPose.Approval && !celebrateWithIdea &&
+                    ChooseAction(1, "running") != WorkPose.Approval, "real waiting only selects approval pose");
+                DrawActionPose(WorkPose.Approval, TrackRangeMs(approval, 0, 7), false, false, 0, spriteH / CellH);
+                AssertCase(actionFrame == second && actionBody.Matrix.IsIdentity, "actual approval uses independent 12-frame track");
+                overlay = new KeyValuePair<string, int>("play", 1);
+                overlays.Enqueue(new KeyValuePair<string, int>("pat", 1));
+                overlays.Enqueue(new KeyValuePair<string, int>("waving", 1));
+                InterruptExpandedJumpForWait();
+                AssertCase(overlay.HasValue && overlay.Value.Key == "waving" && overlays.Count == 0 &&
+                    stats.Xp == xp, "waiting cancels cosmetic plays without touching XP");
+                var savedSessions = sessions.ToArray();
+                sessions.Clear();
+                try
+                {
+                    overlay = new KeyValuePair<string, int>("subagent", 1);
+                    overlays.Enqueue(new KeyValuePair<string, int>("play", 1));
+                    InterruptV3CosmeticsForResult();
+                    AssertCase(!overlay.HasValue && overlays.Count == 0 && stats.Xp == xp,
+                        "definitive result preempts pending cosmetic tracks");
+                }
+                finally { foreach (var item in savedSessions) sessions.Add(item.Key, item.Value); }
+                Anim rest = V3Track("rest");
+                overlay = null; curAnim = "rest"; frameIdx = rest.Dur.Length - 1;
+                frameElapsed = 0; curFrameDur = 50; actionFrame = null; Advance(1000);
+                AssertCase(frameIdx == rest.Dur.Length - 1, "away-rest holds final sleep instead of repeating entry");
+                ConfigureMotionRows(CasualV3Skin, atlas);
+                rest = V3Track("rest");
+                AssertCase(wardrobeV3 && casualV3 && RestHoldStep(rest) == 7 && HasV3Track("wake") &&
+                    ActiveAnimation("wake").Row == rest.Row + 1, "casual sleep holds asleep then separate once-only wake tail");
+                int readRow = MotionV3FirstRow + 2 * Array.IndexOf(MotionV3Tracks, "read");
+                atlas[readRow, 3] = null;
+                ConfigureMotionRows(MilitaryV3Skin, atlas); cfg.Spritesheet = MilitaryV3Skin;
+                AssertCase(!HasV3Track("read") && WorkTrackForPose(WorkPose.Read) == V3Track("think") &&
+                    !HasV3Track("wake"), "malformed track rejected independently, wardrobe read shares only its own think");
+                ConfigureMotionRows("firefly-spritesheet.png", new BitmapSource[11, 8]);
+                AssertCase(v3Tracks.Count == 0 && !wardrobeV3 && frameIdx == 0 && ActiveAnimation("jumping").Row == 4 &&
+                    stats.Xp == xp, "switch to default clears tracks not statistics");
+            }
+            finally
+            {
+                frames = savedFrames; overlay = savedOverlay; overlays.Clear(); foreach (var o in savedQueue) overlays.Enqueue(o);
+                curAnim = savedAnim; cfg.Spritesheet = savedSkin; lastOverlayKey = savedLast; frameIdx = savedIndex;
+                frameElapsed = savedElapsed; curFrameDur = savedDur; actionFrame = savedAction; actionSheetKey = savedSheet;
+                v3Tracks.Clear(); foreach (var kv in savedTracks) v3Tracks.Add(kv.Key, kv.Value);
+                loadedMotionV2 = savedV2; motionV2Jump = savedJump; motionV2Wave = savedWave; motionV2Celebrate = savedCelebrate;
+                loadedMotionV3 = savedV3; wardrobeV3 = savedWardrobe; casualV3 = savedCasual;
+                workRunning = savedRunning; celebrateAfterRally = savedQueued; celebrateWithIdea = savedIdea;
+                resultPose = savedResult; nextWork = savedNext; workPose = savedPose;
+                resultSince = savedResultSince; readyUntil = savedReady; toolUntil = savedTool;
+            }
+        }
+
         void CheckWorkMotion()
         {
             // 不显示窗口或加载皮肤，直接检查站立、默认坐姿和自定义坐姿的变换。
@@ -505,7 +823,7 @@ namespace FireflyPet
                 AssertCase(start.M12 == 0 && start.M21 == 0, "upright start " + mode);
                 foreach (WorkPose pose in new[] { WorkPose.Think, WorkPose.Read, WorkPose.Type })
                 {
-                    DrawActionPose(WorkPose.Spin, 270, sitting, custom, 1, sy);
+                    DrawActionPose(WorkPose.Celebrate, 270, sitting, custom, 1, sy);
                     ActionPart prop = pose == WorkPose.Think ? thought : pose == WorkPose.Read ? book : leftPaw;
                     DrawActionPose(pose, 0, sitting, custom, 0, sy);
                     Matrix before = prop.RenderTransform.Value;

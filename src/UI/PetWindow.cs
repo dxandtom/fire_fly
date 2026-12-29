@@ -29,15 +29,17 @@ namespace FireflyPet
 
         static readonly Dictionary<string, Anim> Anims = new Dictionary<string, Anim>
         {
-            { "idle",          new Anim(0, 900, 320, 140, 160, 320, 900) },
+            // 眨眼闭合和睁开都经过半闭眼；首尾长停留分别随机，避免机械循环。
+            { "idle",          new Anim(0, new[] { 0, 1, 2, 3, 2, 4, 5 }, 1900, 180, 85, 105, 85, 170, 1000) },
             { "running-right", new Anim(1, 90, 90, 90, 90, 90, 90, 90, 90) },
             { "running-left",  new Anim(2, 90, 90, 90, 90, 90, 90, 90, 90) },
-            { "waving",        new Anim(3, 170, 170, 170, 220) },
-            { "jumping",       new Anim(4, 90, 110, 160, 110, 130) },
-            { "failed",        new Anim(5, 160, 160, 200, 260, 900, 220, 180, 300) },
-            { "waiting",       new Anim(6, 220, 220, 220, 220, 220, 220) },
-            { "running",       new Anim(7, 130, 130, 130, 130, 130, 130) },
-            { "review",        new Anim(8, 260, 260, 260, 260, 260, 260) },
+            // 先抬手再微笑，回到抬手后放下；跳跃留出蓄力和落地停顿。
+            { "waving",        new Anim(3, new[] { 0, 1, 2, 1, 3 }, 110, 160, 270, 150, 190) },
+            { "jumping",       new Anim(4, 90, 140, 170, 110, 140) },
+            { "failed",        new Anim(5, 130, 150, 180, 250, 230, 180, 160, 1000) },
+            { "waiting",       new Anim(6, 550, 230, 180, 210, 380, 640) },
+            { "running",       new Anim(7, 260, 160, 340, 180, 260, 430) },
+            { "review",        new Anim(8, 580, 220, 280, 120, 120, 680) },
         };
 
         // 优先级：需要你处理的 > 出错 > 等你验收 > 工作中 > 空闲
@@ -394,7 +396,8 @@ namespace FireflyPet
 
         bool ShouldSlowIdle(DateTime t, string baseState)
         {
-            if (curAnim != "idle" || baseState != "idle") return false;
+            if (V4MotionInProgress) return false;
+            if (curAnim != "idle" || baseState != "idle" || !IsIdleHoldFrame(frameIdx) || idleGlanceStart >= 0) return false;
             if (overlay.HasValue || overlays.Count > 0) return false;
             if (walking || throwing || dragging || pressed || perchReturning || perchArriving || ballOn || gameOn) return false;
             if (perched && clock.Elapsed.TotalMilliseconds - lastPerchMoveMs <= 500) return false;
@@ -412,7 +415,14 @@ namespace FireflyPet
         {
             if (tickTimer == null) return;
             TimeSpan want;
-            if (idleSeconds >= AwaySeconds && (baseState == "idle" || baseState == "waiting") && !walking && !throwing && !ballOn && !gameOn)
+            bool restEntering = curAnim == "rest" && HasV3Track("rest") && frameIdx < RestHoldStep(ActiveAnimation("rest"));
+            Anim approvalTrack = V3Track("approval"), thinkingTrack = V3Track("think");
+            double poseAge = clock.Elapsed.TotalMilliseconds - poseSince;
+            bool expressiveEntry = cfg.RichMotion && ((workPose == WorkPose.Approval && approvalTrack != null &&
+                poseAge < approvalTrack.TotalMs) || (workPose == WorkPose.Think && thinkingTrack != null &&
+                poseAge < TrackRangeMs(thinkingTrack, 0, Math.Min(2, thinkingTrack.Dur.Length - 1))));
+            if (restEntering || expressiveEntry || V4MotionInProgress) want = ActiveTickSpan;
+            else if (idleSeconds >= AwaySeconds && (baseState == "idle" || baseState == "waiting") && !walking && !throwing && !ballOn && !gameOn)
                 want = AwayTickSpan;
             else if (ShouldSlowIdle(t, baseState))
                 want = IdleTickSpan;
@@ -550,7 +560,7 @@ namespace FireflyPet
             catch { return null; }
         }
 
-        void ApplyLoadedSpriteSheet(BitmapImage bmp)
+        void ApplyLoadedSpriteSheet(BitmapImage bmp, string loadedName)
         {
             int rows = bmp.PixelHeight / CellH, cols = bmp.PixelWidth / CellW;
             var next = new BitmapSource[rows, cols];
@@ -560,15 +570,25 @@ namespace FireflyPet
             src.Freeze();
             int stride = CellW * 4;
             var px = new byte[stride * CellH];
+            BitmapSource blankV3 = null;
+            bool compactBlank = IsV3Skin(loadedName);
             for (int r = 0; r < rows; r++)
                 for (int c = 0; c < cols; c++)
                 {
                     src.CopyPixels(new Int32Rect(c * CellW, r * CellH, CellW, CellH), px, stride, 0);
+                    bool blank = compactBlank && r >= MotionV3FirstRow;
+                    if (blank)
+                        for (int i = 3; i < px.Length; i += 4)
+                            if (px[i] != 0) { blank = false; break; }
+                    if (blank && blankV3 != null) { next[r, c] = blankV3; continue; }
                     var f = BitmapSource.Create(CellW, CellH, bmp.DpiX, bmp.DpiY, PixelFormats.Pbgra32, null, px, stride);
                     f.Freeze();
                     next[r, c] = f;
+                    if (blank) blankV3 = f;
                 }
+            ConfigureMotionRows(loadedName, next);
             frames = next;
+            LoadV4Companions(loadedName);
         }
 
         void LoadSprites()
@@ -585,10 +605,11 @@ namespace FireflyPet
                 {
                     Program.Log("精灵表无效（至少需要 8×11 格）：" + (sheet ?? sheetName) + "，已回退默认皮肤");
                     bmp = TryLoadValidSheet(fallback);
+                    sheetName = "firefly-spritesheet.png";
                 }
             }
             if (bmp == null) throw new InvalidDataException("精灵表缺失或尺寸不足（需要至少 " + (CellW * 8) + "×" + (CellH * 11) + "）：" + sheet);
-            ApplyLoadedSpriteSheet(bmp);
+            ApplyLoadedSpriteSheet(bmp, sheetName);
         }
 
         void BuildView()
@@ -864,7 +885,7 @@ namespace FireflyPet
                 if (Directory.Exists(dir) && !HasUnsafeAttributes(dir))
                 {
                     foreach (var f in Directory.GetFiles(dir, "*.png"))
-                        if (!HasUnsafeAttributes(f)) list.Add(System.IO.Path.GetFileName(f));
+                        if (!HasUnsafeAttributes(f) && Program.MotionCompanionRows(System.IO.Path.GetFileName(f)) == 0) list.Add(System.IO.Path.GetFileName(f));
                     list.Sort(StringComparer.OrdinalIgnoreCase);
                 }
             }
@@ -875,9 +896,17 @@ namespace FireflyPet
         void RefreshSpriteViewAndTray()
         {
             shown = null;
-            int row = Anims.ContainsKey(curAnim) ? Anims[curAnim].Row : 0;
-            int col = Math.Max(0, Math.Min(frameIdx, frames.GetLength(1) - 1));
-            SetFrame(row, col);
+            if (curAnim == "look")
+            {
+                int li = lookIdx < 0 ? 0 : lookIdx;
+                SetFrame(li < 8 ? 9 : 10, li % 8);
+            }
+            else
+            {
+                Anim anim = ActiveAnimation(curAnim);
+                int step = Math.Max(0, Math.Min(frameIdx, anim.Dur.Length - 1));
+                SetFrame(anim.RowAt(step), anim.Column(step));
+            }
             if (tray != null)
             {
                 try
@@ -920,7 +949,7 @@ namespace FireflyPet
             }
             try
             {
-                ApplyLoadedSpriteSheet(bmp);
+                ApplyLoadedSpriteSheet(bmp, file);
             }
             catch (Exception e)
             {
@@ -1050,7 +1079,10 @@ namespace FireflyPet
                 foreach (var fn in skins)
                 {
                     string file = fn;
-                    string label = System.IO.Path.GetFileNameWithoutExtension(file);
+                    string label = string.Equals(file, MotionV3Skin, StringComparison.OrdinalIgnoreCase) ? "流萤 · 经典动作 V3" :
+                        string.Equals(file, MilitaryV3Skin, StringComparison.OrdinalIgnoreCase) ? "流萤 · 航行学院制服" :
+                        string.Equals(file, CasualV3Skin, StringComparison.OrdinalIgnoreCase) ? "流萤 · 日常便装" :
+                        System.IO.Path.GetFileNameWithoutExtension(file);
                     var it = new MenuItem { Header = label, IsCheckable = true, IsChecked = string.Equals(curSkin, file, StringComparison.OrdinalIgnoreCase) };
                     it.Click += (s, e) => SwitchSkin(file);
                     skinMenu.Items.Add(it);
@@ -1178,6 +1210,7 @@ namespace FireflyPet
             DateTime t = DateTime.Now;
 
             string baseState = BaseState();
+            if (baseState == "waiting") InterruptExpandedJumpForWait();
             if (!string.Equals(baseState, lastBaseState, StringComparison.Ordinal))
             {
                 HealTopmostIfNeeded(lastBaseState, baseState);
@@ -1204,8 +1237,12 @@ namespace FireflyPet
             else if (throwing) want = throwVx >= 0 ? "running-right" : "running-left";
             else if (walking) want = walkTarget > Left ? "running-right" : "running-left";
             else if (overlay.HasValue) want = overlay.Value.Key;
+            else if (baseState == "idle" && away && cfg.RichMotion && cfg.LifeEnabled && !perched &&
+                !lifeNapping && !lifePeeking && HasV3Track("rest")) want = "rest";
             else if (baseState == "idle" && looking) want = "look";
             else want = baseState;
+
+            UpdateV4Visual(now, baseState, want);
 
             if (dragging && (t - dragDirAt).TotalMilliseconds > 250) dragDir = 0;
 
@@ -1214,9 +1251,12 @@ namespace FireflyPet
                 curAnim = want;
                 frameIdx = 0;
                 frameElapsed = 0;
-                curFrameDur = Anims.ContainsKey(curAnim) ? FrameDur(curAnim, 0) : 0;
+                curFrameDur = curAnim == "look" ? 0 : FrameDur(curAnim, 0);
+                if (curAnim == "rest") WakeFrameRate();
+                // 前一个动作所消耗的 Tick 不计入新动作，否则第一个关键姿势可能直接被跳过。
+                Advance(0);
             }
-            Advance(dt);
+            else Advance(dt);
 
             // 气泡（悬停暂停倒计时，到期自动推进重要气泡短队列）
             if (IsVisible && bubbleHover && (!bubbleWrap.IsVisible || !bubble.IsMouseOver))
@@ -1486,10 +1526,27 @@ namespace FireflyPet
             steps.Add(new KeyValuePair<int, Action>(2800, () => st("running", "running：思考 / 使用工具中", 1)));
             steps.Add(new KeyValuePair<int, Action>(5800, () => st("waiting", "waiting：需要你确认权限", 2)));
             steps.Add(new KeyValuePair<int, Action>(8800, () => { st("running", "工具出错时会这样…", 1); Overlay("failed", 1); }));
-            steps.Add(new KeyValuePair<int, Action>(11300, () => { st("review", "review：完成啦，等你验收", 1); Overlay("jumping", 1); Fireflies(8); }));
-            steps.Add(new KeyValuePair<int, Action>(14500, () => st("failed", "failed：请求失败", 2)));
+            steps.Add(new KeyValuePair<int, Action>(11300, () => { st("review", "review：完成啦，等你验收", 1); ActionResult(false); Overlay("jumping", 1); Fireflies(8); }));
+            steps.Add(new KeyValuePair<int, Action>(14500, () => { st("failed", "failed：请求失败", 2); ActionResult(true); }));
             steps.Add(new KeyValuePair<int, Action>(17500, () => { sessions.Remove(sid); Overlay("running-right", 2); Overlay("running-left", 2); Say("拖动时会朝拖动方向跑", 1, 2600, true); }));
             steps.Add(new KeyValuePair<int, Action>(20500, () => { Say("移动鼠标，我会看向你～演示结束", 1, 3000, true); }));
+            if (loadedMotionV3)
+            {
+                steps.Clear();
+                steps.Add(new KeyValuePair<int, Action>(0, () => { Overlay("waving", 1); Say("演示：招手问候", 1, 2200, true); }));
+                steps.Add(new KeyValuePair<int, Action>(2600, () => { st("running", "演示：独立思考动作", 1); ActionBeat(""); }));
+                steps.Add(new KeyValuePair<int, Action>(6500, () => { st("running", "演示：阅读与检索", 1); ActionBeat("Read"); }));
+                steps.Add(new KeyValuePair<int, Action>(10100, () => { st("running", "演示：编辑与执行", 1); ActionBeat("Edit"); }));
+                steps.Add(new KeyValuePair<int, Action>(13700, () => { st("waiting", "演示：真正需要确认", 2); Overlay("waving", 1); }));
+                steps.Add(new KeyValuePair<int, Action>(17700, () => { st("failed", "演示：失败恢复", 2); ActionResult(true); }));
+                steps.Add(new KeyValuePair<int, Action>(21500, () => { st("review", "演示：完成庆祝", 1); ActionResult(false); Overlay("jumping", 1); }));
+                steps.Add(new KeyValuePair<int, Action>(25000, () => { sessions.Remove(sid); if (!OptionalOverlay("pat")) Overlay("jumping", 1); Say("演示：摸头（不记经验）", 1, 2200, true); }));
+                steps.Add(new KeyValuePair<int, Action>(28100, () => { if (!OptionalOverlay("play")) Overlay("jumping", 1); Say("演示：接球动作（不记经验）", 1, 2200, true); }));
+                steps.Add(new KeyValuePair<int, Action>(31200, () => { if (HasV3Track("subagent")) OptionalOverlay("subagent"); Say("演示：子代理提示", 1, 2200, true); }));
+                steps.Add(new KeyValuePair<int, Action>(34300, () => { Overlay("running-right", 2); Overlay("running-left", 2); Say("演示：两个跑步方向", 1, 2200, true); }));
+                steps.Add(new KeyValuePair<int, Action>(37900, () => { if (HasV3Track("rest")) Overlay("rest", 1); Say("演示：休息（不改变活动统计）", 1, 2500, true); }));
+                steps.Add(new KeyValuePair<int, Action>(44500, () => Say("动作演示结束～", 1, 2200, true)));
+            }
             foreach (var step in steps)
             {
                 var a = step.Value;

@@ -1,0 +1,95 @@
+{
+  "schema": "V3 8 columns, two rows per optional track, safe fixed names, no scripts",
+  "rowmap": {
+    "idle": 15,
+    "think": 17,
+    "read": 19,
+    "type": 21,
+    "wave": 23,
+    "approval": 25,
+    "fail": 27,
+    "pat": 29,
+    "rest": 31,
+    "play": 33,
+    "subagent": 35,
+    "celebrate": 37,
+    "jump": 39,
+    "run-right": 41,
+    "run-left": 43
+  },
+  "skins": {
+    "classic": {
+      "filename": "firefly-motion-v3.png",
+      "rows": 45,
+      "size": [
+        1536,
+        9360
+      ],
+      "new_pose_count": 148,
+      "tracks": {
+        "think": 12,
+        "read": 12,
+        "type": 12,
+        "approval": 12,
+        "fail": 12,
+        "pat": 12,
+        "rest": 12,
+        "play": 12,
+        "subagent": 12,
+        "jump": 16,
+        "run-right": 12,
+        "run-left": 12
+      },
+      "wardrobe_fallback_own_pixels_only": false,
+      "unchanged_v2_base_cells": 120,
+      "png_bytes": 9850301,
+      "filtered_bytes": 57517200,
+      "sha256": "43bf7bfa859d800d2fe931c2afdc68ee0f0a2393673f7af9512dbd9d062c59c0"
+    },
+    "military": {
+      "filename": "firefly-v3-military.png",
+      "rows": 44,
+      "size": [
+        1536,
+        9152
+      ],
+      "new_pose_count": 48,
+      "tracks": {
+        "idle": 8,
+        "think": 8,
+        "wave": 8,
+        "jump": 8,
+        "run-right": 8,
+        "run-left": 8
+      },
+      "wardrobe_fallback_own_pixels_only": true,
+      "unchanged_v2_base_cells": 0,
+      "png_bytes": 3512914,
+      "filtered_bytes": 56239040,
+      "sha256": "3ea1f474f395cebc2d1d4050231c950242a05b6770c3bf129e911966f6ba952f"
+    },
+    "casual": {
+      "filename": "firefly-v3-casual.png",
+      "rows": 44,
+      "size": [
+        1536,
+        9152
+      ],
+      "new_pose_count": 60,
+      "tracks": {
+        "idle": 8,
+        "think": 8,
+        "wave": 8,
+        "celebrate": 8,
+        "rest": 12,
+        "run-right": 8,
+        "run-left": 8
+      },
+      "wardrobe_fallback_own_pixels_only": true,
+      "unchanged_v2_base_cells": 0,
+      "png_bytes": 4253576,
+      "filtered_bytes": 56239040,
+      "sha256": "2094a43b0ab72147044a91278318827feac1341f5dc722aaa1981655d47ce040"
+    }
+  }
+}

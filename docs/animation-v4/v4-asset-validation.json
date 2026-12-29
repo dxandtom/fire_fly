@@ -1,0 +1,806 @@
+{
+  "firefly-motion-v3-rig.png": {
+    "size": [
+      1536,
+      416
+    ],
+    "bytes": 165841,
+    "sha256": "7f6e4336478a6a6c0130707f458c0ce60e442a24bce251a5cb40e45b50e187c1",
+    "nonempty_cells": [
+      {
+        "row": 0,
+        "col": 0,
+        "alpha_bounds": [
+          47,
+          5,
+          145,
+          203
+        ],
+        "sha256": "6444595164d5697dba06e7a5d770082c5af3fd8d84f0ec8801c65656a333f6f2"
+      },
+      {
+        "row": 0,
+        "col": 2,
+        "alpha_bounds": [
+          71,
+          50,
+          121,
+          69
+        ],
+        "sha256": "bd2cfc57e1a2aaa9b75b0eb4eeef4ac94969a0300593d56d04d0a75008fa1da0"
+      },
+      {
+        "row": 0,
+        "col": 3,
+        "alpha_bounds": [
+          80,
+          56,
+          114,
+          64
+        ],
+        "sha256": "fcf2d027c31306e7ec63af2bbedb098ee7822ba893dbc763bb39d21690ca720d"
+      },
+      {
+        "row": 0,
+        "col": 4,
+        "alpha_bounds": [
+          71,
+          50,
+          121,
+          76
+        ],
+        "sha256": "a6b89257c1575c5c1546ec67d51afc9f23677b3139ae2db13e0a1dfd595de882"
+      },
+      {
+        "row": 0,
+        "col": 5,
+        "alpha_bounds": [
+          40,
+          89,
+          152,
+          124
+        ],
+        "sha256": "f4f32ae6cd88107fb8ee8d5b020c65b532e7a348733ae3eb1063eb76f1d64a6e"
+      },
+      {
+        "row": 0,
+        "col": 6,
+        "alpha_bounds": [
+          63,
+          120,
+          128,
+          140
+        ],
+        "sha256": "d2f8a5a19e7a5d3b73e3c62f7f60826348c4d14b393d9cb6d268f999d82b26c0"
+      },
+      {
+        "row": 1,
+        "col": 0,
+        "alpha_bounds": [
+          50,
+          61,
+          142,
+          203
+        ],
+        "sha256": "ccb124ce5d14b2c67c3d22d093ee6fa7b57dffdad913a370b7ea4cce65fff783"
+      },
+      {
+        "row": 1,
+        "col": 1,
+        "alpha_bounds": [
+          50,
+          61,
+          142,
+          203
+        ],
+        "sha256": "ac21d9837e4c1a8a9e17800a61d837648890fb6fa6a79cf00c80f8303823bfc5"
+      },
+      {
+        "row": 1,
+        "col": 2,
+        "alpha_bounds": [
+          50,
+          61,
+          142,
+          203
+        ],
+        "sha256": "f4bc48a08113c041e7473455f9a4165e9fd72e50ed76b4ae878ba9f372a98135"
+      }
+    ],
+    "independent_combinations": 36,
+    "expression_variants": [
+      2,
+      3,
+      4
+    ],
+    "seat_frames": 3,
+    "final_seat_note": "Final newly authored perspective pose strip; seat pivot y171; only row1 cols0–2 revised; base/face/hair/hem/reserved positions byte-identical."
+  },
+  "firefly-motion-v3-moments.png": {
+    "size": [
+      1536,
+      416
+    ],
+    "bytes": 605614,
+    "sha256": "b4070a44b1fbfd87bdb4d604f3f7573eba86ebfc54fe4504f83f5b388f62edc8",
+    "nonempty_cells": [
+      {
+        "row": 0,
+        "col": 0,
+        "alpha_bounds": [
+          41,
+          12,
+          148,
+          204
+        ],
+        "sha256": "58657773017108059613636b96b92b518aae5445600a6da2039c1134aed95cd7"
+      },
+      {
+        "row": 0,
+        "col": 1,
+        "alpha_bounds": [
+          38,
+          13,
+          142,
+          204
+        ],
+        "sha256": "2e57b94cf04bed3022e51dff8553e525591062fa86a2fa22df9f7fbc1875ed49"
+      },
+      {
+        "row": 0,
+        "col": 2,
+        "alpha_bounds": [
+          36,
+          11,
+          146,
+          204
+        ],
+        "sha256": "611b8c7bba5b552935e66e44af8fe7ce722ccf9eb06bff38f200b67b2ce24895"
+      },
+      {
+        "row": 0,
+        "col": 3,
+        "alpha_bounds": [
+          38,
+          12,
+          137,
+          204
+        ],
+        "sha256": "d69fde65c412b5cc956a1579922d263d68d38a6d1d9ac62bd52fd66ed15a39c1"
+      },
+      {
+        "row": 0,
+        "col": 4,
+        "alpha_bounds": [
+          38,
+          13,
+          139,
+          204
+        ],
+        "sha256": "0833a3d1b65179762f7c41b51dcc5f8aa10e925bafd87eaefe29aa93a33cc29c"
+      },
+      {
+        "row": 0,
+        "col": 5,
+        "alpha_bounds": [
+          34,
+          13,
+          147,
+          204
+        ],
+        "sha256": "1dbbeffdf551ee1d9c833b2360a58f2a72ea658600d41afdd5bcd6d1e0a64609"
+      },
+      {
+        "row": 0,
+        "col": 6,
+        "alpha_bounds": [
+          36,
+          14,
+          156,
+          204
+        ],
+        "sha256": "74ed7a6bc55f62f0be5f1b8e545bb6eec8088d7ef3581a5443013a16ed7eca9d"
+      },
+      {
+        "row": 0,
+        "col": 7,
+        "alpha_bounds": [
+          41,
+          12,
+          140,
+          204
+        ],
+        "sha256": "87668d7e68b0f593561830d088311d7e59ac0685605cab9a90a9b1a2b172280d"
+      },
+      {
+        "row": 1,
+        "col": 0,
+        "alpha_bounds": [
+          43,
+          11,
+          148,
+          204
+        ],
+        "sha256": "0ff67b123d93ab6af1221355b7a431908c30f31a9660fa0a69f10842569ac003"
+      },
+      {
+        "row": 1,
+        "col": 1,
+        "alpha_bounds": [
+          43,
+          11,
+          171,
+          204
+        ],
+        "sha256": "0b3e1abfe914471a8aed8efdc7983f5e78df6fa6bbd06e54e542acd95990feab"
+      },
+      {
+        "row": 1,
+        "col": 2,
+        "alpha_bounds": [
+          44,
+          12,
+          173,
+          204
+        ],
+        "sha256": "6f02cb79ed7cb8af3cc81331d603bd7f92db05f737fd2509347e76634776ef34"
+      },
+      {
+        "row": 1,
+        "col": 3,
+        "alpha_bounds": [
+          54,
+          10,
+          187,
+          204
+        ],
+        "sha256": "1c40398d34c065c0fdd74bce785110af4496bbc996283a94f04211238f02d7cf"
+      },
+      {
+        "row": 1,
+        "col": 4,
+        "alpha_bounds": [
+          52,
+          12,
+          184,
+          203
+        ],
+        "sha256": "bd499bcaac14bd41c398495e5607b9b07797f681426e935d6b068ce0ae96c03a"
+      },
+      {
+        "row": 1,
+        "col": 5,
+        "alpha_bounds": [
+          40,
+          12,
+          167,
+          203
+        ],
+        "sha256": "714ca8d1c44f69905a2192e1212f4a0438d9919e86737941bb57cf5895faf795"
+      },
+      {
+        "row": 1,
+        "col": 6,
+        "alpha_bounds": [
+          42,
+          12,
+          151,
+          203
+        ],
+        "sha256": "be2714b228a7393e4857226bc4706e0697de1d44f79e71382741630ad6c52eac"
+      },
+      {
+        "row": 1,
+        "col": 7,
+        "alpha_bounds": [
+          43,
+          12,
+          148,
+          203
+        ],
+        "sha256": "94144e3473ff99cfee0a378e696620482b65b41e0e9df111d7d008468091df19"
+      }
+    ],
+    "complete_groups": [
+      [
+        0,
+        0,
+        8
+      ],
+      [
+        1,
+        0,
+        8
+      ]
+    ]
+  },
+  "firefly-motion-v3-transitions.png": {
+    "size": [
+      1536,
+      624
+    ],
+    "bytes": 863269,
+    "sha256": "0f451caff9a6588e612360601f88dc2a14219072fb33ea40462df927340b72ab",
+    "nonempty_cells": [
+      {
+        "row": 0,
+        "col": 0,
+        "alpha_bounds": [
+          32,
+          14,
+          172,
+          201
+        ],
+        "sha256": "3b0ffebc52c11042cfcc07c7744a8e5b00ebf9a16034c33d73e5c557acf7e049"
+      },
+      {
+        "row": 0,
+        "col": 1,
+        "alpha_bounds": [
+          33,
+          33,
+          160,
+          201
+        ],
+        "sha256": "c347b2a037f0d8028ece296fdd1e80338b251079448387b16bd39ed9985c2c8f"
+      },
+      {
+        "row": 0,
+        "col": 2,
+        "alpha_bounds": [
+          35,
+          16,
+          153,
+          202
+        ],
+        "sha256": "760e62c5b0a19163818bd23ed67d3d96ef7b8bb2f8ae365721f32165e898dcee"
+      },
+      {
+        "row": 0,
+        "col": 3,
+        "alpha_bounds": [
+          40,
+          8,
+          151,
+          201
+        ],
+        "sha256": "6cce852fde60361b8a243cd21ec27c15000195bc511b45d87cc9ace85689e600"
+      },
+      {
+        "row": 0,
+        "col": 4,
+        "alpha_bounds": [
+          15,
+          12,
+          163,
+          202
+        ],
+        "sha256": "95b4ff4bf4b70a7de47f11ef5a9a7cc36d482e45a8ef743f372d17c1b7a66a07"
+      },
+      {
+        "row": 0,
+        "col": 5,
+        "alpha_bounds": [
+          32,
+          30,
+          160,
+          201
+        ],
+        "sha256": "b3101fa273cfb72032e944528b2ad96a1737a039827490e3dde9d9bab3542d2e"
+      },
+      {
+        "row": 0,
+        "col": 6,
+        "alpha_bounds": [
+          35,
+          13,
+          160,
+          202
+        ],
+        "sha256": "450b4f2127ef5498700c0c68c3346a0ad4503dc1f8d6d665248d6533b948e4b5"
+      },
+      {
+        "row": 0,
+        "col": 7,
+        "alpha_bounds": [
+          40,
+          8,
+          151,
+          201
+        ],
+        "sha256": "5499cb439bc5eddd2229c94e07f5ad0aaefa53c4cd3d0b901acff1eb65e7bfab"
+      },
+      {
+        "row": 1,
+        "col": 0,
+        "alpha_bounds": [
+          25,
+          17,
+          170,
+          201
+        ],
+        "sha256": "786de45e62cf5916367b0b0efd8cba3d22d31c52b5d09e21b2e3030822549fb3"
+      },
+      {
+        "row": 1,
+        "col": 1,
+        "alpha_bounds": [
+          20,
+          17,
+          158,
+          201
+        ],
+        "sha256": "48899d9bf28898328e92517ff4eaf02cd2671191398229eb8722fa977709d1e7"
+      },
+      {
+        "row": 1,
+        "col": 2,
+        "alpha_bounds": [
+          23,
+          14,
+          171,
+          202
+        ],
+        "sha256": "66876183893dc9635023398e265a05dea7780406c64dc5b707e43ae1fc254c0f"
+      },
+      {
+        "row": 1,
+        "col": 3,
+        "alpha_bounds": [
+          25,
+          9,
+          171,
+          201
+        ],
+        "sha256": "769ba4f19904a651060605255566cd79fd0ef6fc4aac82a5e0995d74db49a281"
+      },
+      {
+        "row": 1,
+        "col": 4,
+        "alpha_bounds": [
+          22,
+          15,
+          167,
+          202
+        ],
+        "sha256": "cb240001e7090aa976d0c8b4f12ef5fe4f1b3a17953ee2f02148136f7d37508a"
+      },
+      {
+        "row": 1,
+        "col": 5,
+        "alpha_bounds": [
+          30,
+          15,
+          168,
+          202
+        ],
+        "sha256": "2e2f684169d9c3ec564ca511b87eb7a5ea057d4d2a846b4df7b42eef90e94cef"
+      },
+      {
+        "row": 1,
+        "col": 6,
+        "alpha_bounds": [
+          21,
+          12,
+          170,
+          202
+        ],
+        "sha256": "1ddab1b99d77afe7e9b37114cd9741dfad376d72aaecaeb1a3a31c98ff3aea75"
+      },
+      {
+        "row": 1,
+        "col": 7,
+        "alpha_bounds": [
+          21,
+          11,
+          165,
+          202
+        ],
+        "sha256": "fc5bf04f4e47077dff6ed659630a5d377cd7389027e036a6c30072ca67cdcf24"
+      },
+      {
+        "row": 2,
+        "col": 0,
+        "alpha_bounds": [
+          45,
+          11,
+          145,
+          201
+        ],
+        "sha256": "b112199bd7b581248f68d7860485d8352fc554f50d34913eab62a93c5bb7f921"
+      },
+      {
+        "row": 2,
+        "col": 1,
+        "alpha_bounds": [
+          44,
+          10,
+          146,
+          201
+        ],
+        "sha256": "5d5462cadabaa53cd9db62854cd2b25f4fc3a03e2ba4fd649159a9cfb6ffa154"
+      },
+      {
+        "row": 2,
+        "col": 2,
+        "alpha_bounds": [
+          38,
+          9,
+          154,
+          201
+        ],
+        "sha256": "e1df872a03cd48934941a60c922d9171d040d9744d794d095bd318d91fb7e23d"
+      },
+      {
+        "row": 2,
+        "col": 3,
+        "alpha_bounds": [
+          30,
+          22,
+          166,
+          201
+        ],
+        "sha256": "788bc247deacf83a5a03d959cce81d8f1814fea31cb2e7d483ea2f4f43354161"
+      }
+    ],
+    "complete_groups": [
+      [
+        0,
+        0,
+        4
+      ],
+      [
+        0,
+        4,
+        4
+      ],
+      [
+        1,
+        0,
+        4
+      ],
+      [
+        1,
+        4,
+        4
+      ],
+      [
+        2,
+        0,
+        4
+      ]
+    ]
+  },
+  "firefly-v3-military-rig.png": {
+    "size": [
+      1536,
+      416
+    ],
+    "bytes": 155362,
+    "sha256": "a4cdc5b8099f57e99531a8a8f585dc3971e3a6202498885dc389f934bc248745",
+    "nonempty_cells": [
+      {
+        "row": 0,
+        "col": 0,
+        "alpha_bounds": [
+          45,
+          9,
+          148,
+          205
+        ],
+        "sha256": "e7fa52055a7f2090de9a0ee5ef6db29ecef3aa4b4c4434cebac9c6b55c75694b"
+      },
+      {
+        "row": 0,
+        "col": 2,
+        "alpha_bounds": [
+          76,
+          56,
+          120,
+          72
+        ],
+        "sha256": "cd5014fabbf3a85c83a835b214444554f85b9b7ac373c3b225906c6440284d80"
+      },
+      {
+        "row": 0,
+        "col": 3,
+        "alpha_bounds": [
+          82,
+          62,
+          114,
+          70
+        ],
+        "sha256": "bce9ce6130b14885368a9698ad07dfb44bd1edca15c904be6053779feb323092"
+      },
+      {
+        "row": 0,
+        "col": 4,
+        "alpha_bounds": [
+          89,
+          70,
+          105,
+          82
+        ],
+        "sha256": "0a07a7aa7b6a1f4b19571bef826d600bfb894cdd8afe70650086b817a11c380c"
+      },
+      {
+        "row": 0,
+        "col": 5,
+        "alpha_bounds": [
+          44,
+          97,
+          149,
+          126
+        ],
+        "sha256": "094516fcd7dd10ed366e84de487e8afc35e7ddb1a4af362578007e48e9f392f2"
+      },
+      {
+        "row": 0,
+        "col": 6,
+        "alpha_bounds": [
+          69,
+          134,
+          123,
+          145
+        ],
+        "sha256": "e4b9bb8e27095eeebc71864d161e49ce1b0dda307b75d80563b90132026769ab"
+      },
+      {
+        "row": 1,
+        "col": 0,
+        "alpha_bounds": [
+          42,
+          37,
+          151,
+          203
+        ],
+        "sha256": "29e982b7fc407bd8ae5732eda1652163a4237c38fb42968bca46568a692fcbbe"
+      },
+      {
+        "row": 1,
+        "col": 1,
+        "alpha_bounds": [
+          41,
+          41,
+          151,
+          198
+        ],
+        "sha256": "502312952200a87be85e9d4ccd436e0621cf15af21b3d51981290c0f6879a54e"
+      },
+      {
+        "row": 1,
+        "col": 2,
+        "alpha_bounds": [
+          44,
+          39,
+          149,
+          196
+        ],
+        "sha256": "5752872b625c8543716e7d74847265c60415543a7c44e933589e769eca35d6cc"
+      }
+    ],
+    "independent_combinations": 36,
+    "expression_variants": [
+      2,
+      3,
+      4
+    ],
+    "seat_frames": 3
+  },
+  "firefly-v3-casual-rig.png": {
+    "size": [
+      1536,
+      416
+    ],
+    "bytes": 160221,
+    "sha256": "1534d827baac83b5a6ba169002cd583bc385ff7c25adf54c54ef72e4f6d53d12",
+    "nonempty_cells": [
+      {
+        "row": 0,
+        "col": 0,
+        "alpha_bounds": [
+          37,
+          8,
+          154,
+          202
+        ],
+        "sha256": "560721853a1906236551c03adc94425b0b3680301efef27dd44dc6b3b0aabdd4"
+      },
+      {
+        "row": 0,
+        "col": 2,
+        "alpha_bounds": [
+          69,
+          52,
+          124,
+          72
+        ],
+        "sha256": "701bfd43c31dc79a39e14ce1b134232430aba730851e22fe5325d44ea23648f4"
+      },
+      {
+        "row": 0,
+        "col": 3,
+        "alpha_bounds": [
+          76,
+          58,
+          118,
+          68
+        ],
+        "sha256": "2df7b6d3b992f06ccee46f31164b3ba41d25245454416fa9137d12fbbba788cc"
+      },
+      {
+        "row": 0,
+        "col": 4,
+        "alpha_bounds": [
+          87,
+          69,
+          105,
+          81
+        ],
+        "sha256": "fb142e945030ec13cbca6ce84f22282d7d09ee4c18f4144f983b7b2e3183f131"
+      },
+      {
+        "row": 0,
+        "col": 5,
+        "alpha_bounds": [
+          37,
+          106,
+          154,
+          132
+        ],
+        "sha256": "a9bff160efed99db699537007dfac6fa88e4871bebce47fde0d885a78ddd6bc9"
+      },
+      {
+        "row": 0,
+        "col": 6,
+        "alpha_bounds": [
+          64,
+          146,
+          128,
+          159
+        ],
+        "sha256": "6745b648d932f1e1aa24e42e7fbf2af0029604de5544ca28f1e552e3fe60a512"
+      },
+      {
+        "row": 1,
+        "col": 0,
+        "alpha_bounds": [
+          42,
+          43,
+          150,
+          200
+        ],
+        "sha256": "4d5b43fa441b53d18a7786f47419da28c69381d5956159b7e2b31f005e93536f"
+      },
+      {
+        "row": 1,
+        "col": 1,
+        "alpha_bounds": [
+          42,
+          44,
+          150,
+          202
+        ],
+        "sha256": "61846aecf5a2a32f573a89ac757b87115ee998db0e3ebc8b58c1d66ea59b0afa"
+      },
+      {
+        "row": 1,
+        "col": 2,
+        "alpha_bounds": [
+          42,
+          44,
+          149,
+          201
+        ],
+        "sha256": "0e4965e9b0c0dbeaafa44c30adb6ff57f8d721520b8b9dbd480f866e5c931a9c"
+      }
+    ],
+    "independent_combinations": 36,
+    "expression_variants": [
+      2,
+      3,
+      4
+    ],
+    "seat_frames": 3
+  }
+}

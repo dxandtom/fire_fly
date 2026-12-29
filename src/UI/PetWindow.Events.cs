@@ -758,6 +758,7 @@ namespace FireflyPet
                 }
                 case "SubagentStart":
                     if (recent) { s.State = "running"; s.Subagents = Math.Min(s.Subagents + 1, 9); }
+                    if (talk && recent && BaseState() != "waiting") OptionalOverlay("subagent");
                     ReleaseWaitingBubble(sid, recent, wasWaiting);
                     break;
                 case "SubagentStop":
@@ -1228,6 +1229,7 @@ namespace FireflyPet
             away = false;
             if (FocusQuiet || !IsVisible || ReadingImportant(now)) return;
             long sec = (long)(now - awaySince).TotalSeconds, done = stats.Completes - awayCompletes;
+            if (curAnim == "rest" && HasV3Track("wake")) OptionalOverlay("wake");
             Overlay("waving", 2);
             Say("回来啦～你离开了 " + Growth.Duration(sec) + (done > 0 ? "，这段时间一共完成了 " + done + " 个任务" : "") + "。", 1, 5000, true);
         }
