@@ -25,7 +25,7 @@
         1536,
         9360
       ],
-      "new_pose_count": 148,
+      "new_pose_count": 156,
       "tracks": {
         "think": 12,
         "read": 12,
@@ -38,13 +38,15 @@
         "subagent": 12,
         "jump": 16,
         "run-right": 12,
-        "run-left": 12
+        "run-left": 12,
+        "idle": 8
       },
       "wardrobe_fallback_own_pixels_only": false,
-      "unchanged_v2_base_cells": 120,
-      "png_bytes": 9850301,
+      "unchanged_v2_base_cells": 96,
+      "png_bytes": 9830364,
       "filtered_bytes": 57517200,
-      "sha256": "43bf7bfa859d800d2fe931c2afdc68ee0f0a2393673f7af9512dbd9d062c59c0"
+      "sha256": "2c5821ecdb4964ad08403a211f363f1cc41a2d9e0b6a61cbc59167252bce3df6",
+      "idle_update_note": "8 newly authored body/eye idle poses inserted in rows 0 and 15 (duplicates by design); 16 cursor gaze frames derived from new neutral with stable body; all other rows RGBA-identical to main 8257b42."
     },
     "military": {
       "filename": "firefly-military.png",
@@ -53,20 +55,22 @@
         1536,
         9152
       ],
-      "new_pose_count": 48,
+      "new_pose_count": 56,
       "tracks": {
         "idle": 8,
         "think": 8,
         "wave": 8,
         "jump": 8,
         "run-right": 8,
-        "run-left": 8
+        "run-left": 8,
+        "pat": 8
       },
       "wardrobe_fallback_own_pixels_only": true,
       "unchanged_v2_base_cells": 0,
-      "png_bytes": 3512914,
+      "png_bytes": 3785433,
       "filtered_bytes": 56239040,
-      "sha256": "3ea1f474f395cebc2d1d4050231c950242a05b6770c3bf129e911966f6ba952f"
+      "sha256": "0ad0492867fbb82409736c9094d2221d95f6bd7c674e5ec36076dba6aeaaa363",
+      "pat_update_note": "8 new genuine outfit-specific petting poses on row29; original real jump track unchanged."
     },
     "casual": {
       "filename": "firefly-casual.png",
@@ -75,7 +79,7 @@
         1536,
         9152
       ],
-      "new_pose_count": 60,
+      "new_pose_count": 68,
       "tracks": {
         "idle": 8,
         "think": 8,
@@ -83,13 +87,15 @@
         "celebrate": 8,
         "rest": 12,
         "run-right": 8,
-        "run-left": 8
+        "run-left": 8,
+        "pat": 8
       },
       "wardrobe_fallback_own_pixels_only": true,
       "unchanged_v2_base_cells": 0,
-      "png_bytes": 4253576,
+      "png_bytes": 4795309,
       "filtered_bytes": 56239040,
-      "sha256": "2094a43b0ab72147044a91278318827feac1341f5dc722aaa1981655d47ce040"
+      "sha256": "7e542ea5d33dad77128df45b96ce11b3d91f5a1504bba30d4da1792817deaedb",
+      "pat_update_note": "8 new genuine outfit-specific petting poses on row29; legacy jump row4 cols0–4 derives 5 actual hop frames from same strip, no added dedicated jump track."
     }
   }
 }

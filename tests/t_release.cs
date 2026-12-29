@@ -71,6 +71,16 @@ namespace FireflyPet
             AssertCase(V4Step(V4BridgeDur, 0) == 0 && V4Step(V4BridgeDur, 70) == 1 &&
                 V4Step(V4BridgeDur, 255) == 3 && V4Step(V4BridgeDur, 380) == 3,
                 "V4 bridge timing clamped at final recovery frame");
+            byte[] p0 = new byte[CellW * CellH * 4], p1 = new byte[p0.Length], scan = new byte[CellW * 4];
+            for (int i = 0; i < p0.Length; i += 4) { p0[i] = 10; p0[i+3] = 255; }
+            Array.Copy(p0,p1,p0.Length); p1[CellW*120*4] = 20;
+            var first = BitmapSource.Create(CellW, CellH, 96, 96, PixelFormats.Pbgra32, null, p0, CellW*4);
+            var other = BitmapSource.Create(CellW, CellH, 96, 96, PixelFormats.Pbgra32, null, p1, CellW*4);
+            var fallback = new BitmapSource[11,8];
+            for (int c = 0; c < 5; c++) fallback[4,c] = first;
+            AssertCase(!HasBasicJumpMotion(fallback,scan), "static neutral jump fallback rejected");
+            fallback[4,2] = other;
+            AssertCase(HasBasicJumpMotion(fallback,scan), "real distinct base jump fallback retained");
         }
 
         // 每格第 48 行画一小段不透明标记，首字节标识来源和格号。无需仓库素材。
@@ -258,8 +268,18 @@ namespace FireflyPet
             WakeFrameRate();
             UpdateTickInterval(noon, 0, "idle");
             AssertCase(tickTimer.Interval == IdleTickSpan, "idle polling follows the visible rig");
+            v4NextBlink = 3960;
+            UpdateV4Visual(3960, "idle", "idle");
+            Advance(10);
+            AssertCase(V4BlinkActive && v4IdleFace == 2 && tickTimer.Interval == ActiveTickSpan &&
+                !ShouldSlowIdle(noon, "idle") && sprite.Source == V4Frame(null),
+                "visible rig blink wakes the timer, not the covered legacy frame");
+            UpdateV4Visual(4200, "idle", "idle");
+            UpdateTickInterval(noon, 0, "idle");
+            AssertCase(!V4BlinkActive && v4IdleFace == 1 && tickTimer.Interval == IdleTickSpan,
+                "short rig blink restores neutral and sparse idle cadence");
             cfg.LifeEnabled = false;
-            UpdateV4Visual(4000, "idle", "idle");
+            UpdateV4Visual(4250, "idle", "idle");
             frameIdx = 0; curFrameDur = 1900; frameElapsed = 1890;
             Advance(120);
             AssertCase(tickTimer.Interval == ActiveTickSpan && !ShouldSlowIdle(noon, "idle") &&
@@ -276,6 +296,25 @@ namespace FireflyPet
             AssertCase(IdleGlance() < 0 && idleGlanceStart < 0 && nextIdleGlance < 0,
                 "focus quiet cancels the current and scheduled glance");
             focusUntilUtc = DateTime.MinValue;
+            cfg.RichMotion = false;
+            curAnim = "idle"; frameIdx = 0; frameElapsed = 0; curFrameDur = 1900;
+            UpdateV4Visual(4300, "idle", "idle"); Advance(0);
+            AssertCase(sprite.Source == frames[MotionV3FirstRow, 0] && !UsesV4Frame && !V4BlinkActive,
+                "quiet-mode fallback uses the selected modern idle track, no hidden layer");
+            cfg.RichMotion = true;
+            focusUntilUtc = DateTime.MaxValue;
+            UpdateV4Visual(4320, "idle", "idle"); Advance(0);
+            AssertCase(sprite.Source == frames[MotionV3FirstRow, 0] && !UsesV4Frame,
+                "focus mode keeps modern selected-skin idle image");
+            focusUntilUtc = DateTime.MinValue;
+            looking = true; lookIdx = 11; curAnim = "look";
+            UpdateV4Visual(4350, "idle", "look"); Advance(0);
+            AssertCase(!UsesV4Frame && sprite.Source == frames[10, 3],
+                "cursor look is the selected skin's 16-way atlas, never overwritten by rig");
+            looking = false; lookIdx = -1; curAnim = "idle"; frameIdx = 0;
+            UpdateV4Visual(4400, "idle", "idle");
+            AssertCase(v4IdleFace == 1 && v4NextBlink > 4400 && !V4BlinkActive,
+                "after cursor gaze, rig reenters at neutral and reschedules blinking");
         }
 
         void CheckWalkAndRest()
@@ -568,6 +607,98 @@ namespace FireflyPet
                         workPose == WorkPose.Celebrate && resultSince == fail.TotalMs + 1 &&
                         sprite.Source == frames[V3Track("jump").Row, 0], "one fresh jump follows the full failure " + sid);
                 }
+        }
+
+        // Check the actual shipped art through the production loader as well as the synthetic
+        // fixtures. The path is passed by t_release.ps1; no installed data or files are opened.
+        static void CheckBundledClassicIdle(string assetsDir)
+        {
+            string savedApp = Program.AppDir;
+            try
+            {
+                Program.AppDir = IOPath.GetDirectoryName(IOPath.GetFullPath(assetsDir));
+                var bitmap = TryLoadValidSheet(ResolveAssetPath(Program.DefaultSprite, Program.AppDir));
+                AssertCase(bitmap != null, "bundled classic atlas decodes through real loader");
+                PreparedSkin bundled = PrepareSkin(bitmap, Program.DefaultSprite);
+                Anim idle;
+                AssertCase(bundled.Tracks.TryGetValue("idle", out idle) && idle.Dur.Length == 8 &&
+                    idle.RowAt(0) == MotionV3FirstRow,
+                    "real classic has eight complete modern idle frames");
+                AssertCase(bundled.Layers != null, "real classic has complete corresponding rig");
+                byte[] basePixels = new byte[CellW * CellH * 4], framePixels = new byte[basePixels.Length];
+                bundled.Frames[0, 0].CopyPixels(basePixels, CellW * 4, 0);
+                bundled.Frames[MotionV3FirstRow, 0].CopyPixels(framePixels, CellW * 4, 0);
+                AssertCase(basePixels.SequenceEqual(framePixels), "modern fallback and track neutral are byte-identical");
+                for (int i = 0; i < 16; i++)
+                {
+                    var frame = bundled.Frames[9 + i / 8, i % 8];
+                    AssertCase(HasV3Ink(frame, new byte[CellW * 4]), "modern cursor direction " + i + " exists");
+                    frame.CopyPixels(framePixels, CellW * 4, 0);
+                    // Only the eyes are moved: the neutral lower body remains exact for each direction.
+                    AssertCase(basePixels.Skip(100 * CellW * 4).SequenceEqual(framePixels.Skip(100 * CellW * 4)),
+                        "cursor look keeps modern neutral body stable " + i);
+                }
+            }
+            finally { Program.AppDir = savedApp; }
+        }
+
+        static void CheckBundledPat(string temp, string assetsDir, string skin)
+        {
+            string bin = IOPath.GetDirectoryName(IOPath.GetFullPath(assetsDir));
+            var pet = new PetWindow(temp);
+            try
+            {
+                Program.AppDir = bin;
+                var bitmap = TryLoadValidSheet(ResolveAssetPath(skin, Program.AppDir));
+                AssertCase(bitmap != null, "bundled skin opens: " + skin);
+                pet.ApplyPreparedSkin(PrepareSkin(bitmap, skin));
+                pet.cfg.Spritesheet = skin;
+                pet.cfg.RichMotion = true; pet.cfg.LifeEnabled = true; pet.cfg.PatHearts = false;
+                pet.cfg.Wander = pet.cfg.Perch = pet.cfg.LookAtCursor = false;
+                pet.ShowInTaskbar = pet.ShowActivated = false;
+                pet.Left = pet.Top = -10000;
+                pet.Show();
+                pet.clock.Reset(); pet.lastTickMs = 0;
+                pet.stats.TodayPats = 0; pet.pokes.Clear();
+                Anim pat = pet.V3Track("pat");
+                AssertCase(pat != null && (pat.Dur.Length == 8 || pat.Dur.Length == 12),
+                    "bundled skin has its own complete pat track: " + skin);
+                byte[] p0 = new byte[CellW * CellH * 4], p1 = new byte[p0.Length];
+                pet.frames[pat.RowAt(0), pat.Column(0)].CopyPixels(p0, CellW * 4, 0);
+                bool anyMotion = false;
+                for (int i = 1; i < pat.Dur.Length; i++)
+                {
+                    pet.frames[pat.RowAt(i), pat.Column(i)].CopyPixels(p1, CellW * 4, 0);
+                    if (!p0.SequenceEqual(p1)) anyMotion = true;
+                }
+                AssertCase(anyMotion, "pat must not be repeated neutral bitmap: " + skin);
+                long xp = pet.stats.Xp, pats = pet.stats.Pats;
+                pet.OnEnter(null, null);
+                pet.OnClick();
+                pet.TickAt(33, DateTime.Today.AddHours(12));
+                AssertCase(pet.curAnim == "pat" && pet.frameIdx == 0 &&
+                    pet.sprite.Source == pet.frames[pat.Row, 0] &&
+                    pet.stats.Xp == xp + Growth.XpPat && pet.stats.Pats == pats + 1 &&
+                    pet.lifePatEnd == 0,
+                    "real click immediately shows same-skin pat with hearts off and one XP award: " + skin);
+                pet.RemoveVisualOverlays(name => true);
+                pet.cfg.RichMotion = false;
+                pet.OnClick();
+                pet.TickAt(66, DateTime.Today.AddHours(12));
+                Anim simple = pet.ActiveAnimation("jumping");
+                AssertCase(pet.curAnim == "jumping" && pet.squashOn &&
+                    pet.sprite.Source == pet.frames[simple.RowAt(0), simple.Column(0)],
+                    "rich-motion disabled click still shows simple animation: " + skin);
+                pet.frames[simple.RowAt(0), simple.Column(0)].CopyPixels(p0, CellW * 4, 0);
+                bool simpleMotion = false;
+                for (int i = 1; i < simple.Dur.Length; i++)
+                {
+                    pet.frames[simple.RowAt(i), simple.Column(i)].CopyPixels(p1, CellW * 4, 0);
+                    if (!p0.SequenceEqual(p1)) simpleMotion = true;
+                }
+                AssertCase(simpleMotion, "simple reaction is not a static pose: " + skin);
+            }
+            finally { pet.CloseFloats(); if (!pet.isClosed) pet.Close(); Program.AppDir = Program.DataDir = temp; }
         }
 
         static void CheckMotionRelease(string temp)
@@ -1619,12 +1750,17 @@ namespace FireflyPet
         }
 
         [STAThread]
-        public static int Main()
+        public static int Main(string[] args)
         {
             string temp = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "ff-check-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(temp);
             try
             {
+                if (args.Length > 0)
+                {
+                    CheckBundledClassicIdle(args[0]);
+                    foreach (string skin in Program.BuiltInSprites) CheckBundledPat(temp, args[0], skin);
+                }
                 CheckMotionRelease(temp);
                 var w = new PetWindow(temp);
                 w.CheckRelease();

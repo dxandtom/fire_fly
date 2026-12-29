@@ -18,6 +18,10 @@ namespace FireflyPet
         bool v4Walking;
         double v4BridgeSince, v4MomentSince, v4NextMoment, v4Now;
         bool v4SuccessBridge, v4IdleEligible, v4SeatActive;
+        int v4IdleFace = 1;
+        double v4FaceUntil, v4NextBlink = -1, v4NextExpression = -1;
+        // Only the short blink needs a fast tick. Gaze/smile are sparse held expressions.
+        bool V4BlinkActive { get { return v4IdleEligible && v4IdleFace == 2 && !V4MotionInProgress; } }
         static readonly int[] V4BridgeDur = { 70, 85, 100, 125 };
         const int V4BridgeMs = 380;
         static readonly int[][] V4MomentDur = {
@@ -98,6 +102,7 @@ namespace FireflyPet
             v4BridgeRow = v4Moment = -1; v4LastWalkDir = 0;
             v4Walking = v4SuccessBridge = v4IdleEligible = v4SeatActive = false;
             v4NextMoment = clock.Elapsed.TotalMilliseconds + 18000;
+            ResetV4IdleFace();
         }
 
         // Pbgra32 premultiplied source-over. All shifts are bounded to one native pixel.
@@ -183,7 +188,7 @@ namespace FireflyPet
                 !ResultActive(now);
             v4IdleEligible = clean && cfg.LifeEnabled && !walking && want == "idle" && !looking && actionFrame == null;
             if (!perched || state != "idle" || !cfg.RichMotion || !cfg.LifeEnabled || FocusQuiet || away || overlay.HasValue) v4SeatActive = false;
-            if (!clean) { CancelV4Moment(now); v4BridgeRow = -1; v4Walking = false; v4LastWalkDir = 0; return; }
+            if (!clean) { ResetV4IdleFace(); CancelV4Moment(now); v4BridgeRow = -1; v4Walking = false; v4LastWalkDir = 0; return; }
             int dir = walking ? (want == "running-right" ? 1 : -1) : 0;
             // 收步只触发一次。保留朝向，下一段自由散步仍可从静止转向。
             if (walking != v4Walking || (walking && dir != v4LastWalkDir))
@@ -198,7 +203,7 @@ namespace FireflyPet
                 if (v4BridgeRow >= 0) WakeFrameRate();
             }
             if (v4BridgeRow >= 0 && now - v4BridgeSince >= V4BridgeMs) v4BridgeRow = -1;
-            if (!v4IdleEligible || v4BridgeRow >= 0) { CancelV4Moment(now); return; }
+            if (!v4IdleEligible || v4BridgeRow >= 0) { ResetV4IdleFace(); CancelV4Moment(now); return; }
             if (v4Moment >= 0 && now - v4MomentSince >= V4MomentMs(v4Moment)) CancelV4Moment(now);
             if (v4Moment < 0 && now >= v4NextMoment)
             {
@@ -206,6 +211,44 @@ namespace FireflyPet
                 if (!HasV4Moment(pick)) pick = 1-pick;
                 if (HasV4Moment(pick)) { v4Moment = pick; v4MomentSince = now; v4NextMoment = now + V4MomentMs(pick) + 23000 + rnd.Next(18000); WakeFrameRate(); }
                 else v4NextMoment = now + 30000;
+            }
+            if (v4Moment >= 0 || v4LayerPixels == null) ResetV4IdleFace();
+            else UpdateV4IdleFace(now);
+        }
+        void ResetV4IdleFace()
+        {
+            v4IdleFace = 1; v4FaceUntil = 0;
+            v4NextBlink = v4NextExpression = -1;
+        }
+        void UpdateV4IdleFace(double now)
+        {
+            // First restore a neutral face after any action. Independent bounded intervals
+            // then keep repeated idle motion from playing in lockstep with the app clock.
+            if (v4NextBlink < 0)
+            {
+                v4NextBlink = now + 2200 + rnd.Next(3201);
+                v4NextExpression = now + 6000 + rnd.Next(7001);
+                return;
+            }
+            if (v4IdleFace != 1 && now < v4FaceUntil) return;
+            v4IdleFace = 1;
+            if (now >= v4NextBlink)
+            {
+                v4NextBlink = now + 2500 + rnd.Next(4001);
+                if (v4LayerPixels[2] != null)
+                {
+                    v4IdleFace = 2; v4FaceUntil = now + 125 + rnd.Next(56);
+                    WakeFrameRate();
+                }
+            }
+            else if (now >= v4NextExpression)
+            {
+                v4NextExpression = now + 8000 + rnd.Next(9001);
+                int pick = rnd.Next(2) == 0 ? 3 : 4;
+                if (v4LayerPixels[pick] != null)
+                {
+                    v4IdleFace = pick; v4FaceUntil = now + 350 + rnd.Next(501);
+                }
             }
         }
         void CancelV4Moment(double now)
@@ -218,11 +261,7 @@ namespace FireflyPet
             if (!UsesV4Frame) return fallback;
             if (v4BridgeRow >= 0) return V4BridgeFrame(v4BridgeRow, v4BridgeColumn, v4Now-v4BridgeSince);
             if (v4Moment >= 0) return v4Moments[v4Moment, V4Step(V4MomentDur[v4Moment], v4Now-v4MomentSince)];
-            int face = 1;
-            double phase = v4Now % 5700;
-            if (phase > 3900 && phase < 4080) face = 2;
-            else if (phase > 4400 && phase < 4950) face = 3;
-            else if (phase > 5100) face = 4;
+            int face = v4IdleFace;
             if (v4LayerPixels[face] == null) face = 1;
             int hair = (int)Math.Round(Math.Sin(v4Now * 2 * Math.PI / 1780));
             int hem = (int)Math.Round(Math.Sin(v4Now * 2 * Math.PI / 2470 + 0.8));

@@ -400,7 +400,7 @@ namespace FireflyPet
 
         bool ShouldSlowIdle(DateTime t, string baseState)
         {
-            if (V4MotionInProgress) return false;
+            if (V4MotionInProgress || V4BlinkActive) return false;
             if (curAnim != "idle" || baseState != "idle") return false;
             if (!UsesV4Frame && (!IsIdleHoldFrame(frameIdx) || idleGlanceStart >= 0)) return false;
             if (overlay.HasValue || overlays.Count > 0) return false;
@@ -426,7 +426,7 @@ namespace FireflyPet
             bool expressiveEntry = cfg.RichMotion && ((workPose == WorkPose.Approval && approvalTrack != null &&
                 poseAge < approvalTrack.TotalMs) || (workPose == WorkPose.Think && thinkingTrack != null &&
                 poseAge < TrackRangeMs(thinkingTrack, 0, Math.Min(2, thinkingTrack.Dur.Length - 1))));
-            if (restEntering || expressiveEntry || V4MotionInProgress) want = ActiveTickSpan;
+            if (restEntering || expressiveEntry || V4MotionInProgress || V4BlinkActive) want = ActiveTickSpan;
             else if (idleSeconds >= AwaySeconds && (baseState == "idle" || baseState == "waiting") && !walking && !throwing && !ballOn && !gameOn)
                 want = AwayTickSpan;
             else if (ShouldSlowIdle(t, baseState))
@@ -571,7 +571,7 @@ namespace FireflyPet
             internal string Name;
             internal BitmapSource[,] Frames, Rig, Bridges, Moments;
             internal readonly Dictionary<string, Anim> Tracks = new Dictionary<string, Anim>(StringComparer.Ordinal);
-            internal bool Jump, Wave, Celebrate, SeatValid;
+            internal bool Jump, Wave, Celebrate, SeatValid, BasicJumpMoves;
             internal readonly bool[,] BridgeValid = new bool[3, 2];
             internal readonly bool[] MomentValid = new bool[2];
             internal byte[][] Layers;

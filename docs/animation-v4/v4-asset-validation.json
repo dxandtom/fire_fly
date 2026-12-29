@@ -4,74 +4,74 @@
       1536,
       416
     ],
-    "bytes": 165841,
-    "sha256": "7f6e4336478a6a6c0130707f458c0ce60e442a24bce251a5cb40e45b50e187c1",
+    "bytes": 136285,
+    "sha256": "2eb1c1a4f1255461dc949176dee1f5057de1df3fe36b8c7015492426ae623919",
     "nonempty_cells": [
       {
         "row": 0,
         "col": 0,
         "alpha_bounds": [
-          47,
+          41,
           5,
-          145,
-          203
+          151,
+          202
         ],
-        "sha256": "6444595164d5697dba06e7a5d770082c5af3fd8d84f0ec8801c65656a333f6f2"
+        "sha256": "bc0a18f2856ed48dc4ceeafb094170ad2c943473ce974d555cda97a9998a46b4"
       },
       {
         "row": 0,
         "col": 2,
         "alpha_bounds": [
-          71,
-          50,
-          121,
+          70,
+          46,
+          122,
           69
         ],
-        "sha256": "bd2cfc57e1a2aaa9b75b0eb4eeef4ac94969a0300593d56d04d0a75008fa1da0"
+        "sha256": "39dc1d562ea373553f9525005c4686a0d277c93452b98aac33f49ef2977eb952"
       },
       {
         "row": 0,
         "col": 3,
         "alpha_bounds": [
-          80,
-          56,
-          114,
+          76,
+          54,
+          117,
           64
         ],
-        "sha256": "fcf2d027c31306e7ec63af2bbedb098ee7822ba893dbc763bb39d21690ca720d"
+        "sha256": "ad48ff05f212421a2196a89763d591bb8735e869e0b6d06caaefdd78eb824348"
       },
       {
         "row": 0,
         "col": 4,
         "alpha_bounds": [
-          71,
-          50,
-          121,
-          76
+          70,
+          46,
+          122,
+          75
         ],
-        "sha256": "a6b89257c1575c5c1546ec67d51afc9f23677b3139ae2db13e0a1dfd595de882"
+        "sha256": "412218d6443e08194574e41fda28732b6d3738a13573968612e274155cebabdf"
       },
       {
         "row": 0,
         "col": 5,
         "alpha_bounds": [
           40,
-          89,
-          152,
-          124
+          94,
+          151,
+          122
         ],
-        "sha256": "f4f32ae6cd88107fb8ee8d5b020c65b532e7a348733ae3eb1063eb76f1d64a6e"
+        "sha256": "fd505f062b2df8032c5ceddd642e9861441a47bcd77f3c30909e011af720e4c9"
       },
       {
         "row": 0,
         "col": 6,
         "alpha_bounds": [
-          63,
-          120,
-          128,
-          140
+          64,
+          136,
+          127,
+          146
         ],
-        "sha256": "d2f8a5a19e7a5d3b73e3c62f7f60826348c4d14b393d9cb6d268f999d82b26c0"
+        "sha256": "26bc237748df72e2c54dbb5188e9f85bc8a274afc28affe306840b2a1a66a4b9"
       },
       {
         "row": 1,
@@ -114,7 +114,8 @@
       4
     ],
     "seat_frames": 3,
-    "final_seat_note": "Final newly authored perspective pose strip; seat pivot y171; only row1 cols0–2 revised; base/face/hair/hem/reserved positions byte-identical."
+    "final_seat_note": "Final newly authored perspective pose strip; seat pivot y171; only row1 cols0–2 revised; base/face/hair/hem/reserved positions byte-identical.",
+    "idle_update_note": "Neutral rig re-derived from new classic standing pose. Existing 3 seated poses and other row1 cells untouched."
   },
   "firefly-classic-moments.png": {
     "size": [

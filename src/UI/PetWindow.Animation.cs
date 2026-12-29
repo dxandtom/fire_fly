@@ -33,7 +33,7 @@ namespace FireflyPet
         static readonly Anim MotionJumpAnim = new Anim(MotionJumpRow, 130, 65, 80, 135, 100, 70, 140, 190);
         static readonly Anim MotionWaveAnim = new Anim(MotionWaveRow, 140, 100, 100, 95, 110, 100, 120, 220);
         static readonly Anim MotionCelebrateAnim = new Anim(MotionCelebrateRow, 110, 120, 150, 160, 140, 150, 220, 180);
-        bool loadedMotionV2, motionV2Jump, motionV2Wave, motionV2Celebrate;
+        bool loadedMotionV2, motionV2Jump, motionV2Wave, motionV2Celebrate, basicJumpMoves;
 
         // 仅三套内置皮肤使用固定的扩展动作行，不执行外部脚本。
         // 每轨最多16格，占2行；8/12格允许尾部留空，中间缺格则整轨回退。不同皮肤不共享位图。
@@ -55,6 +55,8 @@ namespace FireflyPet
                 return new[] { 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60 };
             if (key == "jump" && count == 16)
                 return new[] { 90, 60, 60, 90, 55, 55, 60, 100, 80, 60, 60, 60, 100, 75, 90, 150 };
+            if (key == "pat" && count == 8)
+                return new[] { 140, 100, 125, 130, 150, 180, 110, 180 };
             if (count == 12)
             {
                 if (key == "read") return new[] { 180, 130, 500, 420, 180, 130, 130, 220, 450, 100, 360, 450 };
@@ -180,12 +182,28 @@ namespace FireflyPet
             return true;
         }
 
+        static bool HasBasicJumpMotion(BitmapSource[,] source, byte[] scan)
+        {
+            if (source == null || source.GetLength(0) <= 4 || source.GetLength(1) < 5) return false;
+            byte[] first = new byte[CellW * CellH * 4], current = new byte[first.Length];
+            bool different = false;
+            for (int c = 0; c < 5; c++)
+            {
+                BitmapSource f = source[4, c];
+                if (!HasV3Ink(f, scan)) return false;
+                f.CopyPixels(c == 0 ? first : current, CellW * 4, 0);
+                if (c > 0 && !first.SequenceEqual(current)) different = true;
+            }
+            return different;
+        }
+
         static PreparedSkin PrepareMotionRows(string loadedName, BitmapSource[,] source, byte[] scan)
         {
             var next = new PreparedSkin { Name = loadedName, Frames = source };
             bool builtIn = IsBuiltInSkin(loadedName);
             if (builtIn)
             {
+                next.BasicJumpMoves = HasBasicJumpMotion(source, scan);
                 for (int i = 0; i < MotionV3Tracks.Length; i++)
                 {
                     string key = MotionV3Tracks[i];
@@ -222,6 +240,7 @@ namespace FireflyPet
             motionV2Jump = next.Jump;
             motionV2Wave = next.Wave;
             motionV2Celebrate = next.Celebrate;
+            basicJumpMoves = next.BasicJumpMoves;
             // 皮肤热切换时动画可能恰在第8帧；回退五帧皮肤不得保留越界索引。
             frameIdx = 0;
             frameElapsed = curFrameDur = 0;
@@ -235,12 +254,21 @@ namespace FireflyPet
         {
             Anim a = V3Track(V3AnimationKey(name));
             if (a != null) return a;
-            if (name == "jumping" && motionV2Jump) return MotionJumpAnim;
-            if (name == "waving" && motionV2Wave) return MotionWaveAnim;
-            // 切换皮肤后可能仍有旧装扮的可选动作排队，仅从新装扮自己的基础行复位。
+            // A queued interaction may outlive a skin switch. Re-resolve its same-skin
+            // fallback, rather than indexing a repeated neutral base row on a wardrobe.
             if (name == "pat" || name == "play") name = "jumping";
             else if (name == "subagent") name = "running";
             else if (name == "rest" || name == "wake") name = "idle";
+            a = V3Track(V3AnimationKey(name));
+            if (a != null) return a;
+            if (name == "jumping")
+            {
+                if (motionV2Jump) return MotionJumpAnim;
+                // A malformed/static legacy jump should not swallow feedback. Its real
+                // same-outfit greeting is a visible acknowledgement, not a fake success.
+                if (loadedMotionV3 && !basicJumpMoves && (a = V3Track("wave")) != null) return a;
+            }
+            if (name == "waving" && motionV2Wave) return MotionWaveAnim;
             return Anims.TryGetValue(name, out a) ? a : Anims["idle"];
         }
 
