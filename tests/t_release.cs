@@ -649,7 +649,7 @@ namespace FireflyPet
 
         // Check the actual shipped art through the production loader as well as the synthetic
         // fixtures. The path is passed by t_release.ps1; no installed data or files are opened.
-        static void CheckBundledClassicIdle(string assetsDir)
+        void CheckBundledClassicIdle(string assetsDir)
         {
             string savedApp = Program.AppDir;
             try
@@ -669,9 +669,99 @@ namespace FireflyPet
                 bundled.Frames[MotionV3FirstRow, 0].CopyPixels(framePixels, CellW * 4, 0);
                 AssertCase(basePixels.SequenceEqual(framePixels), "modern fallback and track neutral are byte-identical");
                 CheckBundledLookArtwork(bundled, 130);
-
+                ApplyPreparedSkin(bundled);
+                CheckNapCursor();
             }
             finally { Program.AppDir = savedApp; }
+        }
+
+        void CheckNapCursor()
+        {
+            cfg.RichMotion = cfg.LifeEnabled = cfg.LookAtCursor = true;
+            cfg.Wander = cfg.Perch = false;
+            tickTimer = new DispatcherTimer { Interval = IdleTickSpan };
+            DateTime noon = DateTime.Today.AddHours(12);
+            // 未显示的测试窗口：将任意屏幕坐标缩到原点附近，通过窗口位置控制相对距离。
+            cachedDipScaleX = cachedDipScaleY = 1e-12;
+            Top = -BubbleArea - spriteH * 0.32;
+            Left = -Width / 2 - 300;
+            lastCursorMove = noon;
+            for (int ms = 0; ms <= 66; ms += 33) TickAt(ms, noon.AddMilliseconds(ms));
+            AssertCase(looking && lookIdx == 4 && curAnim == "look" && sprite.Source == frames[9, 4],
+                "before nap the right-side cursor selects the real right turn");
+
+            // 固定午间时刻，按 TickAt 的顺序在视线更新之后入睡，不依赖宿主机当前小时。
+            cfg.Wander = true;
+            curLevel = Growth.WanderLevel;
+            nextWander = noon;
+            lifeQuietMs = 25000 - 33;
+            UpdateLook(noon.AddMilliseconds(99), "idle");
+            UpdateWander(noon.AddMilliseconds(99), 33, "idle");
+            AssertCase(!walking && nextWander == noon, "active gaze holds an overdue level-five wander");
+            UpdateLifePose(99, 33, 12);
+            Advance(33);
+            var neutral = frames[MotionV3FirstRow, 0];
+            AssertCase(lifeNapping && !looking && lookIdx == -1 && curAnim == "idle" &&
+                sprite.Source == neutral && frameElapsed == 0, "nap entry immediately drops the previous head turn");
+            UpdateTickInterval(noon, 0, "idle");
+            AssertCase(tickTimer.Interval == IdleTickSpan, "cleared gaze allows slow idle during nap");
+
+            Left = -Width / 2 + 300;
+            UpdateLook(noon.AddMilliseconds(1099), "idle");
+            UpdateWander(noon.AddMilliseconds(1099), 120, "idle");
+            AssertCase(lifeNapping && !walking && nextWander == noon,
+                "clearing gaze for a nap neither starts nor reschedules overdue wander");
+            UpdateLifePose(1099, 1000, 12);
+            AssertCase(lifeNapping && lifeMask.Background != null && !LifeCursorNear(),
+                "cursor 300 DIP to the left stays outside the wake area with mask on");
+            Advance(120);
+            AssertCase(!looking && lookIdx == -1 && curAnim == "idle" && sprite.Source == neutral &&
+                tickTimer.Interval == IdleTickSpan, "side cursor cannot turn the masked head or wake fast ticks");
+
+            foreach (bool chasing in new[] { true, false })
+            {
+                walking = true; ballOn = chasing; dodging = !chasing; walkTarget = Left + 100;
+                double before = Left;
+                UpdateWander(noon.AddMilliseconds(1132), 33, "idle");
+                AssertCase(walking && Left > before, "nap still permits " + (chasing ? "ball chase" : "dodge"));
+            }
+            ballOn = dodging = walking = cfg.Wander = false;
+
+            Left = -Width / 2;
+            UpdateLifePose(1219, 120, 12);
+            AssertCase(!lifeNapping && lifeMask.Background == null, "near cursor wakes the pet and removes the mask");
+            Left = -Width / 2 + 300;
+            TickAt(1252, noon.AddMilliseconds(1252));
+            AssertCase(looking && lookIdx == 14 && curAnim == "look" && sprite.Source == frames[10, 6],
+                "after waking the left turn starts from neutral without stale right-side gaze");
+            TickAt(1285, noon.AddMilliseconds(1285));
+            TickAt(1318, noon.AddMilliseconds(1318));
+            AssertCase(lookIdx == 12 && sprite.Source == frames[10, 4], "awake cursor reaches the real left turn");
+
+            // 冷却结束后再睡满一轮。固定采样点在原点附近，用上次采样位置模拟位移，不移动系统光标。
+            double start = lifeNextNap;
+            UpdateLook(noon.AddMilliseconds(start), "idle");
+            UpdateLifePose(start, 25000, 12);
+            Advance(33);
+            AssertCase(lifeNapping && !looking && lookIdx == -1, "second nap starts after cooldown");
+            lastCursor = new Point(600, 0);
+            DateTime moved = noon.AddMilliseconds(start + 1000);
+            UpdateLook(moved, "idle");
+            UpdateLifePose(start + 1000, 1000, 12);
+            AssertCase(lifeNapping && !looking && lookIdx == -1 && lastCursorMove == moved &&
+                (lastCursor - CursorDip()).Length <= 2, "nap records movement 300 DIP away without turning");
+
+            double end = start + LifeNapMs;
+            UpdateLook(noon.AddMilliseconds(end), "idle");
+            UpdateLifePose(end, LifeNapMs - 1000, 12);
+            AssertCase(!lifeNapping && lastCursorMove == moved, "natural wake preserves the last movement time");
+            TickAt(end + 33, noon.AddMilliseconds(end + 33));
+            AssertCase(!looking && lookIdx == -1 && curAnim == "idle" && lastCursorMove == moved,
+                "first awake tick ignores a cursor stationary for over three seconds");
+            lastCursor = new Point(10, 0);
+            TickAt(end + 66, noon.AddMilliseconds(end + 66));
+            AssertCase(looking && lookIdx == 14 && curAnim == "look" && sprite.Source == frames[10, 6],
+                "fresh movement after natural wake starts the left turn");
         }
 
         static void CheckBundledLookArtwork(PreparedSkin bundled, int stableY)
@@ -1889,7 +1979,7 @@ namespace FireflyPet
             {
                 if (args.Length > 0)
                 {
-                    CheckBundledClassicIdle(args[0]);
+                    new PetWindow(temp).CheckBundledClassicIdle(args[0]);
                     foreach (string skin in Program.BuiltInSprites) CheckBundledPat(temp, args[0], skin);
                 }
                 CheckMotionRelease(temp);

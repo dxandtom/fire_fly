@@ -491,6 +491,15 @@ namespace FireflyPet
 
         void Advance(double dt)
         {
+            // TickAt 先更新视线再更新生活姿势。入睡当帧也要直接回到待机，跳过转头过渡帧。
+            if (lifeNapping && curAnim == "look")
+            {
+                ResetCursorLook();
+                curAnim = "idle";
+                frameIdx = 0;
+                frameElapsed = curFrameDur = 0;
+                dt = 0;
+            }
             if (curAnim != "idle") ResetIdleGlance();
             if (curAnim == "look")
             {
@@ -671,15 +680,27 @@ namespace FireflyPet
             return explicitNeutral ? SideLookBridge(current) : current <= 0 ? -1 : StepLook(current, 0, 2);
         }
 
+        void ResetCursorLook()
+        {
+            looking = false;
+            lookIdx = -1;
+        }
+
         void UpdateLook(DateTime t, string baseState)
         {
             if (!CursorLookAllowed(cfg.LookAtCursor, dragging, walking, baseState))
             {
-                looking = false; lookIdx = -1;
+                ResetCursorLook();
                 return;
             }
             Point c = CursorDip();
             if ((c - lastCursor).Length > 2) { lastCursor = c; lastCursorMove = t; }
+            // 午睡只暂停转头，醒来时仍按光标实际静止时长判断。
+            if (lifeNapping)
+            {
+                ResetCursorLook();
+                return;
+            }
             double fx0 = Left + Width / 2, fy0 = Top + BubbleArea + spriteH * 0.32;
             double dx = c.X - fx0, dy = c.Y - fy0;
             bool explicitNeutral = modernHeadFollow;

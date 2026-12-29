@@ -82,7 +82,7 @@ namespace FireflyPet
             bool free = dodging || ballOn;
             bool allowed = free ? !dragging && !throwing
                 : cfg.Wander && curLevel >= Growth.WanderLevel && !dragging && !throwing && baseState == "idle" &&
-                    !overlay.HasValue && !gameOn && !ShouldRestAway(baseState);
+                    !overlay.HasValue && !gameOn && !lifeNapping && !ShouldRestAway(baseState);
             if (walking)
             {
                 if (!allowed) { walking = false; dodging = false; SavePos(); return; }
