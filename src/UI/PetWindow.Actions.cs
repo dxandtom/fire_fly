@@ -317,13 +317,46 @@ namespace FireflyPet
         {
             if (!cfg.RichMotion || !IsVisible) return;
             double now = clock.Elapsed.TotalMilliseconds;
-            bool starts = !workRunning && now >= toolUntil;
-            if (starts) readyUntil = now + StartMs;
+            if (!workRunning && now >= toolUntil) readyUntil = now + StartMs;
             nextWork = PoseForTool(tool);
             Anim track = WorkTrackForPose(nextWork);
-            // 阅读翻页的实画关键姿势比旧道具动画长，保留最低播放窗口；新工具仍按既有规则可接替。
-            toolUntil = now + Math.Max(2450, track == null ? 0 : track.TotalMs + (starts ? StartMs : 0));
+            toolUntil = now + Math.Max(2450, track == null ? 0 : track.TotalMs);
             WakeFrameRate();
+        }
+
+        bool ResultActive(double now)
+        {
+            return resultPose != WorkPose.Rest &&
+                now - resultSince < (resultPose == WorkPose.Rally ? ActiveRallyMs() : ActiveCelebrationMs());
+        }
+
+        bool HasFailureOverlay()
+        {
+            if (overlay.HasValue && overlay.Value.Key == "failed") return true;
+            foreach (var item in overlays)
+                if (item.Key == "failed") return true;
+            return false;
+        }
+
+        void SessionWave(int loops)
+        {
+            // 结果展示期间跳过会话问候和告别手势，待确认的招手仍由通知事件直接触发。
+            if (cfg.RichMotion && (ResultActive(clock.Elapsed.TotalMilliseconds) ||
+                celebrateAfterRally || HasFailureOverlay())) return;
+            Overlay("waving", loops);
+        }
+
+        void CancelCelebration()
+        {
+            if (resultPose == WorkPose.Celebrate) resultPose = WorkPose.Rest;
+            v4SuccessBridge = celebrateAfterRally = celebrateWithIdea = false;
+        }
+
+        // 丰富动作的起跳、收势和星点共用 resultSince，合并或延后的成功不再产生独立跳跃。
+        void CompleteTaskMotion()
+        {
+            if (cfg.RichMotion) ActionResult(false);
+            else Overlay("jumping", 1);
         }
 
         void ActionResult(bool fail)
@@ -331,9 +364,9 @@ namespace FireflyPet
             if (!cfg.RichMotion || !IsVisible) return;
             double now = clock.Elapsed.TotalMilliseconds;
             WorkPose outcome = fail ? WorkPose.Rally : WorkPose.Celebrate;
-            if (!fail && resultPose == WorkPose.Rally && now - resultSince < ActiveRallyMs())
+            if (!fail && ((resultPose == WorkPose.Rally && ResultActive(now)) || HasFailureOverlay()))
             {
-                // 失败与完成可能在同一轮事件轮询到达。只留一次庆祝，先完成振作动作。
+                // 普通工具失败只播放 failed。先等失败播完，再合并播放一次成功。
                 celebrateAfterRally = true;
                 celebrateWithIdea = false;
                 return;
@@ -364,21 +397,19 @@ namespace FireflyPet
             if (state == "waiting")
             {
                 toolUntil = readyUntil = 0;
-                celebrateAfterRally = celebrateWithIdea = false;
-                v4SuccessBridge = false;
+                CancelCelebration();
                 resultPose = WorkPose.Rest;
                 return HasV3Track("approval") ? WorkPose.Approval : WorkPose.Wave;
             }
-            if (celebrateAfterRally && now >= resultSince + ActiveRallyMs())
+            if (celebrateAfterRally && !ResultActive(now) && !HasFailureOverlay())
             {
                 celebrateAfterRally = false;
                 InterruptV3CosmeticsForResult();
                 resultPose = WorkPose.Celebrate;
                 v4SuccessBridge = false;
-                resultSince += ActiveRallyMs();
+                resultSince = now; // 从实际切入起跳的这一帧计时，不能沿用已取消的成功时间。
             }
-            if (resultPose != WorkPose.Rest && now - resultSince < (resultPose == WorkPose.Rally ? ActiveRallyMs() : ActiveCelebrationMs()))
-                return resultPose;
+            if (ResultActive(now)) return resultPose;
             if (!active) return WorkPose.Rest;
             if (now < readyUntil) return WorkPose.Start;
             if (IsWorkingPose(workPose) && now - poseSince < 780) return workPose;
@@ -390,15 +421,15 @@ namespace FireflyPet
         const int SitRow = 11;
         readonly byte[] sitScan = new byte[CellW * 4];
 
-        bool HasSitInk(BitmapSource frame)
+        static bool HasSitInk(BitmapSource frame, byte[] scan)
         {
             if (frame == null) return false;
             for (int y = 48; y <= 144; y += 32)
             {
-                frame.CopyPixels(new Int32Rect(0, y, CellW, 1), sitScan, sitScan.Length, 0);
+                frame.CopyPixels(new Int32Rect(0, y, CellW, 1), scan, scan.Length, 0);
                 int count = 0;
-                for (int i = 3; i < sitScan.Length; i += 4)
-                    if (sitScan[i] >= 64 && ++count >= 8) return true;
+                for (int i = 3; i < scan.Length; i += 4)
+                    if (scan[i] >= 64 && ++count >= 8) return true;
             }
             return false;
         }
@@ -408,7 +439,7 @@ namespace FireflyPet
             if (sitColumns >= 0) return sitColumns;
             sitColumns = 0;
             if (frames.GetLength(0) > SitRow)
-                while (sitColumns < Math.Min(8, frames.GetLength(1)) && HasSitInk(frames[SitRow, sitColumns]))
+                while (sitColumns < Math.Min(8, frames.GetLength(1)) && HasSitInk(frames[SitRow, sitColumns], sitScan))
                     sitColumns++;
             return sitColumns;
         }
@@ -451,7 +482,7 @@ namespace FireflyPet
             if (actionTorso == null) return;
             if (!cfg.RichMotion || !IsVisible)
             {
-                celebrateAfterRally = celebrateWithIdea = false;
+                CancelCelebration();
                 workRunning = false;
                 readyUntil = toolUntil = 0;
                 resultPose = WorkPose.Rest;
@@ -480,6 +511,12 @@ namespace FireflyPet
                 poseSince = now;
                 workPose = pose;
                 actionVisible = true;
+                // 开工和上一姿势的 780ms 保持都不占用新轨的第一轮播放时间。
+                if (pose == nextWork && now < toolUntil)
+                {
+                    Anim track = WorkTrackForPose(pose);
+                    if (track != null) toolUntil = Math.Max(toolUntil, now + track.TotalMs);
+                }
                 if (loadedMotionV3) WakeFrameRate(); // 新动作开始即刻恢复快帧
             }
             double age = (pose == WorkPose.Celebrate || pose == WorkPose.Rally) ? now - resultSince : now - poseSince;

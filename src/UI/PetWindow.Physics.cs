@@ -70,12 +70,19 @@ namespace FireflyPet
             return new Point(p.X * kx, p.Y * ky);
         }
 
+        bool ShouldRestAway(string baseState)
+        {
+            return baseState == "idle" && away && cfg.RichMotion && cfg.LifeEnabled && !perched &&
+                !lifeNapping && !lifePeeking && HasV3Track("rest");
+        }
+
         void UpdateWander(DateTime t, double dt, string baseState)
         {
             if (perched || perchReturning) return; // 跳跃和停靠期间不能散步或保存途中坐标
             bool free = dodging || ballOn;
             bool allowed = free ? !dragging && !throwing
-                : cfg.Wander && curLevel >= Growth.WanderLevel && !dragging && !throwing && baseState == "idle" && !overlay.HasValue && !gameOn;
+                : cfg.Wander && curLevel >= Growth.WanderLevel && !dragging && !throwing && baseState == "idle" &&
+                    !overlay.HasValue && !gameOn && !ShouldRestAway(baseState);
             if (walking)
             {
                 if (!allowed) { walking = false; dodging = false; SavePos(); return; }
@@ -171,7 +178,7 @@ namespace FireflyPet
             hoverCooldown = DateTime.Now.AddSeconds(6);
             OnLifeEnter();
             string b = BaseState();
-            if ((b == "idle" || b == "review") && !overlay.HasValue) Overlay("jumping", 1);
+            if ((b == "idle" || b == "review") && !overlay.HasValue) PrepareInteractionJump("pat");
             if (!bubbleSticky && !bubbleHover && bubbleQueue.Count == 0 && DateTime.Now >= bubbleUntil) Say(StatusLine(), 0, 2500, true); // 每日总结只在点她时说，悬停不抢
         }
 

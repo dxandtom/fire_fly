@@ -383,22 +383,30 @@ namespace FireflyPet
             }
         }
 
-        static void SyncAsset(string source, string target, bool required, bool sameVersion)
+        internal static void SyncAsset(string source, string target, bool required, bool sameVersion)
         {
             using (var file = CheckedFile.OpenForRead(source))
             {
-                int companionRows = MotionCompanionRows(System.IO.Path.GetFileName(source));
-                if ((required || source.EndsWith(".png", StringComparison.OrdinalIgnoreCase)) &&
-                    !(companionRows > 0 ? ValidMotionCompanion(file, companionRows) : ValidSprite(file)))
+                bool optionalPng = !required && source.EndsWith(".png", StringComparison.OrdinalIgnoreCase);
+                // 默认图始终校验。可选图先限制读取量，再比较两个受保护句柄中的压缩字节。
+                if ((required && !ValidSprite(file)) ||
+                    (optionalPng && (file.Length <= 0 || file.Length > SpriteByteLimit)))
                     throw new IOException("精灵表无效");
                 if (sameVersion && CheckedFile.ExistingRegular(target))
                     using (var existing = CheckedFile.OpenForRead(target))
-                        if (existing.Length == file.Length && CheckedFile.LastWriteUtc(existing) == CheckedFile.LastWriteUtc(file))
+                        if (existing.Length == file.Length &&
+                            (optionalPng || CheckedFile.LastWriteUtc(existing) == CheckedFile.LastWriteUtc(file)))
                         {
                             using (var sha = System.Security.Cryptography.SHA256.Create())
                                 if (sha.ComputeHash(existing).SequenceEqual(sha.ComputeHash(file))) return;
                             file.Position = 0;
                         }
+                if (optionalPng)
+                {
+                    int rows = MotionCompanionRows(System.IO.Path.GetFileName(source));
+                    if (!(rows > 0 ? ValidMotionCompanion(file, rows) : ValidSprite(file)))
+                        throw new IOException("精灵表无效");
+                }
                 CheckedFile.WritePrivate(target, stage => CheckedFile.CopyWithTime(file, stage), true);
             }
         }

@@ -1,4 +1,4 @@
-// 无图回归。与 src 一起编译到临时目录，不走 Program.Main、不读用户目录、不创建托盘。
+// 与 src 一起编译到临时目录。只用合成测试图，不走 Program.Main、不读用户目录、不创建托盘。
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -7,6 +7,8 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using IOPath = System.IO.Path;
 
 namespace FireflyPet
 {
@@ -68,6 +70,511 @@ namespace FireflyPet
             AssertCase(V4Step(V4BridgeDur, 0) == 0 && V4Step(V4BridgeDur, 70) == 1 &&
                 V4Step(V4BridgeDur, 255) == 3 && V4Step(V4BridgeDur, 380) == 3,
                 "V4 bridge timing clamped at final recovery frame");
+        }
+
+        // 每格第 48 行画一小段不透明标记，首字节标识来源和格号。无需仓库素材。
+        static void WriteMotionFixture(string dir, string name, int rows, int first)
+        {
+            int width = CellW * 8, height = CellH * rows;
+            var pixels = new byte[width * height * 4];
+            for (int i = 0; i < rows * 8; i++)
+                for (int x = 0; x < 12; x++)
+                {
+                    int offset = ((CellH * (i / 8) + 48) * width + CellW * (i % 8) + x) * 4;
+                    pixels[offset] = (byte)(first + i);
+                    pixels[offset + 3] = 255;
+                }
+            var image = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null, pixels, width * 4);
+            image.Freeze();
+            var frame = BitmapFrame.Create(image);
+            frame.Freeze();
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(frame);
+            using (var output = File.Create(IOPath.Combine(dir, name))) encoder.Save(output);
+        }
+
+        static int MotionMarker(BitmapSource frame)
+        {
+            byte[] pixel = new byte[4];
+            frame.CopyPixels(new Int32Rect(0, 48, 1, 1), pixel, 4, 0);
+            return pixel[0];
+        }
+
+        void WaitForSkinLoad()
+        {
+            // 只泵送真实 Dispatcher 回调。超时仅用于防止异常时挂起，不用机器速度判断成败。
+            var frame = new DispatcherFrame();
+            var timeout = System.Diagnostics.Stopwatch.StartNew();
+            var check = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(10) };
+            check.Tick += delegate { if (!skinLoading || timeout.ElapsedMilliseconds > 20000) frame.Continue = false; };
+            check.Start();
+            try { Dispatcher.PushFrame(frame); }
+            finally { check.Stop(); }
+            AssertCase(!skinLoading, "skin preparation returned to the STA dispatcher");
+        }
+
+        void CheckSkinPreparation()
+        {
+            LoadSprites();
+            curAnim = "idle";
+            RefreshSpriteViewAndTray();
+            var original = frames;
+            string originalName = cfg.Spritesheet;
+            AssertCase(original.GetLength(0) == 11 && sprite.Source == original[0, 0] && v4Rig == null,
+                "startup still loads the default sheet synchronously");
+            var scratch = new byte[CellW * CellH * 4];
+            var probe = new PreparedSkin { Name = MotionV3Skin };
+            LoadV4Companions(probe, scratch, new byte[CellW * 4]);
+            AssertCase(probe.Rig != null && probe.Bridges != null && probe.Moments != null &&
+                scratch[48 * CellW * 4] == 215, "the shared main/companion slice buffer reaches the 56th companion cell");
+            Array.Clear(scratch, 0, scratch.Length);
+            AssertCase(MotionMarker(probe.Rig[0, 0]) == 150 && MotionMarker(probe.Bridges[2, 7]) == 193 &&
+                MotionMarker(probe.Moments[1, 7]) == 215 && probe.Layers[0][48 * CellW * 4] == 150,
+                "reusing the slice buffer cannot mutate frozen cells or retained layers");
+
+            // 不让出 UI 线程，连续发出选择。第一张有效图即使先完成也不得提交，最后一张损坏。
+            AssertCase(!SwitchSkin("../invalid.png") && !SwitchSkin("firefly-motion-v3-rig.png"),
+                "invalid names and companions are refused synchronously");
+            long before = skinGeneration;
+            AssertCase(SwitchSkin(MotionV3Skin) && SwitchSkin(originalName) && SwitchSkin("broken.png") &&
+                skinLoading && skinGeneration == before + 3 && pendingSkin == "broken.png" &&
+                frames == original && cfg.Spritesheet == originalName, "switch queues work and keeps only the newest choice");
+            WaitForSkinLoad();
+            AssertCase(frames == original && sprite.Source == original[0, 0] && cfg.Spritesheet == originalName &&
+                !File.Exists(configFile), "stale success and latest failure leave the active sheet and config intact");
+
+            v4Composed.Add(0, original[0, 0]);
+            var uiThread = System.Threading.Thread.CurrentThread;
+            int workerPosts = 0;
+            DispatcherHookEventHandler posted = delegate
+            {
+                if (System.Threading.Thread.CurrentThread != uiThread)
+                    System.Threading.Interlocked.Increment(ref workerPosts);
+            };
+            Dispatcher.Hooks.OperationPosted += posted;
+            try
+            {
+                AssertCase(SwitchSkin(MotionV3Skin) && frames == original && v4Composed.Count == 1, "no partial swap before dispatch");
+                WaitForSkinLoad();
+            }
+            finally { Dispatcher.Hooks.OperationPosted -= posted; }
+            AssertCase(System.Threading.Interlocked.CompareExchange(ref workerPosts, 0, 0) > 0,
+                "background preparation posts back to the window dispatcher");
+            AssertCase(frames != original && frames.GetLength(0) == 16 && HasV3Track("idle") &&
+                v4LayerPixels != null && v4SeatValid && HasV4Bridge(2, 0) && HasV4Moment(1) &&
+                v4Composed.Count == 0 && sprite.Source == frames[MotionV3FirstRow, 0] &&
+                cfg.Spritesheet == MotionV3Skin && Json.Load<Config>(configFile).Spritesheet == MotionV3Skin &&
+                (skinMenu.Items.Cast<MenuItem>().Single(i => i.IsChecked).Tag as string) == MotionV3Skin,
+                "one UI commit publishes validated tracks, layers, menu, frame and configuration");
+            var sheets = new[] { frames, v4Rig, v4Bridges, v4Moments };
+            int[] first = { 10, 150, 170, 200 };
+            for (int sheet = 0; sheet < sheets.Length; sheet++)
+            {
+                int cell = 0;
+                foreach (var bitmap in sheets[sheet])
+                {
+                    AssertCase(bitmap != null && bitmap.IsFrozen && bitmap.CheckAccess() &&
+                        MotionMarker(bitmap) == first[sheet] + cell, "independent frozen cell " + sheet + "/" + cell);
+                    cell++;
+                }
+            }
+            var committed = frames;
+            var composed = V4Compose(1, 0, 0);
+            AssertCase(SwitchSkin("broken.png"), "malformed bytes are checked off the UI thread");
+            WaitForSkinLoad();
+            AssertCase(frames == committed && composed.IsFrozen && V4Compose(1, 0, 0) == composed &&
+                cfg.Spritesheet == MotionV3Skin && Json.Load<Config>(configFile).Spritesheet == MotionV3Skin,
+                "failed decode retains the last working rig, cache and persisted choice");
+        }
+
+        void CheckMotionSequences()
+        {
+            // 固定事件时钟，按绝对毫秒推进动作。复用异步加载的独立帧，避免再解码大图。
+            clock.Reset();
+            cfg.Bubbles = "off"; SyncBubbleMode();
+            cfg.Perch = cfg.LookAtCursor = false;
+            tickTimer = new DispatcherTimer { Interval = IdleTickSpan };
+            v4NextMoment = double.MaxValue;
+            var atlas = new BitmapSource[45, 8];
+            for (int r = 0; r < MotionV3FirstRow; r++)
+                for (int c = 0; c < 8; c++) atlas[r, c] = frames[r, c];
+            foreach (string key in new[] { "idle", "think", "read", "type", "pat", "play", "fail", "rest", "jump", "subagent" })
+            {
+                int row = MotionV3FirstRow + 2 * Array.IndexOf(MotionV3Tracks, key);
+                int count = key == "idle" ? 8 : key == "jump" ? 16 : 12;
+                for (int i = 0; i < count; i++) atlas[row + i / 8, i % 8] = frames[1 + i / 8, i % 8];
+            }
+            frames = atlas;
+            ConfigureMotionRows(MotionV3Skin, atlas);
+            CheckVisibleIdle();
+            CheckWalkAndRest();
+            CheckInteractionJumps();
+            CheckWorkDeadline();
+            CheckResultOrder();
+        }
+
+        void CheckVisibleIdle()
+        {
+            DateTime noon = DateTime.Today.AddHours(12);
+            curAnim = "idle"; frameIdx = 0; curFrameDur = 1900; frameElapsed = 1890;
+            UpdateV4Visual(3950, "idle", "idle");
+            Advance(120);
+            AssertCase(frameIdx == 1 && !IsIdleHoldFrame(frameIdx) && sprite.Source == V4Frame(null) &&
+                sprite.Source != frames[MotionV3FirstRow, 1] && tickTimer.Interval == IdleTickSpan &&
+                ShouldSlowIdle(noon, "idle"), "covered legacy blink neither wakes nor blocks slow idle");
+            WakeFrameRate();
+            UpdateTickInterval(noon, 0, "idle");
+            AssertCase(tickTimer.Interval == IdleTickSpan, "idle polling follows the visible rig");
+            cfg.LifeEnabled = false;
+            UpdateV4Visual(4000, "idle", "idle");
+            frameIdx = 0; curFrameDur = 1900; frameElapsed = 1890;
+            Advance(120);
+            AssertCase(tickTimer.Interval == ActiveTickSpan && !ShouldSlowIdle(noon, "idle") &&
+                sprite.Source == frames[MotionV3FirstRow, 1], "visible legacy blink still wakes");
+
+            frameIdx = 0; frameElapsed = 0; curFrameDur = 2000;
+            idleGlanceStart = nextIdleGlance = 0;
+            AssertCase(IdleGlance() < 0 && idleGlanceStart < 0 && nextIdleGlance < 0,
+                "life disabled cancels a glance and its cooldown");
+            cfg.LifeEnabled = true;
+            nextIdleGlance = 0;
+            AssertCase(IdleGlance() == 0 && idleGlanceStart == 0, "otherwise eligible gaze starts on a hold");
+            focusUntilUtc = DateTime.MaxValue;
+            AssertCase(IdleGlance() < 0 && idleGlanceStart < 0 && nextIdleGlance < 0,
+                "focus quiet cancels the current and scheduled glance");
+            focusUntilUtc = DateTime.MinValue;
+        }
+
+        void CheckWalkAndRest()
+        {
+            DateTime start = DateTime.Today.AddHours(12);
+            cfg.Wander = true; curLevel = Growth.WanderLevel;
+            // 固定目标，走真实物理、姿势选择和渲染路径。每次停留均超过收步时长。
+            for (int leg = 0; leg < 3; leg++)
+            {
+                int dir = leg == 1 ? -1 : 1;
+                int ms = leg * 70000;
+                walking = true; walkTarget = Left + 40 * dir;
+                TickAt(ms, start.AddMilliseconds(ms));
+                int col = dir < 0 ? 0 : 4;
+                AssertCase(walking && v4LastWalkDir == dir && (leg == 0 ? v4BridgeRow == -1 :
+                    v4BridgeRow == 1 && v4BridgeColumn == col && sprite.Source == v4Bridges[1, col]),
+                    "walk after a full stop uses the correct reversal art, leg " + leg);
+                for (int step = 1; step <= 10 && walking; step++)
+                    TickAt(ms + step * 200, start.AddMilliseconds(ms + step * 200));
+                AssertCase(!walking && !v4Walking && v4LastWalkDir == dir && v4BridgeRow == 0 &&
+                    sprite.Source == v4Bridges[0, 4 - col], "arrival displays directional stop, leg " + leg);
+                TickAt(ms + 3000, start.AddMilliseconds(ms + 3000));
+                AssertCase(v4BridgeRow == -1 && v4LastWalkDir == dir, "stationary ticks retain facing without replaying stop");
+            }
+            ConfigureMotionRows(CasualV3Skin, frames);
+            UpdateAway(AwaySeconds + 1);
+            lastIdleSeconds = AwaySeconds + 1;
+            nextWander = DateTime.MinValue;
+            walking = true; walkTarget = Left + 100;
+            double home = Left;
+            TickAt(150000, start.AddSeconds(150));
+            AssertCase(!walking && Left == home && curAnim == "rest" && v4LastWalkDir == 0,
+                "away cancels an ordinary walk and forgets its bridge");
+            Advance(4000);
+            TickAt(220000, start.AddSeconds(220));
+            AssertCase(!walking && nextWander == DateTime.MinValue && curAnim == "rest" && frameIdx == 7,
+                "overdue level-five wander cannot reset casual sleep");
+            UpdateAway(0); lastIdleSeconds = 0;
+            AssertCase(overlay.HasValue && overlay.Value.Key == "wake" && overlays.Peek().Key == "waving",
+                "return from uninterrupted rest plays wake before greeting");
+            RemoveVisualOverlays(name => true);
+            away = true;
+            foreach (bool chasing in new[] { true, false })
+            {
+                walking = true; ballOn = chasing; dodging = !chasing; walkTarget = Left + 100;
+                double before = Left;
+                UpdateWander(start, 33, "idle");
+                AssertCase(walking && Left > before, "physical chase or dodge still moves during away " + chasing);
+            }
+            ballOn = dodging = walking = false;
+            dragging = true; dragDir = 1; dragDirAt = start.AddSeconds(221);
+            TickAt(221000, dragDirAt);
+            AssertCase(curAnim == "running-right", "drag remains above away rest");
+            away = dragging = cfg.Wander = false;
+            ConfigureMotionRows(MotionV3Skin, frames);
+        }
+
+        void CheckInteractionJumps()
+        {
+            cfg.PatHearts = true;
+            lastTickMs = 0;
+            OnEnter(null, null);
+            AssertCase(overlay.HasValue && overlay.Value.Key == "jumping" && jumpPreparation == "pat",
+                "hover starts a replaceable jump");
+            curAnim = "jumping"; frameIdx = 5; frameElapsed = 20; curFrameDur = 55;
+            OnClick();
+            TickAt(33, DateTime.Now);
+            AssertCase(curAnim == "pat" && frameIdx == 0 && overlays.Count == 0 && stats.Pats == 1 && lifePatEnd > 0,
+                "real pat replaces hover jump while hearts are visible");
+            RemoveVisualOverlays(name => true);
+            ThrowBall();
+            AssertCase(ballOn && jumpPreparation == "play" && overlay.Value.Key == "jumping", "throw prepares a jump");
+            walking = true;
+            CatchBall();
+            TickAt(66, DateTime.Now);
+            AssertCase(!walking && !ballOn && curAnim == "play" && frameIdx == 0 && overlays.Count == 0 && stats.Balls == 1,
+                "catch immediately takes over the unconsumed throw jump");
+            RemoveVisualOverlays(name => true);
+            PrepareInteractionJump("pat");
+            Overlay("failed", 1);
+            OptionalOverlay("pat");
+            AssertCase(overlay.Value.Key == "failed" && overlays.Single().Key == "pat",
+                "pat removes only its preparation and preserves a queued result");
+            PrepareInteractionJump("play");
+            OptionalOverlay("play");
+            AssertCase(overlay.Value.Key == "failed" && overlays.Select(item => item.Key).SequenceEqual(new[] { "pat", "play" }),
+                "throw and catch never displace an active failure");
+            RemoveVisualOverlays(name => true);
+            Overlay("jumping", 2);
+            OptionalOverlay("play");
+            AssertCase(overlay.Value.Key == "jumping" && overlay.Value.Value == 2 && overlays.Single().Key == "play",
+                "an unrelated jump is not mistaken for preparation");
+            RemoveVisualOverlays(name => true);
+        }
+
+        void CheckWorkDeadline()
+        {
+            Anim read = V3Track("read");
+            AssertCase(read.TotalMs == 3250 && TrackRangeMs(read, 0, 10) == 2800, "classic reading schedule");
+            ActionBeat("Read");
+            UpdateActions(0, 0, "running");
+            AssertCase(workPose == WorkPose.Start, "work entry precedes the first read");
+            UpdateActions(StartMs + 33, 33, "running");
+            AssertCase(workPose == WorkPose.Read && toolUntil == poseSince + read.TotalMs,
+                "late first tick after startup grants a full track");
+            UpdateActions(toolUntil, 33, "running");
+            AssertCase(workPose == WorkPose.Think, "reading naturally returns to thought");
+
+            // 时钟停在 0，Think 已播 100ms。780ms 最短保持还剩 680ms。
+            readyUntil = toolUntil = 0; poseSince = -100;
+            ActionBeat("Read");
+            UpdateActions(679, 33, "running");
+            AssertCase(workPose == WorkPose.Think, "previous work pose is held for 780ms");
+            UpdateActions(680, 1, "running");
+            AssertCase(workPose == WorkPose.Read && poseSince == 680 && toolUntil == 3930,
+                "read deadline starts at the actual switch");
+            UpdateActions(3479, 33, "running");
+            AssertCase(actionFrame == frames[read.RowAt(10), read.Column(10)], "penultimate reading cell through 2799ms");
+            foreach (int ms in new[] { 3480, 3929 })
+            {
+                UpdateActions(ms, 33, "running");
+                AssertCase(workPose == WorkPose.Read && actionFrame == frames[read.RowAt(11), read.Column(11)],
+                    "actual final reading frame is visible at " + ms);
+            }
+            UpdateActions(3930, 1, "running");
+            AssertCase(workPose == WorkPose.Think, "no extra loop after the full reading window");
+        }
+
+        void ResetMotionResult()
+        {
+            sessions.Clear();
+            UpdateOrbit();
+            RemoveVisualOverlays(name => true);
+            ResetActionLayer();
+            actionFrame = null;
+            resultPose = WorkPose.Rest;
+            CancelCelebration();
+            readyUntil = toolUntil = 0;
+            workRunning = true;
+            passCooldown = failOverlayCooldown = DateTime.MinValue;
+        }
+
+        void SendTestResult(string sid, bool failed)
+        {
+            Apply(new Dictionary<string, object> {
+                { "ev", "PostToolUse" }, { "sid", sid }, { "app", "antigravity" },
+                { "tool", "Bash" }, { "kind", "test" }, { "fail", failed ? 1 : 0 }
+            }, ++at, true);
+        }
+
+        void CheckResultOrder()
+        {
+            ResetMotionResult();
+            SendCase("UserPromptSubmit", "pass", "");
+            UpdateActions(0, 0, BaseState());
+            SendTestResult("pass", false);
+            UpdateActions(0, 0, BaseState());
+            AssertCase(v4SuccessBridge && ActiveCelebrationMs() == 2705 && actionFrame == v4Bridges[2, 0] &&
+                !overlay.HasValue, "test pass starts one real work-to-success bridge");
+            resultSince = -2200;
+            SendCase("Stop", "pass", "");
+            AssertCase(sessions["pass"].State == "review" && resultSince == -2200 && !overlay.HasValue &&
+                overlays.Count == 0, "Stop at 2200ms merges without a second jumping overlay");
+            TickAt(504, DateTime.Now);
+            AssertCase(workPose == WorkPose.Celebrate && actionFrame != null, "last celebration pose survives the merge");
+            TickAt(505, DateTime.Now);
+            AssertCase(curAnim == "review" && actionFrame == null && !overlay.HasValue && overlays.Count == 0,
+                "celebration ends directly on review, with no half-played jump");
+
+            ResetMotionResult();
+            UpdateActions(0, 0, "running");
+            SendTestResult("ordinary", false);
+            resultSince = -500;
+            UpdateActions(0, 0, BaseState());
+            AssertCase(v4SuccessBridge && workPose == WorkPose.Celebrate && starOne.Visibility == Visibility.Visible,
+                "ordinary failure fixture starts during success");
+            SendCase("PostToolUseFailure", "ordinary", "");
+            AssertCase(resultPose == WorkPose.Rest && !v4SuccessBridge && !celebrateWithIdea && !celebrateAfterRally &&
+                overlay.Value.Key == "failed", "untyped failure retires the old celebration and bridge");
+            curAnim = "failed"; frameIdx = 0; frameElapsed = curFrameDur = 0;
+            UpdateActions(0, 0, BaseState());
+            Advance(ActiveRallyMs());
+            UpdateActions(ActiveRallyMs(), 33, BaseState());
+            AssertCase(!overlay.HasValue && workPose != WorkPose.Celebrate && starOne.Visibility == Visibility.Hidden &&
+                starTwo.Visibility == Visibility.Hidden, "failure exit cannot reveal old success stars");
+
+            ResetMotionResult();
+            ActionResult(true);
+            CompleteTaskMotion();
+            AssertCase(celebrateAfterRally && !overlay.HasValue, "success deferred behind rally does not queue a jump");
+            SendCase("PostToolUseFailure", "pending", "");
+            AssertCase(!celebrateAfterRally && ChooseAction(ActiveRallyMs() + 1, "running") != WorkPose.Celebrate,
+                "a newer ordinary failure cancels deferred success too");
+
+            foreach (string outcome in new[] { "pass", "fail", "StopFailure", "PostToolUseFailure" })
+                foreach (bool agentFirst in new[] { true, false })
+                {
+                    ResetMotionResult();
+                    string id = outcome + "-" + agentFirst, agent = "agent-" + id;
+                    if (agentFirst)
+                    {
+                        SendCase("SubagentStart", agent, "");
+                        AssertCase(overlay.HasValue && overlay.Value.Key == "subagent", "agent enters before " + outcome);
+                    }
+                    if (outcome == "pass" || outcome == "fail") SendTestResult(id, outcome == "fail");
+                    else SendCase(outcome, id, "");
+                    if (!agentFirst) SendCase("SubagentStart", agent, "");
+                    UpdateActions(50, 33, BaseState());
+                    UpdateOrbit();
+                    bool ordinary = outcome == "PostToolUseFailure";
+                    AssertCase(sessions[agent].Subagents == 1 && orbiters.Count == 1 && overlays.Count == 0 &&
+                        (ordinary ? overlay.HasValue && overlay.Value.Key == "failed" :
+                            !overlay.HasValue && actionFrame != null &&
+                            workPose == (outcome == "pass" ? WorkPose.Celebrate : WorkPose.Rally)),
+                        "agent count and orbit survive without displacing result " + id);
+                }
+            ResetMotionResult();
+            SendCase("StopFailure", "still-failed", "");
+            resultSince = -ActiveRallyMs() - 1;
+            SendCase("SubagentStart", "other-session", "");
+            UpdateOrbit();
+            AssertCase(!ResultActive(0) && BaseState() == "failed" && !overlay.HasValue &&
+                sessions["other-session"].Subagents == 1 && orbiters.Count == 1,
+                "a failed session still owns the base frame after rally expires");
+            CheckConsecutiveResults();
+            ResetMotionResult();
+            cfg.RichMotion = false;
+            CompleteTaskMotion();
+            AssertCase(overlay.Value.Key == "jumping", "basic mode retains the original completion jump");
+        }
+
+        void CheckConsecutiveResults()
+        {
+            curLevel = 2; stats.Xp = Growth.TotalXp(curLevel); // 避免累计经验触发独立的升级动作。
+            DateTime t = DateTime.Now;
+            foreach (string skin in new[] { "firefly-spritesheet.png", MotionV3Skin })
+            {
+                ResetMotionResult();
+                cfg.Spritesheet = skin;
+                ConfigureMotionRows(skin, frames);
+                lastTickMs = 0;
+                string sid = "bye-" + skin;
+                SendCase("Stop", sid, "");
+                SendCase("SessionEnd", sid, "");
+                TickAt(0, t);
+                Anim jump = ActiveAnimation("jumping");
+                AssertCase(endedSessions.ContainsKey(sid) && !sessions.ContainsKey(sid) && !overlay.HasValue &&
+                    overlays.Count == 0 && workPose == WorkPose.Celebrate && sprite.Source == frames[jump.Row, 0],
+                    "Stop then SessionEnd preserves the first visible jump cell on " + skin);
+                SendCase("SessionStart", "hello-" + skin, "");
+                TickAt(jump.Dur[0], t);
+                AssertCase(!overlay.HasValue && overlays.Count == 0 && sprite.Source == frames[jump.Row, 1],
+                    "session greeting cannot interrupt the next jump cell on " + skin);
+                SendCase("Notification", "hello-" + skin, "", "permission_prompt");
+                AssertCase(BaseState() == "waiting" && overlay.HasValue && overlay.Value.Key == "waving",
+                    "real approval still waves during a result on " + skin);
+            }
+
+            foreach (bool sameBatch in new[] { true, false })
+                foreach (bool stop in new[] { true, false })
+                {
+                    ResetMotionResult();
+                    lastTickMs = 0;
+                    string sid = (stop ? "retry-stop" : "retry-pass") + (sameBatch ? "-batch" : "-visible");
+                    UpdateActions(0, 0, "running");
+                    SendTestResult(sid, false);
+                    if (!sameBatch)
+                    {
+                        resultSince = -500;
+                        TickAt(0, t);
+                    }
+                    AssertCase(resultPose == WorkPose.Celebrate && v4SuccessBridge && (sameBatch || starOne.IsVisible),
+                        "prior success starts before ordinary failure " + sid);
+                    SendCase("PostToolUseFailure", sid, "");
+                    if (stop) SendCase("Stop", sid, "");
+                    else { passCooldown = DateTime.MinValue; SendTestResult(sid, false); }
+                    TickAt(0, t);
+                    Anim fail = ActiveAnimation("failed");
+                    AssertCase(celebrateAfterRally && !v4SuccessBridge && !starOne.IsVisible && !starTwo.IsVisible &&
+                        curAnim == "failed" && overlay.HasValue && overlay.Value.Key == "failed" &&
+                        overlays.Count == 0 && sprite.Source == frames[fail.Row, 0], "failure wins the first frame " + sid);
+                    int last = fail.Dur.Length - 1;
+                    for (int ms = 100; ms < fail.TotalMs - 1; ms += 100) TickAt(ms, t);
+                    TickAt(fail.TotalMs - 1, t);
+                    AssertCase(celebrateAfterRally && curAnim == "failed" && frameIdx == last &&
+                        sprite.Source == frames[fail.RowAt(last), fail.Column(last)], "failure retains its last frame " + sid);
+                    TickAt(fail.TotalMs, t);
+                    TickAt(fail.TotalMs + 1, t);
+                    AssertCase(!celebrateAfterRally && !overlay.HasValue && overlays.Count == 0 &&
+                        workPose == WorkPose.Celebrate && resultSince == fail.TotalMs + 1 &&
+                        sprite.Source == frames[V3Track("jump").Row, 0], "one fresh jump follows the full failure " + sid);
+                }
+        }
+
+        static void CheckMotionRelease(string temp)
+        {
+            string dir = IOPath.Combine(temp, "motion"), art = IOPath.Combine(dir, "assets");
+            Directory.CreateDirectory(art);
+            try
+            {
+                WriteMotionFixture(art, "firefly-spritesheet.png", 11, 1);
+                WriteMotionFixture(art, MotionV3Skin, 16, 10);
+                WriteMotionFixture(art, "firefly-motion-v3-rig.png", 2, 150);
+                WriteMotionFixture(art, "firefly-motion-v3-transitions.png", 3, 170);
+                WriteMotionFixture(art, "firefly-motion-v3-moments.png", 2, 200);
+                File.WriteAllBytes(IOPath.Combine(art, "broken.png"), new byte[] { 1, 2, 3 });
+                var pet = new PetWindow(dir);
+                try
+                {
+                    pet.CheckSkinPreparation();
+                    pet.ShowInTaskbar = pet.ShowActivated = false;
+                    pet.Left = pet.Top = -10000;
+                    pet.Show();
+                    pet.CheckMotionSequences();
+                    var current = pet.frames;
+                    string saved = File.ReadAllText(pet.configFile);
+                    AssertCase(pet.SwitchSkin("firefly-spritesheet.png"), "queue a choice just before closing");
+                    pet.Close();
+                    pet.WaitForSkinLoad();
+                    AssertCase(pet.isClosed && pet.frames == current && File.ReadAllText(pet.configFile) == saved &&
+                        !pet.SwitchSkin(MotionV3Skin), "closed window ignores queued and new switches");
+                }
+                finally { pet.CloseFloats(); if (!pet.isClosed) pet.Close(); }
+            }
+            finally
+            {
+                Program.AppDir = Program.DataDir = temp;
+                foreach (string file in Directory.GetFiles(art)) File.Delete(file);
+                Directory.Delete(art);
+                foreach (string file in Directory.GetFiles(dir)) File.Delete(file);
+                Directory.Delete(dir);
+            }
         }
 
         void CheckRelease()
@@ -1076,6 +1583,7 @@ namespace FireflyPet
             Directory.CreateDirectory(temp);
             try
             {
+                CheckMotionRelease(temp);
                 var w = new PetWindow(temp);
                 w.CheckRelease();
                 new PetWindow(temp).CheckLateEvents();

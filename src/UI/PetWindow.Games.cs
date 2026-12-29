@@ -92,7 +92,7 @@ namespace FireflyPet
             ballOn = true; ballHeld = false; ballAge = 0; ballChaseDir = 0; ballDirFlipAt = 0;
             PlaceBall();
             if (!ball.IsVisible) ball.Show();
-            Overlay("jumping", 1);
+            PrepareInteractionJump("play");
             Say("接球啦——", 1, 1500, true);
         }
 

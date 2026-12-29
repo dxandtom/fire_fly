@@ -680,7 +680,7 @@ namespace FireflyPet
                     ReleaseWaitingBubble(sid, recent, wasWaiting);
                     if (talk && src != "compact" && !FocusQuiet)
                     {
-                        Overlay("waving", 2);
+                        SessionWave(2);
                         Say(src == "resume" ? "欢迎回来，我们继续吧。" : src == "clear" ? "好，从头开始～" : Greeting(), 1, 3500);
                     }
                     break;
@@ -726,9 +726,12 @@ namespace FireflyPet
                     if (fresh) s.LastTool = null;
                     if (talk && DateTime.Now >= failOverlayCooldown) PlayCue("fail");
                     if (talk && Json.Str(d, "kind") != "") { ToolResult(Json.Str(d, "kind"), true); ActionResult(true); }
-                    else if (talk && DateTime.Now >= failOverlayCooldown)
+                    else if (talk)
                     {
+                        CancelCelebration();
+                        if (DateTime.Now < failOverlayCooldown) break;
                         failOverlayCooldown = DateTime.Now.AddSeconds(10);
+                        InterruptV3CosmeticsForResult();
                         Overlay("failed", 1);
                         Tell(s, sid, "工具出错", tool + " 好像出错了…我再想想。", 2, 3000);
                     }
@@ -758,7 +761,7 @@ namespace FireflyPet
                 }
                 case "SubagentStart":
                     if (recent) { s.State = "running"; s.Subagents = Math.Min(s.Subagents + 1, 9); }
-                    if (talk && recent && BaseState() != "waiting") OptionalOverlay("subagent");
+                    if (talk && recent) OptionalOverlay("subagent");
                     ReleaseWaitingBubble(sid, recent, wasWaiting);
                     break;
                 case "SubagentStop":
@@ -804,8 +807,7 @@ namespace FireflyPet
                     if (fresh) { s.PromptAt = null; s.Subagents = 0; s.LastTool = ""; }
                     if (talk)
                     {
-                        ActionResult(false);
-                        Overlay("jumping", 1);
+                        CompleteTaskMotion();
                         string[] done = { "完成啦！来看看吧～", "做好了，要检查一下吗？", "搞定～等你验收哦。" };
                         string line = MyLine("完成", done[rnd.Next(done.Length)]);
                         string doneText = line + took;
@@ -844,7 +846,7 @@ namespace FireflyPet
                     endedSessions[sid] = DateTime.Now;
                     PruneEndedSessions(DateTime.Now);
                     ReleaseWaitingBubble(sid, true, true);
-                    if (talk && !FocusQuiet) { Overlay("waving", 1); Say("下次见～", 1, 2500); }
+                    if (talk && !FocusQuiet) { SessionWave(1); Say("下次见～", 1, 2500); }
                     break;
             }
             string curBase = BaseState();

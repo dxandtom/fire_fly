@@ -2,7 +2,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 namespace FireflyPet
@@ -11,11 +10,12 @@ namespace FireflyPet
     {
         BitmapSource[,] v4Rig, v4Bridges, v4Moments;
         byte[][] v4LayerPixels;
-        readonly bool[,] v4BridgeValid = new bool[3,2];
-        readonly bool[] v4MomentValid = new bool[2];
+        bool[,] v4BridgeValid = new bool[3,2];
+        bool[] v4MomentValid = new bool[2];
         bool v4SeatValid;
         readonly Dictionary<int, BitmapSource> v4Composed = new Dictionary<int, BitmapSource>();
-        int v4BridgeRow = -1, v4BridgeColumn, v4WalkDir, v4Moment = -1;
+        int v4BridgeRow = -1, v4BridgeColumn, v4LastWalkDir, v4Moment = -1;
+        bool v4Walking;
         double v4BridgeSince, v4MomentSince, v4NextMoment, v4Now;
         bool v4SuccessBridge, v4IdleEligible, v4SeatActive;
         static readonly int[] V4BridgeDur = { 70, 85, 100, 125 };
@@ -28,8 +28,16 @@ namespace FireflyPet
         static readonly int[] V4SeatDur = { 700,430,400,500 };
         static readonly int[] V4SeatOrder = { 0,1,0,2 };
         bool V4MotionInProgress { get { return v4BridgeRow >= 0 || v4Moment >= 0; } }
+        bool UsesV4Frame
+        {
+            get
+            {
+                return actionFrame == null && cfg.RichMotion && !FocusQuiet &&
+                    (V4MotionInProgress || (v4IdleEligible && cfg.LifeEnabled && v4LayerPixels != null));
+            }
+        }
 
-        BitmapSource[,] LoadV4Companion(string skin, string suffix, int rows)
+        static BitmapSource[,] LoadV4Companion(string skin, string suffix, int rows, byte[] pixels)
         {
             if (!IsV3Skin(skin)) return null;
             string name = Path.GetFileNameWithoutExtension(skin) + suffix + ".png";
@@ -44,57 +52,52 @@ namespace FireflyPet
                     var bmp = new BitmapImage();
                     bmp.BeginInit(); bmp.CacheOption = BitmapCacheOption.OnLoad; bmp.StreamSource = fs; bmp.EndInit(); bmp.Freeze();
                     if (bmp.PixelWidth != CellW * 8 || bmp.PixelHeight != CellH * rows) return null;
-                    var outFrames = new BitmapSource[rows, 8];
-                    for (int r = 0; r < rows; r++) for (int c = 0; c < 8; c++)
-                    {
-                        var crop = new CroppedBitmap(bmp, new Int32Rect(c * CellW, r * CellH, CellW, CellH));
-                        var pbgra = new FormatConvertedBitmap(crop, PixelFormats.Pbgra32, null, 0);
-                        byte[] pixels = new byte[CellW * CellH * 4];
-                        pbgra.CopyPixels(pixels, CellW * 4, 0);
-                        bool ink = false;
-                        for (int i = 3; i < pixels.Length; i += 4) if (pixels[i] >= 32) { ink = true; break; }
-                        if (!ink) continue;
-                        var cell = BitmapSource.Create(CellW, CellH, 96, 96, PixelFormats.Pbgra32, null, pixels, CellW * 4);
-                        cell.Freeze(); outFrames[r, c] = cell;
-                    }
-                    return outFrames;
+                    return SliceSheet(bmp, pixels, false, true);
                 }
             }
             catch (Exception e) { Program.Log("V4 可选动作素材无效：" + name + " " + e.Message); return null; }
         }
 
-        void LoadV4Companions(string skin)
+        static void LoadV4Companions(PreparedSkin next, byte[] pixels, byte[] scan)
         {
-            v4Rig = LoadV4Companion(skin, "-rig", 2);
-            v4Bridges = LoadV4Companion(skin, "-transitions", 3);
-            v4Moments = LoadV4Companion(skin, "-moments", 2);
+            next.Rig = LoadV4Companion(next.Name, "-rig", 2, pixels);
+            next.Bridges = LoadV4Companion(next.Name, "-transitions", 3, pixels);
+            next.Moments = LoadV4Companion(next.Name, "-moments", 2, pixels);
             for (int r = 0; r < 3; r++) for (int group = 0; group < 2; group++)
             {
-                bool valid = v4Bridges != null;
-                for (int i = 0; valid && i < 4; i++) valid &= HasV3Ink(v4Bridges[r,group*4+i]);
-                v4BridgeValid[r,group] = valid;
+                bool valid = next.Bridges != null;
+                for (int i = 0; valid && i < 4; i++) valid = HasV3Ink(next.Bridges[r,group*4+i], scan);
+                next.BridgeValid[r,group] = valid;
             }
             for (int r = 0; r < 2; r++)
             {
-                bool valid = v4Moments != null;
-                for (int i = 0; valid && i < 8; i++) valid &= HasV3Ink(v4Moments[r,i]);
-                v4MomentValid[r] = valid;
+                bool valid = next.Moments != null;
+                for (int i = 0; valid && i < 8; i++) valid = HasV3Ink(next.Moments[r,i], scan);
+                next.MomentValid[r] = valid;
             }
-            v4SeatValid = v4Rig != null && HasV3Ink(v4Rig[1,0]) &&
-                HasV3Ink(v4Rig[1,1]) && HasV3Ink(v4Rig[1,2]);
-            v4Composed.Clear(); v4LayerPixels = null;
-            v4BridgeRow = v4Moment = -1; v4WalkDir = 0;
-            v4SuccessBridge = v4IdleEligible = v4SeatActive = false;
-            v4NextMoment = clock.Elapsed.TotalMilliseconds + 18000;
+            next.SeatValid = next.Rig != null && HasV3Ink(next.Rig[1,0], scan) &&
+                HasV3Ink(next.Rig[1,1], scan) && HasV3Ink(next.Rig[1,2], scan);
             // A rig is usable only if the base and both detached layers are present.
-            if (v4Rig == null || !HasV3Ink(v4Rig[0,0]) || v4Rig[0,5] == null || v4Rig[0,6] == null) return;
-            v4LayerPixels = new byte[8][];
-            for (int c = 0; c < 8; c++) if (v4Rig[0,c] != null)
+            if (next.Rig == null || !HasV3Ink(next.Rig[0,0], scan) || next.Rig[0,5] == null || next.Rig[0,6] == null) return;
+            next.Layers = new byte[8][];
+            // These are retained compositing inputs, separate from the shared slicing buffer.
+            for (int c = 0; c < 8; c++) if (next.Rig[0,c] != null)
             {
                 var p = new byte[CellW * CellH * 4];
-                v4Rig[0,c].CopyPixels(p, CellW * 4, 0);
-                v4LayerPixels[c] = p;
+                next.Rig[0,c].CopyPixels(p, CellW * 4, 0);
+                next.Layers[c] = p;
             }
+        }
+
+        void ApplyV4Companions(PreparedSkin next)
+        {
+            v4Rig = next.Rig; v4Bridges = next.Bridges; v4Moments = next.Moments;
+            v4BridgeValid = next.BridgeValid; v4MomentValid = next.MomentValid;
+            v4SeatValid = next.SeatValid; v4LayerPixels = next.Layers;
+            v4Composed.Clear();
+            v4BridgeRow = v4Moment = -1; v4LastWalkDir = 0;
+            v4Walking = v4SuccessBridge = v4IdleEligible = v4SeatActive = false;
+            v4NextMoment = clock.Elapsed.TotalMilliseconds + 18000;
         }
 
         // Pbgra32 premultiplied source-over. All shifts are bounded to one native pixel.
@@ -174,22 +177,24 @@ namespace FireflyPet
             v4Now = now;
             // Never interfere with actual confirmation/failure, work, physical play, throwing or dragging.
             bool clean = cfg.RichMotion && !FocusQuiet && IsVisible && state == "idle" &&
-                !overlay.HasValue && !dragging && !throwing && !pressed && !ballOn && !gameOn &&
+                !overlay.HasValue && !dragging && !throwing && !pressed && !ballOn && !gameOn && !dodging &&
                 !lifeNapping && !lifePeeking && !perched && !perchReturning && !perchArriving &&
                 !away && lastIdleSeconds < AwaySeconds &&
-                !(resultPose != WorkPose.Rest && now - resultSince < (resultPose == WorkPose.Rally ? ActiveRallyMs() : ActiveCelebrationMs()));
+                !ResultActive(now);
             v4IdleEligible = clean && cfg.LifeEnabled && !walking && want == "idle" && !looking && actionFrame == null;
             if (!perched || state != "idle" || !cfg.RichMotion || !cfg.LifeEnabled || FocusQuiet || away || overlay.HasValue) v4SeatActive = false;
-            if (!clean) { CancelV4Moment(now); v4BridgeRow = -1; v4WalkDir = 0; return; }
-            int dir = walking && !dodging ? (want == "running-right" ? 1 : -1) : 0;
-            if (dir != v4WalkDir)
+            if (!clean) { CancelV4Moment(now); v4BridgeRow = -1; v4Walking = false; v4LastWalkDir = 0; return; }
+            int dir = walking ? (want == "running-right" ? 1 : -1) : 0;
+            // 收步只触发一次。保留朝向，下一段自由散步仍可从静止转向。
+            if (walking != v4Walking || (walking && dir != v4LastWalkDir))
             {
-                int request = V4BridgeRequest(clean, v4WalkDir, dir);
+                int request = V4BridgeRequest(clean, v4LastWalkDir, dir);
                 int row = request < 0 ? 0 : request/2;
                 int column = request < 0 ? 0 : request%2*4;
                 v4BridgeRow = request >= 0 && HasV4Bridge(row, column) ? row : -1;
                 v4BridgeColumn = column; v4BridgeSince = now;
-                v4WalkDir = dir;
+                v4Walking = walking;
+                if (walking) v4LastWalkDir = dir;
                 if (v4BridgeRow >= 0) WakeFrameRate();
             }
             if (v4BridgeRow >= 0 && now - v4BridgeSince >= V4BridgeMs) v4BridgeRow = -1;
@@ -210,10 +215,9 @@ namespace FireflyPet
         }
         BitmapSource V4Frame(BitmapSource fallback)
         {
-            if (actionFrame != null || !cfg.RichMotion || FocusQuiet) return fallback;
+            if (!UsesV4Frame) return fallback;
             if (v4BridgeRow >= 0) return V4BridgeFrame(v4BridgeRow, v4BridgeColumn, v4Now-v4BridgeSince);
             if (v4Moment >= 0) return v4Moments[v4Moment, V4Step(V4MomentDur[v4Moment], v4Now-v4MomentSince)];
-            if (!v4IdleEligible || v4LayerPixels == null) return fallback;
             int face = 1;
             double phase = v4Now % 5700;
             if (phase > 3900 && phase < 4080) face = 2;

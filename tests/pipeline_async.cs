@@ -1207,6 +1207,7 @@ namespace FireflyPet
                 else
                 {
                     AssertCase(File.ReadAllText(target) == "new F", "existing regular asset replaced");
+                    CheckOptionalSpriteSync(exe, art, assets);
                     File.WriteAllText(dst, "keep newer");
                     File.SetLastWriteTimeUtc(dst, DateTime.UtcNow.AddDays(1));
                     Program.SyncInstallFrom(exe, art);
@@ -1221,6 +1222,58 @@ namespace FireflyPet
                 RemoveFixtureDirectory(data);
                 RemoveFixtureDirectory(source);
                 RemoveFixtureDirectory(outside);
+            }
+        }
+
+        static bool RejectsSpriteCopy(string source, string target, bool required, bool sameVersion)
+        {
+            try { Program.SyncAsset(source, target, required, sameVersion); return false; }
+            catch (IOException) { return true; }
+        }
+
+        void CheckOptionalSpriteSync(string exe, string art, string assets)
+        {
+            var rows = new Dictionary<string, int> {
+                { MotionV3Skin, 11 }, { CasualV3Skin, 11 }, { MilitaryV3Skin, 11 },
+                { "firefly-motion-v3-rig.png", 2 }, { "firefly-motion-v3-moments.png", 2 },
+                { "firefly-motion-v3-transitions.png", 3 }, { "firefly-v3-casual-rig.png", 2 },
+                { "firefly-v3-military-rig.png", 2 }
+            };
+            foreach (var pair in rows)
+                File.WriteAllBytes(IOPath.Combine(art, pair.Key), MakeSprite(8 * CellW, pair.Value * CellH));
+            Program.SyncInstallFrom(exe, art);
+            foreach (var pair in rows)
+            {
+                string source = IOPath.Combine(art, pair.Key), target = IOPath.Combine(assets, pair.Key);
+                byte[] good = File.ReadAllBytes(source);
+                AssertCase(File.Exists(target) && File.ReadAllBytes(target).SequenceEqual(good),
+                    "same EXE installs missing main or exact-height companion " + pair.Key);
+
+                // 正确的尺寸、块 CRC 和 Deflate，仅 Adler 错误。走到完整解压校验一定会抛错。
+                int height = pair.Value * CellH;
+                byte[] payload = SpritePayload(new byte[(CellW + 1) * height]);
+                payload[payload.Length - 1] ^= 1;
+                byte[] bad = SpriteFixture(payload, 8 * CellW, height);
+                DateTime stamp = File.GetLastWriteTimeUtc(target);
+                File.WriteAllBytes(source, bad);
+                File.SetLastWriteTimeUtc(source, stamp);
+                AssertCase(bad.Length == good.Length && RejectsSpriteCopy(source, target, false, true) &&
+                    File.ReadAllBytes(target).SequenceEqual(good), "same metadata cannot bypass validation on change " + pair.Key);
+                File.WriteAllBytes(target, bad);
+                File.SetLastWriteTimeUtc(target, stamp);
+                Program.SyncAsset(source, target, false, true);
+                AssertCase(RejectsSpriteCopy(source, target, false, false) &&
+                    (pair.Value != 11 || RejectsSpriteCopy(source, target, true, true)),
+                    "identical optional bytes skip inflate only for the same version " + pair.Key);
+                File.SetLastWriteTimeUtc(target, stamp.AddMinutes(-1));
+                Program.SyncAsset(source, target, false, true);
+                AssertCase(File.GetLastWriteTimeUtc(target) == stamp.AddMinutes(-1),
+                    "timestamp drift alone does not revalidate or republish " + pair.Key);
+                File.WriteAllBytes(source, good);
+                File.SetLastWriteTimeUtc(source, stamp);
+                File.SetLastWriteTimeUtc(target, stamp);
+                Program.SyncAsset(source, target, false, true);
+                AssertCase(File.ReadAllBytes(target).SequenceEqual(good), "rewind and repair changed bytes " + pair.Key);
             }
         }
 
