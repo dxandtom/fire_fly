@@ -1,0 +1,48 @@
+plugins/firefly-pet/.claude-plugin/plugin.json
+  s_886a95fe775a38::t_ff565bf17c84fe 3
+tests/pipeline_async.cs
+  s_886a95fe775a38::t_c87e2d17752922 1210,1228-1279
+README.md
+  h_f7f0ea5d4240cc 34-42,48,59,63,198-199
+docs/animation-v4/usage.md
+  h_f7f0ea5d4240cc 1,3,5,7-11,13,15,17-20,22-36
+src/Program.cs
+  h_f7f0ea5d4240cc 386,390-393,397-398,404-409
+src/UI/PetWindow.Actions.cs
+  h_f7f0ea5d4240cc 320,323,327-361,367,369,400,404,410,412,424,429,431-432,442,485,514-519
+src/UI/PetWindow.Animation.cs
+  h_f7f0ea5d4240cc 45,90,96,98-99,104,113,142-163,166-171,176,182,187-212,215-220,225-228,282,286-294,399,465-466,494,504,526,532,792-793
+src/UI/PetWindow.Events.cs
+  h_f7f0ea5d4240cc 683,729,731-732,734,764,810,849
+src/UI/PetWindow.Games.cs
+  h_f7f0ea5d4240cc 95
+src/UI/PetWindow.MotionV4.cs
+  h_f7f0ea5d4240cc 13-14,17-18,31-38,40,55,61,63-65,68-70,74-76,78-79,81-84,87-88,92-102,180,183,186-189,191,196-197,218
+src/UI/PetWindow.Physics.cs
+  h_f7f0ea5d4240cc 73-78,84-85,181
+src/UI/PetWindow.cs
+  h_f7f0ea5d4240cc 72-75,404-405,453,568-580,593-594,596-598,600-601,606-629,634-636,979-980,985-997,999-1020,1022,1024,1026,1028-1039,1148,1164,1285-1289,1321,1609,1622
+tests/t_release.cs
+  h_f7f0ea5d4240cc 1,10-11,75-579,1586
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "09aa2824c0fa2e4a24785a1b1810dc0caa974b9e",
+  "prompts": {},
+  "humans": {
+    "h_f7f0ea5d4240cc": {
+      "author": "dxandtom <x7730716@gmail.com>"
+    }
+  },
+  "sessions": {
+    "s_886a95fe775a38": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1e9b9-6be5-7322-b7b4-04baa56fe669",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "dxandtom <x7730716@gmail.com>"
+    }
+  }
+}
