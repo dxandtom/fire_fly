@@ -50,6 +50,31 @@ namespace FireflyPet
 
         void CheckV4()
         {
+            AssertCase(CursorLookSector(0, -100, -1) == 0 && CursorLookSector(100, 0, -1) == 4 &&
+                CursorLookSector(0, 100, -1) == 8 && CursorLookSector(-100, 0, -1) == 12,
+                "cursor directions are clockwise from actual up, including down and left");
+            AssertCase(AdvanceCursorLook(15, 0, true) == 0 && AdvanceCursorLook(0, 1, true) == 1 &&
+                AdvanceCursorLook(1, 15, true) == 0, "cursor follows shortest ring across 15/0/1");
+            AssertCase(CursorLookSector(Math.Sin(12 * Math.PI / 180), -Math.Cos(12 * Math.PI / 180), 0) == 0 &&
+                CursorLookSector(Math.Sin(16 * Math.PI / 180), -Math.Cos(16 * Math.PI / 180), 0) == 1,
+                "cursor sector hysteresis avoids border jitter");
+            AssertCase(AdvanceCursorLook(-1, 8, true) == 8 && ReturnCursorLook(8, true) == -1 &&
+                AdvanceCursorLook(-1, 8, false) == 2 && ReturnCursorLook(8, false) == 10,
+                "modern down pose enters directly and exits to actual idle; legacy convention retained");
+            AssertCase(AdvanceCursorLook(-1, 4, true) == 2 && AdvanceCursorLook(2, 4, true) == 3 &&
+                ReturnCursorLook(4, true) == 2 && ReturnCursorLook(2, true) == -1 &&
+                AdvanceCursorLook(-1, 12, true) == 14 && ReturnCursorLook(12, true) == 14 &&
+                ReturnCursorLook(14, true) == -1,
+                "extreme yaw uses a short same-side intermediate instead of a half-circle detour");
+            AssertCase(!CursorLookSuspended(100, 0, 192, 3, false) &&
+                CursorLookSuspended(70, 0, 192, 0, false) && CursorLookSuspended(1101, 0, 192, 0, false) &&
+                CursorLookSuspended(100, 0, 192, 3.01, false) && CursorLookSuspended(100, 0, 192, 0, true),
+                "cursor dead zone, distance, stationary timeout and hover suspend following");
+            AssertCase(CursorLookAllowed(true, false, false, "idle") &&
+                !CursorLookAllowed(false, false, false, "idle") &&
+                !CursorLookAllowed(true, true, false, "idle") && !CursorLookAllowed(true, false, true, "idle") &&
+                !CursorLookAllowed(true, false, false, "running") && !CursorLookAllowed(true, false, false, "waiting"),
+                "cursor does not override work, approval or physical movement");
             AssertCase(Program.MotionCompanionRows("firefly-classic-rig.png") == 2 &&
                 Program.MotionCompanionRows("firefly-casual-transitions.png") == 3 &&
                 Program.MotionCompanionRows("firefly-military-moments.png") == 2 &&
@@ -81,6 +106,18 @@ namespace FireflyPet
             AssertCase(!HasBasicJumpMotion(fallback,scan), "static neutral jump fallback rejected");
             fallback[4,2] = other;
             AssertCase(HasBasicJumpMotion(fallback,scan), "real distinct base jump fallback retained");
+            fallback[0,0] = first;
+            for (int i = 0; i < 16; i++) fallback[9+i/8,i%8] = first;
+            AssertCase(!HasHeadFollowArt(fallback,scan), "unchanged neutral direction rows retain legacy routing");
+            for (int i = 0; i < 3; i++)
+            {
+                var turning = (byte[])p0.Clone();
+                for (int y = 10; y < 50; y++)
+                    for (int x = 30; x < 80; x++) turning[(y*CellW+x)*4] = (byte)(60+i*60);
+                int dir = 4+i*4;
+                fallback[9+dir/8,dir%8] = BitmapSource.Create(CellW,CellH,96,96,PixelFormats.Pbgra32,null,turning,CellW*4);
+            }
+            AssertCase(HasHeadFollowArt(fallback,scan), "substantial right/down/left head differences enable explicit neutral routing");
         }
 
         // 每格第 48 行画一小段不透明标记，首字节标识来源和格号。无需仓库素材。
@@ -626,21 +663,35 @@ namespace FireflyPet
                     idle.RowAt(0) == MotionV3FirstRow,
                     "real classic has eight complete modern idle frames");
                 AssertCase(bundled.Layers != null, "real classic has complete corresponding rig");
+                AssertCase(bundled.HeadFollow, "classic contains substantial newly articulated head turns, not just iris motion");
                 byte[] basePixels = new byte[CellW * CellH * 4], framePixels = new byte[basePixels.Length];
                 bundled.Frames[0, 0].CopyPixels(basePixels, CellW * 4, 0);
                 bundled.Frames[MotionV3FirstRow, 0].CopyPixels(framePixels, CellW * 4, 0);
                 AssertCase(basePixels.SequenceEqual(framePixels), "modern fallback and track neutral are byte-identical");
-                for (int i = 0; i < 16; i++)
-                {
-                    var frame = bundled.Frames[9 + i / 8, i % 8];
-                    AssertCase(HasV3Ink(frame, new byte[CellW * 4]), "modern cursor direction " + i + " exists");
-                    frame.CopyPixels(framePixels, CellW * 4, 0);
-                    // Only the eyes are moved: the neutral lower body remains exact for each direction.
-                    AssertCase(basePixels.Skip(100 * CellW * 4).SequenceEqual(framePixels.Skip(100 * CellW * 4)),
-                        "cursor look keeps modern neutral body stable " + i);
-                }
+                CheckBundledLookArtwork(bundled, 130);
+
             }
             finally { Program.AppDir = savedApp; }
+        }
+
+        static void CheckBundledLookArtwork(PreparedSkin bundled, int stableY)
+        {
+            AssertCase(bundled.HeadFollow, "substantial head turns loaded: " + bundled.Name);
+            byte[] basePixels = new byte[CellW * CellH * 4], framePixels = new byte[basePixels.Length];
+            bundled.Frames[0,0].CopyPixels(basePixels, CellW * 4, 0);
+            var lookHashes = new HashSet<string>();
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            for (int i = 0; i < 16; i++)
+            {
+                var frame = bundled.Frames[9+i/8,i%8];
+                AssertCase(HasV3Ink(frame, new byte[CellW*4]), "look direction exists " + bundled.Name + "/" + i);
+                frame.CopyPixels(framePixels, CellW * 4, 0);
+                AssertCase(lookHashes.Add(Convert.ToBase64String(sha.ComputeHash(framePixels))),
+                    "cursor head turn is unique " + bundled.Name + "/" + i);
+                // The authored head and upper hair may vary; hips, legs and feet stay exact.
+                AssertCase(basePixels.Skip(stableY*CellW*4).SequenceEqual(framePixels.Skip(stableY*CellW*4)),
+                    "cursor keeps lower body stable " + bundled.Name + "/" + i);
+            }
         }
 
         void CheckResultPats(string skin)
@@ -708,7 +759,9 @@ namespace FireflyPet
                 Program.AppDir = bin;
                 var bitmap = TryLoadValidSheet(ResolveAssetPath(skin, Program.AppDir));
                 AssertCase(bitmap != null, "bundled skin opens: " + skin);
-                pet.ApplyPreparedSkin(PrepareSkin(bitmap, skin));
+                PreparedSkin prepared = PrepareSkin(bitmap, skin);
+                if (skin != Program.DefaultSprite) CheckBundledLookArtwork(prepared, 130);
+                pet.ApplyPreparedSkin(prepared);
                 pet.cfg.Spritesheet = skin;
                 pet.cfg.RichMotion = true; pet.cfg.LifeEnabled = true; pet.cfg.PatHearts = false;
                 pet.cfg.Wander = pet.cfg.Perch = pet.cfg.LookAtCursor = false;
@@ -717,6 +770,14 @@ namespace FireflyPet
                 pet.Show();
                 pet.clock.Reset(); pet.lastTickMs = 0;
                 pet.stats.TodayPats = 0; pet.pokes.Clear();
+                pet.curAnim = "look"; pet.looking = true;
+                foreach (int direction in new[] { 0, 4, 8, 12, 15, 0, 1 })
+                {
+                    pet.lookIdx = direction; pet.Advance(0);
+                    AssertCase(pet.sprite.Source == pet.frames[9+direction/8,direction%8],
+                        "real renderer selects same-skin head turn " + skin + "/" + direction);
+                }
+                pet.curAnim = "idle"; pet.looking = false; pet.lookIdx = -1;
                 Anim pat = pet.V3Track("pat");
                 AssertCase(pat != null && (pat.Dur.Length == 8 || pat.Dur.Length == 12),
                     "bundled skin has its own complete pat track: " + skin);

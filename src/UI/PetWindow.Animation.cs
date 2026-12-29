@@ -41,7 +41,7 @@ namespace FireflyPet
         static readonly string[] MotionV3Tracks = { "idle", "think", "read", "type", "wave", "approval", "fail", "pat",
             "rest", "play", "subagent", "celebrate", "jump", "run-right", "run-left" };
         Dictionary<string, Anim> v3Tracks = new Dictionary<string, Anim>(StringComparer.Ordinal);
-        bool loadedMotionV3, wardrobeV3, casualV3;
+        bool loadedMotionV3, wardrobeV3, casualV3, modernHeadFollow;
 
         static bool IsBuiltInSkin(string name)
         {
@@ -199,6 +199,40 @@ namespace FireflyPet
             return different;
         }
 
+        static int VisibleLookDifference(byte[] a, byte[] b)
+        {
+            int changed = 0;
+            for (int i = 0; i < a.Length; i += 4)
+                if (Math.Abs(a[i] - b[i]) + Math.Abs(a[i+1] - b[i+1]) +
+                    Math.Abs(a[i+2] - b[i+2]) + Math.Abs(a[i+3] - b[i+3]) > 32) changed++;
+            return changed;
+        }
+
+        static bool HasHeadFollowArt(BitmapSource[,] source, byte[] scan)
+        {
+            if (source == null || source.GetLength(0) < 11 || source.GetLength(1) < 8) return false;
+            BitmapSource neutral = source[0,0];
+            if (!HasV3Ink(neutral, scan)) return false;
+            // A real head turn changes hundreds of upper-body pixels, not just a few iris pixels.
+            // This one-time check keeps old/static wardrobe sheets on the legacy convention.
+            var area = new Int32Rect(0, 0, CellW, 100);
+            var basePixels = new byte[CellW * 100 * 4];
+            neutral.CopyPixels(area, basePixels, CellW * 4, 0);
+            var prior = new List<byte[]>();
+            for (int i = 0; i < 16; i++)
+            {
+                BitmapSource f = source[9+i/8,i%8];
+                if (!HasV3Ink(f, scan)) return false;
+                if (i != 4 && i != 8 && i != 12) continue;
+                var current = new byte[basePixels.Length];
+                f.CopyPixels(area, current, CellW * 4, 0);
+                if (VisibleLookDifference(basePixels, current) < 256 ||
+                    prior.Any(p => VisibleLookDifference(p, current) < 256)) return false;
+                prior.Add(current);
+            }
+            return true;
+        }
+
         static PreparedSkin PrepareMotionRows(string loadedName, BitmapSource[,] source, byte[] scan)
         {
             var next = new PreparedSkin { Name = loadedName, Frames = source };
@@ -206,6 +240,7 @@ namespace FireflyPet
             if (builtIn)
             {
                 next.BasicJumpMoves = HasBasicJumpMotion(source, scan);
+                next.HeadFollow = HasHeadFollowArt(source, scan);
                 for (int i = 0; i < MotionV3Tracks.Length; i++)
                 {
                     string key = MotionV3Tracks[i];
@@ -243,6 +278,7 @@ namespace FireflyPet
             motionV2Wave = next.Wave;
             motionV2Celebrate = next.Celebrate;
             basicJumpMoves = next.BasicJumpMoves;
+            modernHeadFollow = next.HeadFollow;
             // 皮肤热切换时动画可能恰在第8帧；回退五帧皮肤不得保留越界索引。
             frameIdx = 0;
             frameElapsed = curFrameDur = 0;
@@ -583,9 +619,61 @@ namespace FireflyPet
             return (cur + Math.Sign(diff) * maxStep + 16) % 16;
         }
 
+        static bool CursorLookAllowed(bool enabled, bool dragging, bool walking, string state)
+        {
+            return enabled && !dragging && !walking && state == "idle";
+        }
+        static bool CursorLookSuspended(double dx, double dy, double width, double stationarySeconds, bool hovered)
+        {
+            double dist = Math.Sqrt(dx * dx + dy * dy);
+            return stationarySeconds > 3 || dist < width * 0.4 || dist > 1100 || hovered;
+        }
+        static int CursorLookSector(double dx, double dy, int previous)
+        {
+            double ang = (Math.Atan2(dx, -dy) * 180 / Math.PI + 360) % 360; // 0=上，4=右，8=下，12=左
+            int target = (int)Math.Round(ang / 22.5) % 16;
+            if (previous >= 0 && previous != target)
+            {
+                double center = previous * 22.5;
+                if (Math.Abs(((ang - center) + 540) % 360 - 180) < 14) target = previous;
+            }
+            return target;
+        }
+        static int SideLookBridge(int direction)
+        {
+            // One less-turned, same-side diagonal for pronounced yaw. Up/down
+            // need no lateral detour; all other directions return directly.
+            if (direction >= 3 && direction <= 5) return direction <= 4 ? 2 : 6;
+            if (direction >= 11 && direction <= 13) return direction <= 11 ? 10 : 14;
+            return -1;
+        }
+        static int AdvanceCursorLook(int current, int target, bool explicitNeutral)
+        {
+            // For the newly drawn classic set, sector 0 is a real upward head pose,
+            // not the frontal resting body. Enter toward the cursor, using a bounded
+            // same-side intermediate only for an extreme lateral pose.
+            if (current < 0)
+            {
+                if (!explicitNeutral) return StepLook(0, target, 2);
+                int bridge = SideLookBridge(target);
+                return bridge >= 0 ? bridge : target;
+            }
+            int ringDiff = (target - current + 16) % 16;
+            if (ringDiff > 8) ringDiff -= 16;
+            return StepLook(current, target, Math.Abs(ringDiff) >= 4 ? 2 : 1);
+        }
+        static int ReturnCursorLook(int current, bool explicitNeutral)
+        {
+            // Returning a downward pose via a half-circle of unrelated left/right/up
+            // head directions looks like chasing another cursor. The modern resting
+            // pose lives in the idle track; use at most one same-side bridge pose. Custom sheets
+            // retain their original neutral-at-zero convention.
+            return explicitNeutral ? SideLookBridge(current) : current <= 0 ? -1 : StepLook(current, 0, 2);
+        }
+
         void UpdateLook(DateTime t, string baseState)
         {
-            if (!cfg.LookAtCursor || dragging || walking || baseState != "idle")
+            if (!CursorLookAllowed(cfg.LookAtCursor, dragging, walking, baseState))
             {
                 looking = false; lookIdx = -1;
                 return;
@@ -593,37 +681,20 @@ namespace FireflyPet
             Point c = CursorDip();
             if ((c - lastCursor).Length > 2) { lastCursor = c; lastCursorMove = t; }
             double fx0 = Left + Width / 2, fy0 = Top + BubbleArea + spriteH * 0.32;
-            double dx = c.X - fx0, dy = c.Y - fy0, dist = Math.Sqrt(dx * dx + dy * dy);
-            if ((t - lastCursorMove).TotalSeconds > 3 || dist < spriteW * 0.4 || dist > 1100 || sprite.IsMouseOver)
+            double dx = c.X - fx0, dy = c.Y - fy0;
+            bool explicitNeutral = modernHeadFollow;
+            if (CursorLookSuspended(dx, dy, spriteW, (t - lastCursorMove).TotalSeconds, sprite.IsMouseOver))
             {
-                // 鼠标移出或静止超时：先快速沿圆周最短路径步进回正（0），再切回 idle
-                if (looking && lookIdx > 0)
-                {
-                    lookIdx = StepLook(lookIdx, 0, 2);
-                    looking = true;
-                    WakeFrameRate();
-                }
-                else { looking = false; lookIdx = -1; }
+                int next = looking ? ReturnCursorLook(lookIdx, explicitNeutral) : -1;
+                if (lookIdx != next) WakeFrameRate();
+                lookIdx = next; looking = next >= 0;
                 return;
             }
-            double ang = (Math.Atan2(dx, -dy) * 180 / Math.PI + 360) % 360;   // 0=上，90=右，顺时针
-            int targetIdx = (int)Math.Round(ang / 22.5) % 16;
-            // 轻微滞回，避免在两个方向之间抖动
-            if (lookIdx >= 0 && lookIdx != targetIdx)
-            {
-                double center = lookIdx * 22.5, diff = Math.Abs(((ang - center) + 540) % 360 - 180);
-                if (diff < 14) targetIdx = lookIdx;
-            }
+            int targetIdx = CursorLookSector(dx, dy, lookIdx);
             if (lookIdx != targetIdx)
             {
                 WakeFrameRate();
-                if (lookIdx < 0) lookIdx = StepLook(0, targetIdx, 2);
-                else
-                {
-                    int ringDiff = (targetIdx - lookIdx + 16) % 16;
-                    if (ringDiff > 8) ringDiff -= 16;
-                    lookIdx = StepLook(lookIdx, targetIdx, Math.Abs(ringDiff) >= 4 ? 2 : 1);
-                }
+                lookIdx = AdvanceCursorLook(lookIdx, targetIdx, explicitNeutral);
             }
             looking = true;
         }

@@ -571,7 +571,7 @@ namespace FireflyPet
             internal string Name;
             internal BitmapSource[,] Frames, Rig, Bridges, Moments;
             internal readonly Dictionary<string, Anim> Tracks = new Dictionary<string, Anim>(StringComparer.Ordinal);
-            internal bool Jump, Wave, Celebrate, SeatValid, BasicJumpMoves;
+            internal bool Jump, Wave, Celebrate, SeatValid, BasicJumpMoves, HeadFollow;
             internal readonly bool[,] BridgeValid = new bool[3, 2];
             internal readonly bool[] MomentValid = new bool[2];
             internal byte[][] Layers;
