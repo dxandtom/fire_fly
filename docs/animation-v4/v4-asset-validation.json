@@ -1,5 +1,5 @@
 {
-  "firefly-motion-v3-rig.png": {
+  "firefly-classic-rig.png": {
     "size": [
       1536,
       416
@@ -116,7 +116,7 @@
     "seat_frames": 3,
     "final_seat_note": "Final newly authored perspective pose strip; seat pivot y171; only row1 cols0–2 revised; base/face/hair/hem/reserved positions byte-identical."
   },
-  "firefly-motion-v3-moments.png": {
+  "firefly-classic-moments.png": {
     "size": [
       1536,
       416
@@ -314,7 +314,7 @@
       ]
     ]
   },
-  "firefly-motion-v3-transitions.png": {
+  "firefly-classic-transitions.png": {
     "size": [
       1536,
       624
@@ -571,7 +571,7 @@
       ]
     ]
   },
-  "firefly-v3-military-rig.png": {
+  "firefly-military-rig.png": {
     "size": [
       1536,
       416
@@ -687,7 +687,7 @@
     ],
     "seat_frames": 3
   },
-  "firefly-v3-casual-rig.png": {
+  "firefly-casual-rig.png": {
     "size": [
       1536,
       416

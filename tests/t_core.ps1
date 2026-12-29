@@ -227,7 +227,11 @@ $skinItem = $flatMenu | Where-Object { $_.Header -eq '外观 / 皮肤' } | Selec
 $sizeHeaders = @(); if ($sizeItem) { foreach ($sub in $sizeItem.Items) { $sizeHeaders += [string]$sub.Header } }
 Check '右键「大小」含 125% 与 150% 两档' (($sizeHeaders -join '|') -like '*125%*' -and ($sizeHeaders -join '|') -like '*150%*') ($sizeHeaders -join ',')
 $skinHeaders = @(); if ($skinItem) { foreach ($sub in $skinItem.Items) { $skinHeaders += [string]$sub.Header } }
-Check '右键「外观 / 皮肤」扫描出默认精灵表' (($skinHeaders -join '|') -like '*firefly-spritesheet*') ($skinHeaders -join ',')
+Check '内置皮肤按经典、便装、制服置顶且默认勾选经典动作' ($skinHeaders.Count -ge 3 -and
+  ($skinHeaders[0..2] -join '|') -ceq '流萤 · 经典动作|流萤 · 日常便装|流萤 · 航行学院制服' -and
+  ($skinHeaders[0..2] -join '|') -notmatch 'V3|firefly-spritesheet' -and
+  $skinHeaders -notcontains 'firefly-spritesheet' -and $skinItem.Items[0].IsChecked -and
+  $skinItem.Items[0].Tag -ceq 'firefly-classic.png') ($skinHeaders -join ',')
 
 # SwitchSkin 校验非法图不破坏配置
 $badPng = "$Dir\tiny.png"
@@ -235,7 +239,7 @@ $bmpSmall = New-Object System.Drawing.Bitmap(16, 16)
 $bmpSmall.Save($badPng, [System.Drawing.Imaging.ImageFormat]::Png)
 $bmpSmall.Dispose()
 $swRes = M 'SwitchSkin' ([object[]]@([string]$badPng))
-Check 'SwitchSkin 拒绝尺寸不足的 PNG 且不破坏当前配置' ((-not $swRes) -and $cfg.Spritesheet -eq 'firefly-spritesheet.png') $cfg.Spritesheet
+Check 'SwitchSkin 拒绝绝对路径且不破坏默认配置' ((-not $swRes) -and $cfg.Spritesheet -ceq 'firefly-classic.png') $cfg.Spritesheet
 
 # R-2 Program.Today 全链路一致（--test-date）
 $simDate = [datetime]'2026-08-15'

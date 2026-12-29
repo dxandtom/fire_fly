@@ -1617,9 +1617,8 @@ namespace FireflyPet
                 {
                     try { tray.Text = TruncateTrayText(cfg.PetName + " · 桌宠"); } catch { }
                 }
-                string prevSheet = string.IsNullOrEmpty(prev.Spritesheet) ? "firefly-spritesheet.png" : prev.Spritesheet;
-                string nextSheet = string.IsNullOrEmpty(cfg.Spritesheet) ? "firefly-spritesheet.png" : cfg.Spritesheet;
-                if (!string.Equals(prevSheet, nextSheet, StringComparison.OrdinalIgnoreCase))
+                // next.Sanitize() 已迁移新值，旧别名与同一张主图之间无需重新解码。
+                if (!string.Equals(Config.NormalizeSpritesheet(prev.Spritesheet), cfg.Spritesheet, StringComparison.OrdinalIgnoreCase))
                     ReloadSpritesAndTrayIcon();
                 if (prev.Festive != cfg.Festive || !string.Equals(prev.Birthday, cfg.Birthday, StringComparison.Ordinal))
                     festDay = null;

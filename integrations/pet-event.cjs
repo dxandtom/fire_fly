@@ -11,6 +11,7 @@ const MAX_EVENTS_BYTES = 1024 * 1024;
 const KEEP_EVENTS_BYTES = 128 * 1024;
 const WAKE_COOLDOWN_MS = 60 * 1000;
 const MAX_SPRITE_BYTES = 32 * 1024 * 1024;
+const MAX_PET_EXE_BYTES = 4 * 1024 * 1024;
 const DEFAULT_MAX_STDIN_BYTES = 4 * 1024 * 1024;
 const STDIN_CHUNK_BYTES = 64 * 1024;
 
@@ -824,6 +825,61 @@ function validSprite(bytes) {
   return false;
 }
 
+// Only a well-formed FileVersion in the executable's RT_VERSION resource can
+// opt into the old sheet. Ignore version-like strings or signatures elsewhere.
+function usesLegacySheet(image) {
+  if (image.length < 64 || image.readUInt16LE(0) !== 0x5a4d) return false;
+  const pe = image.readUInt32LE(0x3c), optional = pe + 24;
+  if (pe < 64 || optional + 2 > image.length || image.readUInt32LE(pe) !== 0x4550) return false;
+  const count = image.readUInt16LE(pe + 6), sections = optional + image.readUInt16LE(pe + 20);
+  const magic = image.readUInt16LE(optional);
+  if (magic !== 0x10b && magic !== 0x20b) return false;
+  const directories = optional + (magic === 0x10b ? 96 : 112);
+  if (!count || count > 96 || sections + count * 40 > image.length ||
+      directories + 24 > sections || image.readUInt32LE(directories - 4) < 3) return false;
+  const rva = image.readUInt32LE(directories + 16), size = image.readUInt32LE(directories + 20);
+  if (!rva || size < 16) return false;
+  let resource;
+  for (let i = 0; i < count; i++) {
+    const section = sections + 40 * i;
+    const offset = rva - image.readUInt32LE(section + 12);
+    if (offset < 0 || offset + size > image.readUInt32LE(section + 16)) continue;
+    const raw = image.readUInt32LE(section + 20);
+    if (resource || raw < sections + count * 40 || raw + offset + size > image.length) return false;
+    resource = image.subarray(raw + offset, raw + offset + size);
+  }
+  if (!resource) return false;
+
+  // Resource offsets are relative to the directory root, except the final data RVA.
+  // The bundled C# executable has one numeric version ID and one language.
+  let dir = 0;
+  for (const id of [16, 1, null]) {
+    if (dir + 16 > size) return false;
+    const entries = resource.readUInt16LE(dir + 12) + resource.readUInt16LE(dir + 14);
+    if (!entries || entries > 256 || dir + 16 + entries * 8 > size || (id !== 16 && entries !== 1)) return false;
+    let child;
+    for (let i = 0; i < entries; i++) {
+      const pos = dir + 16 + 8 * i;
+      if (id !== null && resource.readUInt32LE(pos) !== id) continue;
+      if (child !== undefined) return false;
+      child = resource.readUInt32LE(pos + 4);
+    }
+    if (child === undefined || (child >= 0x80000000) !== (id !== null)) return false;
+    dir = child & 0x7fffffff;
+  }
+  if (dir + 16 > size) return false;
+  const start = resource.readUInt32LE(dir) - rva, length = resource.readUInt32LE(dir + 4);
+  if (start < 0 || length < 92 || start + length > size) return false;
+  const info = resource.subarray(start, start + length);
+  if (info.readUInt16LE(0) < 92 || info.readUInt16LE(0) > length || info.readUInt16LE(2) !== 52 ||
+      info.readUInt16LE(4) !== 0 || info.toString('utf16le', 6, 38) !== 'VS_VERSION_INFO\0' ||
+      info.readUInt32LE(40) !== 0xfeef04bd || info.readUInt32LE(44) !== 0x10000) return false;
+  const majorMinor = info.readUInt32LE(48), buildRevision = info.readUInt32LE(52);
+  if (!majorMinor && !buildRevision) return false;
+  const v112 = (1 << 16) + 12;
+  return majorMinor < v112 || (majorMinor === v112 && buildRevision < (1 << 16));
+}
+
 function maybeWakePet(ev, exe, dataDir) {
   if (ev !== 'SessionStart' && ev !== 'UserPromptSubmit') return;
   try {
@@ -835,15 +891,21 @@ function maybeWakePet(ev, exe, dataDir) {
     const app = guardDirectory(path.dirname(exe)), binaryName = path.basename(exe);
     const binary = app.queueEntry(binaryName);
     if (!binary || !binary.size) return;
-    const assets = guardDirectory(path.join(app.path, 'assets')), sheet = 'firefly-spritesheet.png';
-    const sprite = assets.queueEntry(sheet);
-    if (!sprite || !sprite.size || sprite.size > MAX_SPRITE_BYTES) return;
+    const assets = guardDirectory(path.join(app.path, 'assets'));
     const temp = guardDirectory(os.tmpdir()), stampFile = 'firefly-pet-wake.txt';
     const now = Date.now();
     if (ev !== 'SessionStart') {
       const last = Number(temp.readSmall(stampFile, 64));
       if (Number.isFinite(last) && now - last < WAKE_COOLDOWN_MS) return;
     }
+    // Never inspect arbitrary caller-supplied executable paths. Keep version I/O
+    // behind both fast exits and bind it to the same snapshot checked at spawn.
+    const installed = path.join(dataDir.path, 'app', 'FireflyPet.exe');
+    const legacy = !path.relative(installed, app.file(binaryName)) && binary.size <= MAX_PET_EXE_BYTES &&
+      usesLegacySheet(app.readBytes(binaryName, MAX_PET_EXE_BYTES, binary));
+    const sheet = legacy ? 'firefly-spritesheet.png' : 'firefly-classic.png';
+    const sprite = assets.queueEntry(sheet);
+    if (!sprite || !sprite.size || sprite.size > MAX_SPRITE_BYTES) return;
     if (!validSprite(assets.readBytes(sheet, MAX_SPRITE_BYTES, sprite))) return;
     if (!temp.writePrivate(stampFile, String(now))) return;
     assets.checkIdentity();

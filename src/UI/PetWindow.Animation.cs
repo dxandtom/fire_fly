@@ -25,7 +25,7 @@ namespace FireflyPet
 {
     public partial class PetWindow : Window
     {
-        // 兼容原 8×11 精灵表和第12行自定义坐姿。只有显式选择新流萤皮肤，
+        // 兼容原 8×11 精灵表和第12行自定义坐姿。只有加载内置皮肤或兼容的 V2 皮肤，
         // 且对应扩展行的每个格子都有可见像素，才使用新增动作；互不依赖。
         const string MotionV2Skin = "firefly-motion-v2.png";
         const int MotionJumpRow = 12, MotionWaveRow = 13, MotionCelebrateRow = 14;
@@ -35,21 +35,17 @@ namespace FireflyPet
         static readonly Anim MotionCelebrateAnim = new Anim(MotionCelebrateRow, 110, 120, 150, 160, 140, 150, 220, 180);
         bool loadedMotionV2, motionV2Jump, motionV2Wave, motionV2Celebrate;
 
-        // V3 不执行外部脚本。仅识别三个明确命名的新皮肤及固定、可选的透明动作行。
+        // 仅三套内置皮肤使用固定的扩展动作行，不执行外部脚本。
         // 每轨最多16格，占2行；8/12格允许尾部留空，中间缺格则整轨回退。不同皮肤不共享位图。
-        const string MotionV3Skin = "firefly-motion-v3.png", MilitaryV3Skin = "firefly-v3-military.png",
-            CasualV3Skin = "firefly-v3-casual.png";
         const int MotionV3FirstRow = 15;
         static readonly string[] MotionV3Tracks = { "idle", "think", "read", "type", "wave", "approval", "fail", "pat",
             "rest", "play", "subagent", "celebrate", "jump", "run-right", "run-left" };
         Dictionary<string, Anim> v3Tracks = new Dictionary<string, Anim>(StringComparer.Ordinal);
         bool loadedMotionV3, wardrobeV3, casualV3;
 
-        static bool IsV3Skin(string name)
+        static bool IsBuiltInSkin(string name)
         {
-            return string.Equals(name, MotionV3Skin, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(name, MilitaryV3Skin, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(name, CasualV3Skin, StringComparison.OrdinalIgnoreCase);
+            return Program.BuiltInSprites.Contains(name, StringComparer.OrdinalIgnoreCase);
         }
 
         static int[] TrackTiming(string key, int count)
@@ -187,8 +183,8 @@ namespace FireflyPet
         static PreparedSkin PrepareMotionRows(string loadedName, BitmapSource[,] source, byte[] scan)
         {
             var next = new PreparedSkin { Name = loadedName, Frames = source };
-            bool v3 = IsV3Skin(loadedName);
-            if (v3)
+            bool builtIn = IsBuiltInSkin(loadedName);
+            if (builtIn)
             {
                 for (int i = 0; i < MotionV3Tracks.Length; i++)
                 {
@@ -197,11 +193,11 @@ namespace FireflyPet
                     if (track != null) next.Tracks.Add(key, track);
                 }
                 Anim rest;
-                if (string.Equals(loadedName, CasualV3Skin, StringComparison.OrdinalIgnoreCase) &&
+                if (string.Equals(loadedName, Program.CasualSprite, StringComparison.OrdinalIgnoreCase) &&
                     next.Tracks.TryGetValue("rest", out rest) && rest.Dur.Length == 12)
                     next.Tracks.Add("wake", new Anim(rest.RowAt(8), false, rest.Dur.Skip(8).Take(4).ToArray()));
             }
-            if (v3 || string.Equals(loadedName, MotionV2Skin, StringComparison.OrdinalIgnoreCase))
+            if (builtIn || string.Equals(loadedName, MotionV2Skin, StringComparison.OrdinalIgnoreCase))
             {
                 next.Jump = HasMotionRow(source, MotionJumpRow, scan);
                 next.Wave = HasMotionRow(source, MotionWaveRow, scan);
@@ -218,9 +214,9 @@ namespace FireflyPet
         void ApplyMotionRows(PreparedSkin next)
         {
             string loadedName = next.Name;
-            loadedMotionV3 = IsV3Skin(loadedName);
-            wardrobeV3 = loadedMotionV3 && !string.Equals(loadedName, MotionV3Skin, StringComparison.OrdinalIgnoreCase);
-            casualV3 = string.Equals(loadedName, CasualV3Skin, StringComparison.OrdinalIgnoreCase);
+            loadedMotionV3 = IsBuiltInSkin(loadedName);
+            wardrobeV3 = loadedMotionV3 && !string.Equals(loadedName, Program.DefaultSprite, StringComparison.OrdinalIgnoreCase);
+            casualV3 = string.Equals(loadedName, Program.CasualSprite, StringComparison.OrdinalIgnoreCase);
             loadedMotionV2 = loadedMotionV3 || string.Equals(loadedName, MotionV2Skin, StringComparison.OrdinalIgnoreCase);
             v3Tracks = next.Tracks;
             motionV2Jump = next.Jump;

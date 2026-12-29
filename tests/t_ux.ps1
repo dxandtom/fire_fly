@@ -27,7 +27,7 @@ New-Item -ItemType Directory $fakeAssets | Out-Null
 New-Item -ItemType Directory $siblingAssets | Out-Null
 
 # 复制默认精灵表到隔离 app 目录，完全不碰仓库与用户真实数据目录
-Copy-Item (Join-Path $realAppDir 'assets\firefly-spritesheet.png') (Join-Path $fakeAssets 'firefly-spritesheet.png')
+Copy-Item (Join-Path $realAppDir 'assets\firefly-classic.png') (Join-Path $fakeAssets 'firefly-classic.png')
 
 $today = (Get-Date).ToString('yyyy-MM-dd')
 [IO.File]::WriteAllText("$Dir\config.json", '{"AutoStart":false,"FollowClaude":false,"AutorunHintShown":true,"SystemNotify":false,"HideInFullscreen":false,"BreakReminder":false,"Festive":false,"Sound":false}')
@@ -250,16 +250,32 @@ try {
   Check 'Scale 非有限回退 0.7、下界限幅 0.3' ($nanScale -eq 0.7 -and $badCfg.Scale -eq 0.3) "$nanScale / $($badCfg.Scale)"
   Check 'Break/Stuck/ContextWindow 下界限幅' ($badCfg.BreakMinutes -eq 5 -and $badCfg.StuckMinutes -eq 2 -and $badCfg.ContextWindow -eq 10000) "$($badCfg.BreakMinutes)/$($badCfg.StuckMinutes)/$($badCfg.ContextWindow)"
   Check 'Bubbles 非法枚举回退 all、PetName 去控字符并截断 <=24' ($badCfg.Bubbles -eq 'all' -and $badCfg.PetName.Length -eq 24 -and $badCfg.PetName.StartsWith('AB')) $badCfg.PetName
-  Check 'Spritesheet 拒绝 ../ 穿越回退默认皮肤' ($badCfg.Spritesheet -eq 'firefly-spritesheet.png') $badCfg.Spritesheet
+  Check 'Spritesheet 拒绝 ../ 穿越回退默认皮肤' ($badCfg.Spritesheet -eq 'firefly-classic.png') $badCfg.Spritesheet
   Check 'ExtraApps 去空/去控/不区分大小写去重/<=64项/单项<=64字' ($badCfg.ExtraApps.Count -eq 64 -and $badCfg.ExtraApps[0] -eq 'MyApp' -and $badCfg.ExtraApps[1].Length -eq 64) "cnt=$($badCfg.ExtraApps.Count)"
 
   # 上界与允许 0、Spritesheet 各类非法输入及空字符串
   $badCfg.Scale = 9.9; $badCfg.BreakMinutes = 999; $badCfg.StuckMinutes = 999; $badCfg.ContextWindow = 99999999
   $badCfg.Spritesheet = 'C:\Windows\evil.png'; $badCfg.Sanitize()
-  $hiOk = ($badCfg.Scale -eq 2.0 -and $badCfg.BreakMinutes -eq 480 -and $badCfg.StuckMinutes -eq 240 -and $badCfg.ContextWindow -eq 10000000 -and $badCfg.Spritesheet -eq 'firefly-spritesheet.png')
+  $hiOk = ($badCfg.Scale -eq 2.0 -and $badCfg.BreakMinutes -eq 480 -and $badCfg.StuckMinutes -eq 240 -and $badCfg.ContextWindow -eq 10000000 -and $badCfg.Spritesheet -eq 'firefly-classic.png')
   $badCfg.BreakMinutes = 0; $badCfg.StuckMinutes = 0; $badCfg.ContextWindow = 0; $badCfg.Spritesheet = ''
   $badCfg.Sanitize()
-  $zeroOk = ($badCfg.BreakMinutes -eq 0 -and $badCfg.StuckMinutes -eq 0 -and $badCfg.ContextWindow -eq 0 -and $badCfg.Spritesheet -eq '')
+  $zeroOk = ($badCfg.BreakMinutes -eq 0 -and $badCfg.StuckMinutes -eq 0 -and $badCfg.ContextWindow -eq 0 -and $badCfg.Spritesheet -ceq 'firefly-classic.png')
+  $aliases = @{
+    'firefly-spritesheet.png' = 'firefly-classic.png'
+    'firefly-motion-v3.png' = 'firefly-classic.png'
+    'firefly-v3-casual.png' = 'firefly-casual.png'
+    'firefly-v3-military.png' = 'firefly-military.png'
+  }
+  foreach ($old in $aliases.Keys) {
+    foreach ($file in @($old, $old.ToUpperInvariant())) {
+      $badCfg.Spritesheet = $file
+      $badCfg.Sanitize()
+      Check "旧皮肤名 $file 自动迁移" ($badCfg.Spritesheet -ceq $aliases[$old]) $badCfg.Spritesheet
+    }
+  }
+  $badCfg.Spritesheet = 'My-Firefly-v3-Casual.PNG'
+  $badCfg.Sanitize()
+  Check '相似的自定义 PNG 名称和大小写保持原样' ($badCfg.Spritesheet -ceq 'My-Firefly-v3-Casual.PNG') $badCfg.Spritesheet
   $isValidSheet = $cfgT.GetMethod('IsValidSpritesheetName', $BFStatic)
   $sheetMatrix = (InvokeS $isValidSheet @('')) `
     -and (InvokeS $isValidSheet @('alt-skin.png')) `
@@ -299,7 +315,15 @@ try {
   $cfgNow = F 'cfg'
   $tray = F 'tray'
   $trayOk = ($null -eq $tray) -or ($tray.Text -like '小萤*')
-  Check 'TryReloadConfig 生效并同步缩放/名称/清洗皮肤/托盘文本/唤醒帧率' ($reloaded -eq $true -and $cfgNow.Scale -eq 1.25 -and [double](F 'scale') -eq 1.25 -and $cfgNow.PetName -eq '小萤' -and $w.Title -eq '小萤' -and $cfgNow.Spritesheet -eq 'firefly-spritesheet.png' -and $cfgNow.ExtraApps.Count -eq 1 -and $trayOk -and $tickTimer.Interval.TotalMilliseconds -eq 33) "reloaded=$reloaded scale=$(F 'scale') name=$($cfgNow.PetName)"
+  Check 'TryReloadConfig 生效并同步缩放/名称/清洗皮肤/托盘文本/唤醒帧率' ($reloaded -eq $true -and $cfgNow.Scale -eq 1.25 -and [double](F 'scale') -eq 1.25 -and $cfgNow.PetName -eq '小萤' -and $w.Title -eq '小萤' -and $cfgNow.Spritesheet -eq 'firefly-classic.png' -and $cfgNow.ExtraApps.Count -eq 1 -and $trayOk -and $tickTimer.Interval.TotalMilliseconds -eq 33) "reloaded=$reloaded scale=$(F 'scale') name=$($cfgNow.PetName)"
+
+  $generation = F 'skinGeneration'
+  $cfgNow.Spritesheet = 'Firefly-Spritesheet.PNG'
+  $legacyJson = [IO.File]::ReadAllText($cfgPath).Replace('../hack.png', 'FIREFLY-MOTION-V3.PNG')
+  [IO.File]::WriteAllText($cfgPath, $legacyJson, (New-Object Text.UTF8Encoding $false))
+  $reloaded = M 'TryReloadConfig' $null
+  Check '热重载比较规范名，同一皮肤的旧别名不重新解码' ($reloaded -and (F 'cfg').Spritesheet -ceq 'firefly-classic.png' -and
+    (F 'skinGeneration') -eq $generation) (F 'skinGeneration')
 
   [IO.File]::WriteAllText($cfgPath, '{ broken json !!!', (New-Object Text.UTF8Encoding $false))
   $badReload = M 'TryReloadConfig' $null

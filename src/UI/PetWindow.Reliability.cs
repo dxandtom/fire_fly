@@ -45,8 +45,12 @@ namespace FireflyPet
                             continue;
                         }
                         if (Json.S.Serialize(oldValue) != Json.S.Serialize(newValue)) continue;
-                        merged[pair.Key] = pair.Value;
-                        if (Json.S.Serialize(newValue) != Json.S.Serialize(pair.Value)) reload = true;
+                        // 保存其他设置时也迁移磁盘上的旧皮肤名，保留外部刚改过的自定义文件名。
+                        object diskValue = pair.Value;
+                        if (pair.Key == "Spritesheet" && diskValue is string)
+                            diskValue = Program.ResolveSkinName((string)diskValue) ?? diskValue;
+                        merged[pair.Key] = diskValue;
+                        if (Json.S.Serialize(newValue) != Json.S.Serialize(diskValue)) reload = true;
                     }
                     if (reload)
                     {

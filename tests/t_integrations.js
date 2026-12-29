@@ -74,6 +74,29 @@ function trackSid(id) {
 
 try {
   const winTemp = process.platform === 'win32' ? windowsTempAlias(tmpDir) : null;
+  check('唤醒默认图与三套内置皮肤的资产清单一致', () => {
+    const assets = path.join(ROOT, 'plugins', 'firefly-pet', 'bin', 'assets');
+    const docs = path.join(ROOT, 'docs', 'animation-v4');
+    const manifest = JSON.parse(fs.readFileSync(path.join(assets, 'firefly.json'), 'utf8'));
+    const { skins } = JSON.parse(fs.readFileSync(path.join(docs, 'v3-atlas-validation.json'), 'utf8'));
+    const companions = JSON.parse(fs.readFileSync(path.join(docs, 'v4-asset-validation.json'), 'utf8'));
+    assert.equal(manifest.spritesheet, 'firefly-classic.png');
+    assert.equal(manifest.spritesheet, skins.classic.filename);
+    assert.equal(manifest.sha256, skins.classic.sha256);
+    assert.deepEqual(skins.classic.size, [192 * 8, 208 * 45]);
+    for (const name of ['classic', 'casual', 'military']) {
+      const main = skins[name];
+      assert.equal(main.filename, `firefly-${name}.png`);
+      assert.equal(fs.statSync(path.join(assets, main.filename)).size, main.png_bytes);
+      assert.ok(main.png_bytes <= 32 * 1024 * 1024 && main.filtered_bytes <= 64 * 1024 * 1024);
+      for (const part of name === 'classic' ? ['rig', 'transitions', 'moments'] : ['rig']) {
+        const file = `firefly-${name}-${part}.png`;
+        assert.equal(fs.statSync(path.join(assets, file)).size, companions[file].bytes);
+        assert.deepEqual(companions[file].size, [192 * 8, 208 * (part === 'transitions' ? 3 : 2)]);
+      }
+    }
+  });
+
   check('三端事件桥轮次、重试及并发队列（独立合成数据）', () => {
     const result = spawnSync(process.execPath, [path.join(__dirname, 't_event_bridge.js')], {
       env: winTemp ? { ...process.env, TEMP: winTemp, TMP: winTemp } : process.env,

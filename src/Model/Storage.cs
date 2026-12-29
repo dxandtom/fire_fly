@@ -836,7 +836,7 @@ namespace FireflyPet
         public Config()
         {
             Scale = 0.7; AutoStart = true; FollowClaude = true; Bubbles = "all"; LookAtCursor = true; HideInFullscreen = true; SystemNotify = true; BreakReminder = true; Festive = true;
-            Spritesheet = "firefly-spritesheet.png"; PetName = "流萤"; CtxBar = true; ExtraApps = new List<string>();
+            Spritesheet = Program.DefaultSprite; PetName = "流萤"; CtxBar = true; ExtraApps = new List<string>();
             ContextWindow = 0; BreakMinutes = 50; StuckMinutes = 10;
             RichMotion = true; LifeEnabled = true; Outfit = "auto"; Weather = "auto";
         }
@@ -894,6 +894,11 @@ namespace FireflyPet
             return string.Equals(System.IO.Path.GetFileName(name), name, StringComparison.Ordinal);
         }
 
+        internal static string NormalizeSpritesheet(string name)
+        {
+            return Program.ResolveSkinName(name) ?? Program.DefaultSprite;
+        }
+
         public void Sanitize()
         {
             if (double.IsNaN(Scale) || double.IsInfinity(Scale) || Scale <= 0) Scale = 0.7;
@@ -928,8 +933,7 @@ namespace FireflyPet
             if (name.Length > 24) name = SafeTruncate(name, 24).Trim();
             PetName = name.Length > 0 ? name : "流萤";
 
-            if (Spritesheet == null || !IsValidSpritesheetName(Spritesheet))
-                Spritesheet = "firefly-spritesheet.png";
+            Spritesheet = NormalizeSpritesheet(Spritesheet);
 
             var cleanedApps = new List<string>();
             if (ExtraApps != null)

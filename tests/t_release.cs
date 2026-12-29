@@ -15,6 +15,7 @@ namespace FireflyPet
     public partial class PetWindow
     {
         static int checks;
+        const string CustomSkin = "A-custom.PNG";
         static void AssertCase(bool pass, string label)
         {
             if (!pass) throw new InvalidOperationException(label);
@@ -49,10 +50,10 @@ namespace FireflyPet
 
         void CheckV4()
         {
-            AssertCase(Program.MotionCompanionRows("firefly-motion-v3-rig.png") == 2 &&
-                Program.MotionCompanionRows("firefly-v3-casual-transitions.png") == 3 &&
-                Program.MotionCompanionRows("firefly-v3-military-moments.png") == 2 &&
-                Program.MotionCompanionRows("firefly-v3-custom-rig.png") == 0,
+            AssertCase(Program.MotionCompanionRows("firefly-classic-rig.png") == 2 &&
+                Program.MotionCompanionRows("firefly-casual-transitions.png") == 3 &&
+                Program.MotionCompanionRows("firefly-military-moments.png") == 2 &&
+                Program.MotionCompanionRows("firefly-custom-rig.png") == 0,
                 "V4 only fixed local companion names");
             AssertCase(V4BridgeRequest(true, 1, 0) == 0 && V4BridgeRequest(true, -1, 0) == 1 &&
                 V4BridgeRequest(true, 1, -1) == 2 && V4BridgeRequest(true, -1, 1) == 3,
@@ -113,17 +114,47 @@ namespace FireflyPet
             AssertCase(!skinLoading, "skin preparation returned to the STA dispatcher");
         }
 
+        void CheckWardrobeReload(string legacy, string current, int marker)
+        {
+            var config = new Config { Spritesheet = legacy, SystemNotify = false, Festive = false };
+            File.WriteAllText(configFile, Json.S.Serialize(config));
+            AssertCase(TryReloadConfig() && cfg.Spritesheet == current && wardrobeV3 &&
+                casualV3 == (current == Program.CasualSprite) && MotionMarker(frames[0, 0]) == marker &&
+                v4Rig != null && v4Rig[0, 0].IsFrozen && MotionMarker(v4Rig[0, 0]) == marker + 1 &&
+                v4Bridges == null && v4Moments == null &&
+                (skinMenu.Items.Cast<MenuItem>().Single(i => i.IsChecked).Tag as string) == current,
+                "legacy config reload selects the matching main sheet, rig and menu entry for " + current);
+        }
+
         void CheckSkinPreparation()
         {
             LoadSprites();
             curAnim = "idle";
             RefreshSpriteViewAndTray();
+            AssertCase(cfg.Spritesheet == "firefly-classic.png" && HasV3Track("idle") && v4Rig != null &&
+                sprite.Source == frames[MotionV3FirstRow, 0], "startup loads the classic sheet and its companions");
+            var menu = skinMenu.Items.Cast<MenuItem>().ToArray();
+            AssertCase(menu.Select(i => (string)i.Header).SequenceEqual(new[] {
+                    "流萤 · 经典动作", "流萤 · 日常便装", "流萤 · 航行学院制服", "A-custom", "broken", "Z-last" }) &&
+                menu.Select(i => (string)i.Tag).SequenceEqual(new[] {
+                    "firefly-classic.png", "firefly-casual.png", "firefly-military.png", CustomSkin, "broken.png", "Z-last.png" }) &&
+                menu.Single(i => i.IsChecked) == menu[0],
+                "built-ins lead alphabetized custom sheets, excluding retired names and companions");
+
+            CheckWardrobeReload("FIREFLY-V3-CASUAL.PNG", "firefly-casual.png", 30);
+            CheckWardrobeReload("firefly-v3-military.png", "firefly-military.png", 60);
+            AssertCase(SwitchSkin(CustomSkin), "select an 11-row custom sheet");
+            WaitForSkinLoad();
             var original = frames;
             string originalName = cfg.Spritesheet;
-            AssertCase(original.GetLength(0) == 11 && sprite.Source == original[0, 0] && v4Rig == null,
-                "startup still loads the default sheet synchronously");
+            string savedConfig = File.ReadAllText(configFile);
+            AssertCase(originalName == CustomSkin && original.GetLength(0) == 11 && original.GetLength(1) == 8 &&
+                sprite.Source == original[0, 0] && original[10, 7].IsFrozen && !loadedMotionV3 &&
+                v4Rig == null && v4Bridges == null && v4Moments == null && ActiveAnimation("jumping").Row == 4 &&
+                (skinMenu.Items.Cast<MenuItem>().Single(i => i.IsChecked).Tag as string) == CustomSkin,
+                "11-row sheets use their own basic frames and drop all companions");
             var scratch = new byte[CellW * CellH * 4];
-            var probe = new PreparedSkin { Name = MotionV3Skin };
+            var probe = new PreparedSkin { Name = Program.DefaultSprite };
             LoadV4Companions(probe, scratch, new byte[CellW * 4]);
             AssertCase(probe.Rig != null && probe.Bridges != null && probe.Moments != null &&
                 scratch[48 * CellW * 4] == 215, "the shared main/companion slice buffer reaches the 56th companion cell");
@@ -133,15 +164,16 @@ namespace FireflyPet
                 "reusing the slice buffer cannot mutate frozen cells or retained layers");
 
             // 不让出 UI 线程，连续发出选择。第一张有效图即使先完成也不得提交，最后一张损坏。
-            AssertCase(!SwitchSkin("../invalid.png") && !SwitchSkin("firefly-motion-v3-rig.png"),
+            AssertCase(!SwitchSkin("../invalid.png") && !SwitchSkin("firefly-classic-rig.png") &&
+                !SwitchSkin("firefly-v3-casual-rig.png"),
                 "invalid names and companions are refused synchronously");
             long before = skinGeneration;
-            AssertCase(SwitchSkin(MotionV3Skin) && SwitchSkin(originalName) && SwitchSkin("broken.png") &&
+            AssertCase(SwitchSkin(Program.DefaultSprite) && SwitchSkin(originalName) && SwitchSkin("broken.png") &&
                 skinLoading && skinGeneration == before + 3 && pendingSkin == "broken.png" &&
                 frames == original && cfg.Spritesheet == originalName, "switch queues work and keeps only the newest choice");
             WaitForSkinLoad();
             AssertCase(frames == original && sprite.Source == original[0, 0] && cfg.Spritesheet == originalName &&
-                !File.Exists(configFile), "stale success and latest failure leave the active sheet and config intact");
+                File.ReadAllText(configFile) == savedConfig, "stale success and latest failure leave the active sheet and config intact");
 
             v4Composed.Add(0, original[0, 0]);
             var uiThread = System.Threading.Thread.CurrentThread;
@@ -154,7 +186,8 @@ namespace FireflyPet
             Dispatcher.Hooks.OperationPosted += posted;
             try
             {
-                AssertCase(SwitchSkin(MotionV3Skin) && frames == original && v4Composed.Count == 1, "no partial swap before dispatch");
+                AssertCase(SwitchSkin("FIREFLY-MOTION-V3.PNG") && frames == original && v4Composed.Count == 1,
+                    "a legacy choice resolves before decoding with no partial swap before dispatch");
                 WaitForSkinLoad();
             }
             finally { Dispatcher.Hooks.OperationPosted -= posted; }
@@ -163,8 +196,8 @@ namespace FireflyPet
             AssertCase(frames != original && frames.GetLength(0) == 16 && HasV3Track("idle") &&
                 v4LayerPixels != null && v4SeatValid && HasV4Bridge(2, 0) && HasV4Moment(1) &&
                 v4Composed.Count == 0 && sprite.Source == frames[MotionV3FirstRow, 0] &&
-                cfg.Spritesheet == MotionV3Skin && Json.Load<Config>(configFile).Spritesheet == MotionV3Skin &&
-                (skinMenu.Items.Cast<MenuItem>().Single(i => i.IsChecked).Tag as string) == MotionV3Skin,
+                cfg.Spritesheet == Program.DefaultSprite && Json.Load<Config>(configFile).Spritesheet == Program.DefaultSprite &&
+                (skinMenu.Items.Cast<MenuItem>().Single(i => i.IsChecked).Tag as string) == Program.DefaultSprite,
                 "one UI commit publishes validated tracks, layers, menu, frame and configuration");
             var sheets = new[] { frames, v4Rig, v4Bridges, v4Moments };
             int[] first = { 10, 150, 170, 200 };
@@ -183,7 +216,7 @@ namespace FireflyPet
             AssertCase(SwitchSkin("broken.png"), "malformed bytes are checked off the UI thread");
             WaitForSkinLoad();
             AssertCase(frames == committed && composed.IsFrozen && V4Compose(1, 0, 0) == composed &&
-                cfg.Spritesheet == MotionV3Skin && Json.Load<Config>(configFile).Spritesheet == MotionV3Skin,
+                cfg.Spritesheet == Program.DefaultSprite && Json.Load<Config>(configFile).Spritesheet == Program.DefaultSprite,
                 "failed decode retains the last working rig, cache and persisted choice");
         }
 
@@ -205,7 +238,7 @@ namespace FireflyPet
                 for (int i = 0; i < count; i++) atlas[row + i / 8, i % 8] = frames[1 + i / 8, i % 8];
             }
             frames = atlas;
-            ConfigureMotionRows(MotionV3Skin, atlas);
+            ConfigureMotionRows(Program.DefaultSprite, atlas);
             CheckVisibleIdle();
             CheckWalkAndRest();
             CheckInteractionJumps();
@@ -267,7 +300,7 @@ namespace FireflyPet
                 TickAt(ms + 3000, start.AddMilliseconds(ms + 3000));
                 AssertCase(v4BridgeRow == -1 && v4LastWalkDir == dir, "stationary ticks retain facing without replaying stop");
             }
-            ConfigureMotionRows(CasualV3Skin, frames);
+            ConfigureMotionRows(Program.CasualSprite, frames);
             UpdateAway(AwaySeconds + 1);
             lastIdleSeconds = AwaySeconds + 1;
             nextWander = DateTime.MinValue;
@@ -297,7 +330,7 @@ namespace FireflyPet
             TickAt(221000, dragDirAt);
             AssertCase(curAnim == "running-right", "drag remains above away rest");
             away = dragging = cfg.Wander = false;
-            ConfigureMotionRows(MotionV3Skin, frames);
+            ConfigureMotionRows(Program.DefaultSprite, frames);
         }
 
         void CheckInteractionJumps()
@@ -478,7 +511,7 @@ namespace FireflyPet
         {
             curLevel = 2; stats.Xp = Growth.TotalXp(curLevel); // 避免累计经验触发独立的升级动作。
             DateTime t = DateTime.Now;
-            foreach (string skin in new[] { "firefly-spritesheet.png", MotionV3Skin })
+            foreach (string skin in new[] { CustomSkin, Program.DefaultSprite })
             {
                 ResetMotionResult();
                 cfg.Spritesheet = skin;
@@ -543,12 +576,18 @@ namespace FireflyPet
             Directory.CreateDirectory(art);
             try
             {
-                WriteMotionFixture(art, "firefly-spritesheet.png", 11, 1);
-                WriteMotionFixture(art, MotionV3Skin, 16, 10);
-                WriteMotionFixture(art, "firefly-motion-v3-rig.png", 2, 150);
-                WriteMotionFixture(art, "firefly-motion-v3-transitions.png", 3, 170);
-                WriteMotionFixture(art, "firefly-motion-v3-moments.png", 2, 200);
-                File.WriteAllBytes(IOPath.Combine(art, "broken.png"), new byte[] { 1, 2, 3 });
+                WriteMotionFixture(art, CustomSkin, 11, 1);
+                WriteMotionFixture(art, Program.CasualSprite, 11, 30);
+                WriteMotionFixture(art, "firefly-casual-rig.png", 2, 31);
+                WriteMotionFixture(art, Program.MilitarySprite, 11, 60);
+                WriteMotionFixture(art, "firefly-military-rig.png", 2, 61);
+                WriteMotionFixture(art, Program.DefaultSprite, 16, 10);
+                WriteMotionFixture(art, "firefly-classic-rig.png", 2, 150);
+                WriteMotionFixture(art, "firefly-classic-transitions.png", 3, 170);
+                WriteMotionFixture(art, "firefly-classic-moments.png", 2, 200);
+                foreach (string name in new[] { "broken.png", "Z-last.png", "firefly-spritesheet.png",
+                    "firefly-motion-v3.png", "firefly-v3-casual-rig.png" })
+                    File.WriteAllBytes(IOPath.Combine(art, name), new byte[] { 1, 2, 3 });
                 var pet = new PetWindow(dir);
                 try
                 {
@@ -559,11 +598,11 @@ namespace FireflyPet
                     pet.CheckMotionSequences();
                     var current = pet.frames;
                     string saved = File.ReadAllText(pet.configFile);
-                    AssertCase(pet.SwitchSkin("firefly-spritesheet.png"), "queue a choice just before closing");
+                    AssertCase(pet.SwitchSkin(CustomSkin), "queue a choice just before closing");
                     pet.Close();
                     pet.WaitForSkinLoad();
                     AssertCase(pet.isClosed && pet.frames == current && File.ReadAllText(pet.configFile) == saved &&
-                        !pet.SwitchSkin(MotionV3Skin), "closed window ignores queued and new switches");
+                        !pet.SwitchSkin(Program.DefaultSprite), "closed window ignores queued and new switches");
                 }
                 finally { pet.CloseFloats(); if (!pet.isClosed) pet.Close(); }
             }
@@ -650,11 +689,12 @@ namespace FireflyPet
             SendCase("Stop","A","a5");
             AssertCase(sessions["A"].State == "review" && stats.Completes == 7, "each turn completes once");
             SaveConfig();
-            File.WriteAllText(configFile, "{\"PetName\":\"保留名字\",\"CustomKey\":42}");
+            File.WriteAllText(configFile, "{\"PetName\":\"保留名字\",\"CustomKey\":42,\"Spritesheet\":\"firefly-spritesheet.png\"}");
             cfg.HasPos = true; cfg.Left = 123;
             SaveConfig();
             string saved = File.ReadAllText(configFile);
-            AssertCase(saved.Contains("保留名字") && saved.Contains("CustomKey") && Json.Load<Config>(configFile).Left == 123, "position merge");
+            AssertCase(saved.Contains("保留名字") && saved.Contains("CustomKey") && Json.Load<Config>(configFile).Left == 123 &&
+                saved.Contains("\"firefly-classic.png\""), "position merge migrates the old sprite and retains external settings");
             File.WriteAllText(configFile, "{");
             SaveConfig();
             AssertCase(File.ReadAllText(configFile) == "{", "incomplete edit preserved");
@@ -1140,6 +1180,7 @@ namespace FireflyPet
                 var ink = BitmapSource.Create(CellW, CellH, 96, 96, PixelFormats.Pbgra32, null, pixels, CellW * 4);
                 var empty = BitmapSource.Create(CellW, CellH, 96, 96, PixelFormats.Pbgra32, null,
                     new byte[pixels.Length], CellW * 4);
+                ink.Freeze(); empty.Freeze();
                 var expanded = new BitmapSource[15, 8];
                 for (int r = 0; r < 15; r++)
                     for (int c = 0; c < 8; c++)
@@ -1192,7 +1233,7 @@ namespace FireflyPet
                 AssertCase(!motionV2Jump && motionV2Wave && motionV2Celebrate && ActiveAnimation("jumping").Row == 4,
                     "partially empty extension only disables its own track");
                 frameIdx = 7; frameElapsed = 90; curFrameDur = 120;
-                ConfigureMotionRows("firefly-spritesheet.png", new BitmapSource[11, 8]);
+                ConfigureMotionRows(CustomSkin, new BitmapSource[11, 8]);
                 AssertCase(!motionV2Jump && !motionV2Wave && !motionV2Celebrate && frameIdx == 0 && frameElapsed == 0 &&
                     curFrameDur == 0 && ActiveAnimation("jumping").Dur.Length == 5,
                     "hot switching cannot retain an out-of-range extended frame");
@@ -1227,6 +1268,7 @@ namespace FireflyPet
                 var ink = BitmapSource.Create(CellW, CellH, 96, 96, PixelFormats.Pbgra32, null, pixels, CellW * 4);
                 pixels[(48 * CellW + 1) * 4] = 42;
                 var second = BitmapSource.Create(CellW, CellH, 96, 96, PixelFormats.Pbgra32, null, pixels, CellW * 4);
+                ink.Freeze(); second.Freeze();
                 var atlas = new BitmapSource[45, 8];
                 var counts = new Dictionary<string, int> { { "think", 12 }, { "read", 12 }, { "type", 12 },
                     { "approval", 12 }, { "fail", 12 }, { "pat", 12 }, { "rest", 12 }, { "play", 12 },
@@ -1239,7 +1281,7 @@ namespace FireflyPet
                 ConfigureMotionRows("unrelated-custom.png", atlas);
                 AssertCase(v3Tracks.Count == 0 && ActiveAnimation("jumping").Dur.Length == 5,
                     "unrelated skin cannot activate optional tracks");
-                ConfigureMotionRows(MotionV3Skin, atlas); frames = atlas; cfg.Spritesheet = MotionV3Skin;
+                ConfigureMotionRows(Program.DefaultSprite, atlas); frames = atlas; cfg.Spritesheet = Program.DefaultSprite;
                 AssertCase(v3Tracks.Count == counts.Count && ActiveAnimation("jumping").Dur.Length == 16 &&
                     ActiveAnimation("running-right").Row == V3Track("run-right").Row &&
                     ActiveAnimation("running-left").Row == V3Track("run-left").Row &&
@@ -1291,18 +1333,18 @@ namespace FireflyPet
                 overlay = null; curAnim = "rest"; frameIdx = rest.Dur.Length - 1;
                 frameElapsed = 0; curFrameDur = 50; actionFrame = null; Advance(1000);
                 AssertCase(frameIdx == rest.Dur.Length - 1, "away-rest holds final sleep instead of repeating entry");
-                ConfigureMotionRows(CasualV3Skin, atlas);
+                ConfigureMotionRows(Program.CasualSprite, atlas);
                 rest = V3Track("rest");
                 AssertCase(wardrobeV3 && casualV3 && RestHoldStep(rest) == 7 && HasV3Track("wake") &&
                     ActiveAnimation("wake").Row == rest.Row + 1, "casual sleep holds asleep then separate once-only wake tail");
                 int readRow = MotionV3FirstRow + 2 * Array.IndexOf(MotionV3Tracks, "read");
                 atlas[readRow, 3] = null;
-                ConfigureMotionRows(MilitaryV3Skin, atlas); cfg.Spritesheet = MilitaryV3Skin;
+                ConfigureMotionRows(Program.MilitarySprite, atlas); cfg.Spritesheet = Program.MilitarySprite;
                 AssertCase(!HasV3Track("read") && WorkTrackForPose(WorkPose.Read) == V3Track("think") &&
                     !HasV3Track("wake"), "malformed track rejected independently, wardrobe read shares only its own think");
-                ConfigureMotionRows("firefly-spritesheet.png", new BitmapSource[11, 8]);
+                ConfigureMotionRows(CustomSkin, new BitmapSource[11, 8]);
                 AssertCase(v3Tracks.Count == 0 && !wardrobeV3 && frameIdx == 0 && ActiveAnimation("jumping").Row == 4 &&
-                    stats.Xp == xp, "switch to default clears tracks not statistics");
+                    stats.Xp == xp, "an 11-row custom skin clears tracks and preserves statistics");
             }
             finally
             {

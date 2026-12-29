@@ -728,8 +728,7 @@ namespace FireflyPet
                     bool legacyJump = !wardrobeV3 && !motionV2Jump && !HasV3Track("jump");
                     double jumpAge = age - ThinkExitMs();
                     double settle = sitting || !legacyJump ? 0 : LandingAccent(jumpAge);
-                    if (!sitting && legacyJump && jumpAge >= 0 && (loadedMotionV2 ||
-                        string.Equals(cfg.Spritesheet, "firefly-spritesheet.png", StringComparison.OrdinalIgnoreCase)))
+                    if (!sitting && legacyJump && jumpAge >= 0 && loadedMotionV2)
                         lift = CelebrationLift(jumpAge);
                     width += 0.022 * settle;
                     height -= 0.03 * settle;

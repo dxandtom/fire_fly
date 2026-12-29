@@ -610,9 +610,10 @@ namespace FireflyPet
         {
             var pixels = new byte[CellW * CellH * 4];
             var scan = new byte[CellW * 4];
-            var main = SliceSheet(bmp, pixels, IsV3Skin(loadedName), false);
+            bool builtIn = IsBuiltInSkin(loadedName);
+            var main = SliceSheet(bmp, pixels, builtIn, false);
             var next = PrepareMotionRows(loadedName, main, scan);
-            if (IsV3Skin(loadedName)) LoadV4Companions(next, pixels, scan);
+            if (builtIn) LoadV4Companions(next, pixels, scan);
             return next;
         }
 
@@ -634,19 +635,17 @@ namespace FireflyPet
             // 启动或外部配置重载时，之前菜单发起的请求不再有效。
             skinGeneration++;
             pendingSkin = null;
-            string sheetName = string.IsNullOrEmpty(cfg.Spritesheet) || !Config.IsValidSpritesheetName(cfg.Spritesheet)
-                ? "firefly-spritesheet.png"
-                : cfg.Spritesheet;
+            string sheetName = Config.NormalizeSpritesheet(cfg.Spritesheet);
             string sheet = ResolveAssetPath(sheetName, Program.AppDir);
             BitmapImage bmp = TryLoadValidSheet(sheet);
             if (bmp == null)
             {
-                string fallback = ResolveAssetPath("firefly-spritesheet.png", Program.AppDir);
+                string fallback = ResolveAssetPath(Program.DefaultSprite, Program.AppDir);
                 if (!string.Equals(sheet, fallback, StringComparison.OrdinalIgnoreCase))
                 {
                     Program.Log("精灵表无效（至少需要 8×11 格）：" + (sheet ?? sheetName) + "，已回退默认皮肤");
                     bmp = TryLoadValidSheet(fallback);
-                    sheetName = "firefly-spritesheet.png";
+                    sheetName = Program.DefaultSprite;
                 }
             }
             if (bmp == null) throw new InvalidDataException("精灵表缺失或尺寸不足（需要至少 " + (CellW * 8) + "×" + (CellH * 11) + "）：" + sheet);
@@ -919,18 +918,25 @@ namespace FireflyPet
 
         List<string> ScanSkins()
         {
-            var list = new List<string>();
+            var available = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             try
             {
                 string dir = System.IO.Path.Combine(Program.AppDir, "assets");
                 if (Directory.Exists(dir) && !HasUnsafeAttributes(dir))
                 {
                     foreach (var f in Directory.GetFiles(dir, "*.png"))
-                        if (!HasUnsafeAttributes(f) && Program.MotionCompanionRows(System.IO.Path.GetFileName(f)) == 0) list.Add(System.IO.Path.GetFileName(f));
-                    list.Sort(StringComparer.OrdinalIgnoreCase);
+                    {
+                        string name = System.IO.Path.GetFileName(f);
+                        // 旧别名只用于迁移配置，不在菜单重复列出。伴随图和不安全文件也不展示。
+                        if (Program.ResolveSkinName(name) == name && CheckedFile.IsSingleLinkFile(f)) available.Add(name);
+                    }
                 }
             }
             catch { }
+            var list = new List<string>();
+            foreach (string skin in Program.BuiltInSprites)
+                if (available.Remove(skin)) list.Add(skin);
+            list.AddRange(available.OrderBy(name => name, StringComparer.OrdinalIgnoreCase));
             return list;
         }
 
@@ -977,7 +983,8 @@ namespace FireflyPet
         bool SwitchSkin(string file)
         {
             if (isClosed || Dispatcher.HasShutdownStarted) return false;
-            if (string.IsNullOrEmpty(file) || !Config.IsValidSpritesheetName(file) || Program.MotionCompanionRows(file) != 0)
+            file = Program.ResolveSkinName(file);
+            if (file == null)
             {
                 Say("皮肤文件名无效（仅支持 assets 目录下的 .png 文件）～", 1, 4000, true);
                 return false;
@@ -1034,7 +1041,7 @@ namespace FireflyPet
             // 加载途中可能再次打开菜单，只更新当前菜单的勾选项。
             if (skinMenu != null)
             {
-                string selected = string.IsNullOrEmpty(cfg.Spritesheet) ? "firefly-spritesheet.png" : cfg.Spritesheet;
+                string selected = Config.NormalizeSpritesheet(cfg.Spritesheet);
                 foreach (MenuItem item in skinMenu.Items)
                     if (item.IsCheckable) item.IsChecked = string.Equals(item.Tag as string, selected, StringComparison.OrdinalIgnoreCase);
             }
@@ -1147,7 +1154,7 @@ namespace FireflyPet
 
             skinMenu = new MenuItem { Header = "外观 / 皮肤" };
             var skins = ScanSkins();
-            string curSkin = string.IsNullOrEmpty(cfg.Spritesheet) ? "firefly-spritesheet.png" : System.IO.Path.GetFileName(cfg.Spritesheet);
+            string curSkin = Config.NormalizeSpritesheet(cfg.Spritesheet);
             if (skins.Count == 0)
             {
                 skinMenu.Items.Add(new MenuItem { Header = "（assets 目录下暂无皮肤）", IsEnabled = false });
@@ -1157,9 +1164,9 @@ namespace FireflyPet
                 foreach (var fn in skins)
                 {
                     string file = fn;
-                    string label = string.Equals(file, MotionV3Skin, StringComparison.OrdinalIgnoreCase) ? "流萤 · 经典动作 V3" :
-                        string.Equals(file, MilitaryV3Skin, StringComparison.OrdinalIgnoreCase) ? "流萤 · 航行学院制服" :
-                        string.Equals(file, CasualV3Skin, StringComparison.OrdinalIgnoreCase) ? "流萤 · 日常便装" :
+                    string label = file == Program.DefaultSprite ? "流萤 · 经典动作" :
+                        file == Program.CasualSprite ? "流萤 · 日常便装" :
+                        file == Program.MilitarySprite ? "流萤 · 航行学院制服" :
                         System.IO.Path.GetFileNameWithoutExtension(file);
                     var it = new MenuItem { Header = label, Tag = file, IsCheckable = true, IsChecked = string.Equals(curSkin, file, StringComparison.OrdinalIgnoreCase) };
                     it.Click += (s, e) => SwitchSkin(file);

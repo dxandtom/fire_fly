@@ -101,7 +101,22 @@ namespace FireflyPet
         public static string InstalledExe { get { return System.IO.Path.Combine(DataDir, "app", "FireflyPet.exe"); } }
 
         const string SyncMutexName = @"Local\FireflyClaudePetSync";
-        const string DefaultSprite = "firefly-spritesheet.png";
+        internal const string DefaultSprite = "firefly-classic.png";
+        internal const string CasualSprite = "firefly-casual.png", MilitarySprite = "firefly-military.png";
+        internal static readonly string[] BuiltInSprites = { DefaultSprite, CasualSprite, MilitarySprite };
+        // 键是退役清理的完整白名单，值是必须已成功安装的替代文件。
+        static readonly Dictionary<string, string> RetiredSprites = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "firefly-spritesheet.png", DefaultSprite },
+            { "firefly-motion-v3.png", DefaultSprite },
+            { "firefly-motion-v3-rig.png", "firefly-classic-rig.png" },
+            { "firefly-motion-v3-transitions.png", "firefly-classic-transitions.png" },
+            { "firefly-motion-v3-moments.png", "firefly-classic-moments.png" },
+            { "firefly-v3-casual.png", CasualSprite },
+            { "firefly-v3-casual-rig.png", "firefly-casual-rig.png" },
+            { "firefly-v3-military.png", MilitarySprite },
+            { "firefly-v3-military-rig.png", "firefly-military-rig.png" }
+        };
         internal const int SpriteCellWidth = 192, SpriteCellHeight = 208;
         internal const int SpriteByteLimit = 32 * 1024 * 1024;
 
@@ -278,11 +293,21 @@ namespace FireflyPet
             return SpritePng.Valid(data);
         }
 
+        // 空字符串表示默认皮肤。非法文件名返回 null，菜单可以拒绝请求而不改变当前皮肤。
+        internal static string ResolveSkinName(string name)
+        {
+            if (!Config.IsValidSpritesheetName(name)) return null;
+            if (name.Length == 0) return DefaultSprite;
+            string replacement;
+            if (RetiredSprites.TryGetValue(name, out replacement)) name = replacement;
+            return MotionCompanionRows(name) == 0 ? name : null;
+        }
+
         internal static int MotionCompanionRows(string name)
         {
-            string[] stems = { "firefly-motion-v3", "firefly-v3-military", "firefly-v3-casual" };
-            foreach (string stem in stems)
+            foreach (string skin in BuiltInSprites)
             {
+                string stem = System.IO.Path.GetFileNameWithoutExtension(skin);
                 if (string.Equals(name, stem + "-rig.png", StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(name, stem + "-moments.png", StringComparison.OrdinalIgnoreCase)) return 2;
                 if (string.Equals(name, stem + "-transitions.png", StringComparison.OrdinalIgnoreCase)) return 3;
@@ -306,7 +331,7 @@ namespace FireflyPet
             SyncInstallFrom(self, System.IO.Path.Combine(System.IO.Path.GetDirectoryName(self), "assets"));
         }
 
-        internal static void SyncInstallFrom(string self, string srcAssets)
+        internal static void SyncInstallFrom(string self, string srcAssets, string petMutex = PetMutex, string watchMutex = WatchMutex)
         {
             if (string.IsNullOrEmpty(DataDir)) return;
             string dst = InstalledExe, dstDir = System.IO.Path.GetDirectoryName(dst);
@@ -347,8 +372,11 @@ namespace FireflyPet
                             previous = InstallationVersion(installed);
                         }
                         // 每次都检查必需的精灵表，失败则保留旧程序，下次同版本仍能修复。
+                        string records = System.IO.Path.Combine(dstDir, SpriteRecords);
+                        var prior = ReadSpriteRecords(records);
+                        var synced = new HashSet<string>();
                         string sheet = System.IO.Path.Combine(assets, DefaultSprite);
-                        SyncAsset(System.IO.Path.Combine(srcAssets, DefaultSprite), sheet, true, same);
+                        synced.Add(SyncAsset(System.IO.Path.Combine(srcAssets, DefaultSprite), sheet, true, same, prior));
                         using (var required = CheckedFile.OpenForRead(sheet))
                         {
                             if (!ValidSprite(required)) return;
@@ -358,18 +386,15 @@ namespace FireflyPet
                                 CheckedFile.WritePrivate(dst, stage => CheckedFile.CopyWithTime(source, stage), true,
                                     stage => PublishInstalled(stage, dst, previous));
                             }
-                        }
-                        foreach (string path in Directory.EnumerateFiles(srcAssets))
-                        {
-                            string target = System.IO.Path.Combine(assets, System.IO.Path.GetFileName(path));
-                            if (string.Equals(System.IO.Path.GetFileName(path), DefaultSprite, StringComparison.OrdinalIgnoreCase)) continue;
-                            try
+                            // 保持目录和已校验的默认图句柄，直到其余素材同步和旧图清理都完成。
+                            SyncOtherAssets(srcAssets, assets, same, prior, synced);
+                            if (!synced.SetEquals(prior))
                             {
-                                SyncAsset(path, target, false, same);
+                                byte[] bytes = Encoding.ASCII.GetBytes(string.Join("\n", synced));
+                                CheckedFile.WritePrivate(records, f => f.Write(bytes, 0, bytes.Length), true);
                             }
-                            catch (CheckedFile.UnsafeFileException) { } // 跳过危险素材，不影响其余文件
-                            catch (IOException e) { Log("跳过无法同步的素材 " + target + ": " + e.Message); }
-                            catch (UnauthorizedAccessException e) { Log("跳过无权限的素材 " + target + ": " + e.Message); }
+                            if (!NeedsRetiredSprites(petMutex) && !NeedsRetiredSprites(watchMutex))
+                                CleanRetiredSprites(assets, synced);
                         }
                         if (!same) Log("已同步安装到 " + dstDir);
                     }
@@ -383,7 +408,80 @@ namespace FireflyPet
             }
         }
 
-        internal static void SyncAsset(string source, string target, bool required, bool sameVersion)
+        static void SyncOtherAssets(string srcAssets, string assets, bool same, HashSet<string> prior, HashSet<string> synced)
+        {
+            foreach (string path in Directory.EnumerateFiles(srcAssets))
+            {
+                string name = System.IO.Path.GetFileName(path);
+                if (string.Equals(name, DefaultSprite, StringComparison.OrdinalIgnoreCase) || RetiredSprites.ContainsKey(name)) continue;
+                string target = System.IO.Path.Combine(assets, name);
+                try
+                {
+                    string record = SyncAsset(path, target, false, same, prior);
+                    if (record != null) synced.Add(record);
+                }
+                catch (CheckedFile.UnsafeFileException) { } // 跳过危险素材，不影响其余文件
+                catch (IOException e) { Log("跳过无法同步的素材 " + target + ": " + e.Message); }
+                catch (UnauthorizedAccessException e) { Log("跳过无权限的素材 " + target + ": " + e.Message); }
+            }
+        }
+
+        // 只记录本次同步成功的内置文件及内容摘要。跨进程接管时不从记录中取路径。
+        const string SpriteRecords = "FireflyPet.sprites";
+
+        static HashSet<string> ReadSpriteRecords(string path)
+        {
+            if (!CheckedFile.ExistingRegular(path)) return new HashSet<string>();
+            using (var file = CheckedFile.OpenForRead(path))
+            {
+                byte[] data = CheckedFile.ReadBounded(file, 2048);
+                if (data == null) throw new IOException("内置素材清单过大");
+                return new HashSet<string>(Encoding.ASCII.GetString(data).Split('\n'));
+            }
+        }
+
+        static string SpriteRecord(string name, FileStream file)
+        {
+            if (file.Length <= 0 || file.Length > SpriteByteLimit) return null;
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            {
+                file.Position = 0;
+                string digest = Convert.ToBase64String(sha.ComputeHash(file));
+                file.Position = 0;
+                return name.ToLowerInvariant() + "=" + digest;
+            }
+        }
+
+        static void CleanRetiredSprites(string assets, HashSet<string> synced)
+        {
+            // 两张旧主图共用经典动作。只在旧文件存在时校验一次替代图，持有新图句柄直到删除完成。
+            foreach (var group in RetiredSprites.GroupBy(pair => pair.Value))
+            {
+                if (!synced.Any(entry => entry.StartsWith(group.Key + "=", StringComparison.Ordinal)) ||
+                    !group.Any(pair => File.Exists(System.IO.Path.Combine(assets, pair.Key)))) continue;
+                try
+                {
+                    using (var replacement = CheckedFile.OpenForRead(System.IO.Path.Combine(assets, group.Key)))
+                    {
+                        int rows = MotionCompanionRows(group.Key);
+                        if (!synced.Contains(SpriteRecord(group.Key, replacement)) ||
+                            !(rows == 0 ? ValidSprite(replacement) : ValidMotionCompanion(replacement, rows))) continue;
+                        foreach (var pair in group)
+                        {
+                            string path = System.IO.Path.Combine(assets, pair.Key);
+                            try { using (var old = CheckedFile.OpenForRemoval(path)) CheckedFile.Remove(old); }
+                            catch (IOException) { } // 跳过链接，正在使用的旧图留待下次同步。
+                            catch (UnauthorizedAccessException) { }
+                        }
+                    }
+                }
+                catch (IOException) { } // 替代图缺失、被锁定或不安全时保留旧图。
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+
+        internal static string SyncAsset(string source, string target, bool required, bool sameVersion,
+            HashSet<string> prior = null)
         {
             using (var file = CheckedFile.OpenForRead(source))
             {
@@ -392,23 +490,100 @@ namespace FireflyPet
                 if ((required && !ValidSprite(file)) ||
                     (optionalPng && (file.Length <= 0 || file.Length > SpriteByteLimit)))
                     throw new IOException("精灵表无效");
-                if (sameVersion && CheckedFile.ExistingRegular(target))
+                string name = System.IO.Path.GetFileName(source);
+                bool builtIn = RetiredSprites.Values.Contains(name, StringComparer.OrdinalIgnoreCase);
+                string record = builtIn ? SpriteRecord(name, file) : null;
+                if (optionalPng && !sameVersion) ValidateOptionalSprite(file, name);
+                if ((sameVersion || builtIn) && CheckedFile.ExistingRegular(target))
+                {
                     using (var existing = CheckedFile.OpenForRead(target))
-                        if (existing.Length == file.Length &&
+                    {
+                        if (builtIn)
+                        {
+                            if (SpriteRecord(name, existing) == record) return record;
+                        }
+                        else if (existing.Length == file.Length &&
                             (optionalPng || CheckedFile.LastWriteUtc(existing) == CheckedFile.LastWriteUtc(file)))
                         {
                             using (var sha = System.Security.Cryptography.SHA256.Create())
-                                if (sha.ComputeHash(existing).SequenceEqual(sha.ComputeHash(file))) return;
+                                if (sha.ComputeHash(existing).SequenceEqual(sha.ComputeHash(file))) return null;
                             file.Position = 0;
                         }
-                if (optionalPng)
-                {
-                    int rows = MotionCompanionRows(System.IO.Path.GetFileName(source));
-                    if (!(rows > 0 ? ValidMotionCompanion(file, rows) : ValidSprite(file)))
-                        throw new IOException("精灵表无效");
+                    }
                 }
-                CheckedFile.WritePrivate(target, stage => CheckedFile.CopyWithTime(file, stage), true);
+                if (optionalPng && sameVersion) ValidateOptionalSprite(file, name);
+                Action<FileStream> publish = null;
+                if (builtIn) publish = stage => PublishSprite(stage, target, prior);
+                CheckedFile.WritePrivate(target, stage => CheckedFile.CopyWithTime(file, stage), true, publish);
+                return record;
             }
+        }
+
+        static void ValidateOptionalSprite(FileStream file, string name)
+        {
+            int rows = MotionCompanionRows(name);
+            if (!(rows > 0 ? ValidMotionCompanion(file, rows) : ValidSprite(file)))
+                throw new IOException("精灵表无效");
+        }
+
+        static void PublishSprite(FileStream stage, string target, HashSet<string> prior)
+        {
+            if (!CheckedFile.ExistingRegular(target)) { CheckedFile.Publish(stage, target); return; }
+            // 首次引入的内置名可能已有用户皮肤。按句柄保留原件，发布失败也只向空槽回滚。
+            using (var current = CheckedFile.OpenForRemoval(target))
+            {
+                string dir = System.IO.Path.GetDirectoryName(target);
+                string name = System.IO.Path.GetFileName(target);
+                bool known = prior != null && prior.Contains(SpriteRecord(name, current));
+                string stem = System.IO.Path.GetFileNameWithoutExtension(name) + "-custom-backup";
+                string backup = System.IO.Path.Combine(dir, stem + ".png");
+                if (known) backup = System.IO.Path.Combine(dir, Guid.NewGuid().ToString("N") + ".tmp");
+                else if (File.Exists(backup) || Directory.Exists(backup))
+                    backup = System.IO.Path.Combine(dir, stem + "-" + Guid.NewGuid().ToString("N") + ".png");
+                CheckedFile.Publish(current, backup);
+                CompleteInstallation(stage, target, current, !known);
+            }
+        }
+
+        // 桌宠和守护进程各自接管。只有新版持有对应标记，先接管的一方仍须等旧同伴退出。
+        const string ClassicOwnerSuffix = ".ClassicSprites";
+
+        internal static Mutex MarkClassicOwner(string role)
+        {
+            return new Mutex(false, role + ClassicOwnerSuffix);
+        }
+
+        static bool NeedsRetiredSprites(string role)
+        {
+            return Watcher.MutexExists(role) && !Watcher.MutexExists(role + ClassicOwnerSuffix);
+        }
+
+        internal static void FinishSpriteHandoff(string petMutex = PetMutex, string watchMutex = WatchMutex)
+        {
+            if (string.IsNullOrEmpty(DataDir)) return;
+            string dir = System.IO.Path.GetDirectoryName(InstalledExe);
+            string assets = System.IO.Path.Combine(dir, "assets");
+            try
+            {
+                using (var gate = new Mutex(false, SyncMutexName))
+                {
+                    try { if (!gate.WaitOne(2000)) return; }
+                    catch (AbandonedMutexException) { }
+                    try
+                    {
+                        if (NeedsRetiredSprites(petMutex) || NeedsRetiredSprites(watchMutex)) return;
+                        using (CheckedFile.GuardDirectory(assets, false))
+                        {
+                            if (!RetiredSprites.Keys.Any(name => File.Exists(System.IO.Path.Combine(assets, name)))) return;
+                            var synced = ReadSpriteRecords(System.IO.Path.Combine(dir, SpriteRecords));
+                            if (synced.Count > 0 && SafeInstallation()) CleanRetiredSprites(assets, synced);
+                        }
+                    }
+                    finally { gate.ReleaseMutex(); }
+                }
+            }
+            catch (IOException) { } // 未安装或交接期间被占用，下次同步重试。
+            catch (UnauthorizedAccessException) { }
         }
 
         internal static string InstallationVersion(FileStream file)
@@ -433,7 +608,7 @@ namespace FireflyPet
             }
         }
 
-        internal static void CompleteInstallation(FileStream stage, string dst, FileStream displaced)
+        internal static void CompleteInstallation(FileStream stage, string dst, FileStream displaced, bool keepDisplaced = false)
         {
             // Both publication and rollback refuse to replace a competing install.
             try { CheckedFile.Publish(stage, dst); }
@@ -444,6 +619,7 @@ namespace FireflyPet
                 catch (UnauthorizedAccessException) { }
                 throw;
             }
+            if (keepDisplaced) return;
             try { CheckedFile.Remove(displaced); }
             catch (IOException) { } // Mapped images can remain until the next launch.
             catch (UnauthorizedAccessException) { }
@@ -551,8 +727,10 @@ namespace FireflyPet
         {
             bool created;
             using (var mutex = new Mutex(true, PetMutex, out created))
+            using (var owner = created ? MarkClassicOwner(PetMutex) : null)
             {
                 if (!created) return 0;
+                FinishSpriteHandoff();
                 CleanOldBinaries();
                 string pidFile = System.IO.Path.Combine(DataDir, "pet.pid");
                 var pid = WritePid(pidFile);
@@ -619,8 +797,10 @@ namespace FireflyPet
         {
             bool created;
             using (var mutex = new Mutex(true, Program.WatchMutex, out created))
+            using (var owner = created ? Program.MarkClassicOwner(Program.WatchMutex) : null)
             {
                 if (!created) return 0;
+                Program.FinishSpriteHandoff();
                 string cfgFile = System.IO.Path.Combine(Program.DataDir, "config.json");
                 bool was = false;
                 using (var quit = new EventWaitHandle(false, EventResetMode.AutoReset, Program.WatchQuit))
@@ -647,7 +827,7 @@ namespace FireflyPet
         public static bool PetRunning() { return MutexExists(Program.PetMutex); }
         public static bool WatchRunning() { return MutexExists(Program.WatchMutex); }
 
-        static bool MutexExists(string name)
+        internal static bool MutexExists(string name)
         {
             Mutex m;
             if (!Mutex.TryOpenExisting(name, out m)) return false;

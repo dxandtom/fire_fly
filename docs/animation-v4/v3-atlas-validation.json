@@ -19,7 +19,7 @@
   },
   "skins": {
     "classic": {
-      "filename": "firefly-motion-v3.png",
+      "filename": "firefly-classic.png",
       "rows": 45,
       "size": [
         1536,
@@ -47,7 +47,7 @@
       "sha256": "43bf7bfa859d800d2fe931c2afdc68ee0f0a2393673f7af9512dbd9d062c59c0"
     },
     "military": {
-      "filename": "firefly-v3-military.png",
+      "filename": "firefly-military.png",
       "rows": 44,
       "size": [
         1536,
@@ -69,7 +69,7 @@
       "sha256": "3ea1f474f395cebc2d1d4050231c950242a05b6770c3bf129e911966f6ba952f"
     },
     "casual": {
-      "filename": "firefly-v3-casual.png",
+      "filename": "firefly-casual.png",
       "rows": 44,
       "size": [
         1536,

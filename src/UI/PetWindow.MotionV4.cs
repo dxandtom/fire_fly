@@ -39,7 +39,7 @@ namespace FireflyPet
 
         static BitmapSource[,] LoadV4Companion(string skin, string suffix, int rows, byte[] pixels)
         {
-            if (!IsV3Skin(skin)) return null;
+            if (!IsBuiltInSkin(skin)) return null;
             string name = Path.GetFileNameWithoutExtension(skin) + suffix + ".png";
             if (Program.MotionCompanionRows(name) != rows) return null;
             string dir = Path.Combine(Program.AppDir, "assets"), path = ResolveAssetPath(name, Program.AppDir);

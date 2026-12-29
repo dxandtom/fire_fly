@@ -183,10 +183,50 @@ function invalidSprites() {
   return fixtures;
 }
 
+// Minimal PE32/PE32+ with a single .rsrc section, RT_VERSION / 1 / language.
+// Only the resource bytes matter here. The spawn stub never executes this file.
+function petVersionFixture(build, plus = false) {
+  const image = Buffer.alloc(1024), pe = 0x80, optional = pe + 24;
+  const headerSize = plus ? 240 : 224, section = optional + headerSize;
+  image.write('MZ');
+  image.writeUInt32LE(pe, 0x3c);
+  image.write('PE\0\0', pe);
+  image.writeUInt16LE(plus ? 0x8664 : 0x14c, pe + 4);
+  image.writeUInt16LE(1, pe + 6);
+  image.writeUInt16LE(headerSize, pe + 20);
+  image.writeUInt16LE(plus ? 0x20b : 0x10b, optional);
+  const table = optional + (plus ? 112 : 96);
+  image.writeUInt32LE(16, table - 4);
+  image.writeUInt32LE(0x2000, table + 16);
+  image.writeUInt32LE(512, table + 20);
+  image.write('.rsrc', section);
+  image.writeUInt32LE(512, section + 8);
+  image.writeUInt32LE(0x2000, section + 12);
+  image.writeUInt32LE(512, section + 16);
+  image.writeUInt32LE(512, section + 20);
+  const resource = image.subarray(512);
+  for (const [at, id, child] of [[0, 16, 0x80000018], [24, 1, 0x80000030], [48, 1033, 72]]) {
+    resource.writeUInt16LE(1, at + 14);
+    resource.writeUInt32LE(id, at + 16);
+    resource.writeUInt32LE(child, at + 20);
+  }
+  resource.writeUInt32LE(0x2060, 72);
+  resource.writeUInt32LE(92, 76);
+  const info = resource.subarray(0x60);
+  info.writeUInt16LE(92);
+  info.writeUInt16LE(52, 2);
+  info.write('VS_VERSION_INFO\0', 6, 'utf16le');
+  info.writeUInt32LE(0xfeef04bd, 40);
+  info.writeUInt32LE(0x10000, 44);
+  info.writeUInt32LE(0x0001000c, 48);
+  info.writeUInt32LE(build * 65536, 52);
+  return image;
+}
+
 function checkWakeAndHierarchy(root) {
   const home = path.join(root, 'user'), temp = path.join(root, 'container', 'temp');
   const data = path.join(home, '.claude', 'firefly-pet'), app = path.join(data, 'app');
-  const exe = path.join(app, 'FireflyPet.exe'), sprite = path.join(app, 'assets', 'firefly-spritesheet.png');
+  const exe = path.join(app, 'FireflyPet.exe'), sprite = path.join(app, 'assets', 'firefly-classic.png');
   const sentinel = path.join(root, 'stats.json.bak'), stamp = path.join(temp, 'firefly-pet-wake.txt');
   const original = Buffer.from('{"Xp":831,"Tools":9}');
   const link = (target, name) => fs.symlinkSync(target, name, process.platform === 'win32' ? 'junction' : 'dir');
@@ -204,9 +244,9 @@ function checkWakeAndHierarchy(root) {
   const canonicalExe = fs.realpathSync.native(exe);
   const oldHome = os.homedir, oldTemp = os.tmpdir, spawn = childProcess.spawn;
   const requests = [];
-  const wake = (ev = 'SessionStart') => {
+  const wake = (ev = 'SessionStart', executable = exe) => {
     requests.push(ev);
-    assert.equal(codex.forward({ hook_event_name: ev, session_id: 'wake' }, exe), true);
+    assert.equal(codex.forward({ hook_event_name: ev, session_id: 'wake' }, executable), true);
   };
   const intact = () => assert.deepEqual(fs.readFileSync(sentinel), original);
   let starts = 0;
@@ -253,9 +293,33 @@ function checkWakeAndHierarchy(root) {
     intact();
     fs.unlinkSync(exe);
     fs.renameSync(exe + '.real', exe);
-    fs.renameSync(sprite, sprite + '.real');
+    const retired = path.join(app, 'assets', 'firefly-spritesheet.png');
+    fs.renameSync(sprite, retired);
     wake();
-    fs.renameSync(sprite + '.real', sprite);
+    assert.equal(starts, 0, 'an unknown EXE cannot wake on the retired sheet alone');
+    const malformed = petVersionFixture(0);
+    malformed.writeUInt32LE(0xffffffff, 512 + 20); // intact legacy signature outside a valid tree
+    for (const image of [petVersionFixture(1), petVersionFixture(2, true), malformed]) {
+      fs.writeFileSync(exe, image);
+      wake();
+      assert.equal(starts, 0, '1.12.1+, or malformed PE resources, require the classic sheet');
+    }
+    const alternate = path.join(home, 'other', 'FireflyPet.exe'), open = fs.openSync;
+    fs.mkdirSync(path.join(home, 'other', 'assets'), { recursive: true });
+    fs.writeFileSync(alternate, petVersionFixture(0));
+    fs.writeFileSync(path.join(home, 'other', 'assets', path.basename(retired)), valid);
+    let probedAlternate = false;
+    try {
+      fs.openSync = (name, ...args) => {
+        if (path.basename(name) === 'FireflyPet.exe') probedAlternate = true;
+        return open(name, ...args);
+      };
+      wake('SessionStart', alternate);
+    } finally { fs.openSync = open; }
+    assert.equal(probedAlternate, false, 'never inspect version bytes from an arbitrary caller-supplied EXE');
+    assert.ok(!fs.existsSync(stamp));
+    fs.writeFileSync(exe, 'fake image');
+    fs.renameSync(retired, sprite);
     const modified = new Date(1700000000000);
     fs.utimesSync(sprite, modified, modified);
     for (const offset of [0, 29, valid.length - 13, valid.length - 1]) {
@@ -294,11 +358,11 @@ function checkWakeAndHierarchy(root) {
     assert.deepEqual(resolved, [native(data), native(app), native(path.dirname(sprite)), native(temp)]);
     assert.equal(starts, 1);
     assert.match(fs.readFileSync(stamp, 'utf8'), /^[0-9]{13}$/);
-    const open = fs.openSync;
-    let spriteReads = 0;
+    let spriteReads = 0, exeReads = 0;
     try {
       fs.openSync = (name, ...args) => {
         if (path.basename(name) === path.basename(sprite)) ++spriteReads;
+        if (path.basename(name) === path.basename(exe)) ++exeReads;
         return open(name, ...args);
       };
       wake('UserPromptSubmit');
@@ -307,6 +371,7 @@ function checkWakeAndHierarchy(root) {
       fs.unlinkSync(pid);
     } finally { fs.openSync = open; }
     assert.equal(spriteReads, 0, 'a live process or prompt cooldown skips sprite I/O');
+    assert.equal(exeReads, 0, 'a live process or prompt cooldown skips version I/O');
     assert.equal(starts, 1, 'normal cooldown still applies');
     fs.writeFileSync(stamp, '1');
     wake('UserPromptSubmit');
@@ -321,10 +386,19 @@ function checkWakeAndHierarchy(root) {
     fs.writeFileSync(sprite, spriteFixture(1536, 2288, 1, 0, deflateSync(adam7), 1));
     wake();
     assert.equal(starts, 3, 'verify the last Adam7 scanline filter');
+    fs.writeFileSync(exe, petVersionFixture(1));
     fs.copyFileSync(path.join(__dirname, '..', 'plugins', 'firefly-pet', 'bin', 'assets', path.basename(sprite)), sprite);
     wake();
-    assert.equal(starts, 4, 'the bundled 8-bit indexed sprite passes preflight');
+    assert.equal(starts, 4, '1.12.1 wakes with the bundled 45-row firefly-classic.png');
     fs.writeFileSync(sprite, valid);
+    fs.renameSync(sprite, retired);
+    for (const plus of [false, true]) {
+      fs.writeFileSync(exe, petVersionFixture(0, plus));
+      wake();
+      assert.equal(starts, plus ? 6 : 5, '1.12.0 wakes with its original sheet on either PE format');
+    }
+    fs.renameSync(retired, sprite);
+    fs.writeFileSync(exe, petVersionFixture(1));
     // Replace a regular target while the private file is being written.
     const write = fs.writeSync;
     let swapped = false;
@@ -339,7 +413,7 @@ function checkWakeAndHierarchy(root) {
       };
       wake();
     } finally { fs.writeSync = write; }
-    assert.ok(swapped && starts === 4 && fs.lstatSync(stamp).nlink === 2);
+    assert.ok(swapped && starts === 6 && fs.lstatSync(stamp).nlink === 2);
     intact();
     assert.deepEqual(fs.readdirSync(temp), [path.basename(stamp)]);
     assert.deepEqual(lines(fileFor(data)).map(row => row.ev), requests, 'wake failures cannot discard events');
