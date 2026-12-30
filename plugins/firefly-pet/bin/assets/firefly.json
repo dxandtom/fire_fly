@@ -5,11 +5,11 @@
   "is_custom": true,
   "active_pet_id": "pet_6ad3345d9a188191a8df466e89681eee",
   "spritesheet": "firefly-classic.png",
-  "sha256": "9be04cf59638533fbd6d1708b7aa6f227735f77966a2a8f43136a420531cc980",
+  "sha256": "02629bc44b150f207616643161533d14e48d5f90180681cc51c507a4d109b88d",
   "generation_mode": "built-in image_gen",
   "prompt_set": "archive: firefly-pixel/prompts",
   "storage": "local, authorized by user",
   "verification": "listed and active",
   "source_sha256": "90f4c8e3a307c6bd122684b6438a3ea53fdc1c0dcc53036dcf26d29afd324be9",
-  "optimized": "经典动作 PNG（1536×9984，8 列 × 48 行，每格 192×208）；24格可爱轻跳，16格兼容动作"
+  "optimized": "经典动作 PNG（1536×9984，8列×48行，每格192×208）；24格可爱轻跳，双手自然落下，16格兼容动作"
 }

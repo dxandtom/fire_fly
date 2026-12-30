@@ -1053,19 +1053,19 @@ namespace FireflyPet
             int expectedCount = skin == Program.DefaultSprite ? 24 : 16;
             Anim jump = V3Track("jump");
             AssertCase(lightweightJump && jump != null && jump.Dur.Length == expectedCount &&
-                jump.Dur.Min() > DenseMotionTickMs &&
-                (expectedCount == 24 ? jump.TotalMs >= 1000 && jump.TotalMs <= 1150 :
-                    jump.TotalMs >= 850 && jump.TotalMs <= 950),
+                jump.Dur.Min() >= 32 && jump.Dur.Min() > DenseMotionTickMs &&
+                (expectedCount == 24 ? jump.TotalMs >= 980 && jump.TotalMs <= 1020 :
+                    jump.TotalMs >= 760 && jump.TotalMs <= 820),
                 "real bundled expressive hop has authored poses with dense movement and relaxed acting cadence: " + skin);
             int peakIndex = expectedCount == 24 ? 10 : 7;
             double peak = TrackRangeMs(jump, 0, peakIndex - 1) + jump.Dur[peakIndex] * 0.5;
-            AssertCase(jump.Dur[peakIndex] > jump.Dur[4] &&
-                jump.Dur[expectedCount == 24 ? 18 : 12] > jump.Dur[4] &&
-                jump.Dur[expectedCount-1] + LightCelebrateHoldMs <= 180 &&
+            AssertCase(jump.Dur[peakIndex] == (expectedCount == 24 ? 72 : 105) &&
+                TrackRangeMs(jump, expectedCount == 24 ? 17 : 11, expectedCount - 1) <= 300 &&
+                jump.Dur[expectedCount-1] + LightCelebrateHoldMs <= 140 &&
                 LightCelebrationProgress(0, jump) == 0 &&
                 LightCelebrationProgress(peak, jump) == 0.5 &&
                 LightCelebrationProgress(jump.TotalMs + LightCelebrateHoldMs, jump) == 1,
-                "delight and post-landing expression are readable, sparkle peaks there, no dead neutral pause: " + skin);
+                "delight hold preserved, short hands-down recovery and neutral, sparkle peaks there: " + skin);
             var scan = new byte[CellW * 4];
             var p = new byte[CellW * CellH * 4];
             var q = new byte[p.Length];

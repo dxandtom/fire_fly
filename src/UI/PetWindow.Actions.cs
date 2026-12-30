@@ -51,7 +51,7 @@ namespace FireflyPet
 
         // The authored reaction already contains a smile and settling movement.
         // Keep only a short handoff at its exact neutral, not a dead 420ms pause.
-        const int LightCelebrateHoldMs = 100, LightResultMergeMs = 2700;
+        const int LightCelebrateHoldMs = 80, LightResultMergeMs = 2700;
         double ActiveCelebrationMs()
         {
             // New single-hop celebration already returns to the exact neutral. Do not

@@ -42,9 +42,9 @@
         "run-left": 12
       },
       "wardrobe_fallback_own_pixels_only": false,
-      "png_bytes": 10756069,
+      "png_bytes": 10741632,
       "filtered_bytes": 61351680,
-      "sha256": "9be04cf59638533fbd6d1708b7aa6f227735f77966a2a8f43136a420531cc980",
+      "sha256": "02629bc44b150f207616643161533d14e48d5f90180681cc51c507a4d109b88d",
       "idle_update_note": "Earlier 8 authored idle poses and 16 articulated cursor head directions remain RGBA pixel-identical. The classic polish is anchored to this accepted neutral; stationary work leg pixels are identical from y=153.",
       "head_follow": {
         "new_articulated_head_poses": 16,
@@ -461,15 +461,15 @@
           24,
           17,
           10,
-          4,
-          -1,
-          -1,
-          -1,
-          -1,
+          3,
           -1,
           0,
           0,
-          -1,
+          0,
+          0,
+          0,
+          0,
+          0,
           -1,
           0
         ],
@@ -647,6 +647,103 @@
         "exact_neutral_endpoints": true,
         "new_authored_jump_intermediates": 22,
         "restored_old_key_poses": 0
+      },
+      "clean_landing_revision": {
+        "base_commit": "15740df47db5a776245e35d171aae2664c4d10f3",
+        "changed_cells_zero_based": {
+          "4": [
+            3
+          ],
+          "12": [
+            4,
+            5,
+            6
+          ],
+          "40": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "46": [
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "47": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ]
+        },
+        "changed_cell_count": 21,
+        "active_jump_frames": 24,
+        "kept_jump_indices_zero_based": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          22,
+          23
+        ],
+        "new_landing_indices_zero_based": [
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21
+        ],
+        "exact_neutral_endpoints": true,
+        "max_ground_clearance_native_px": 24,
+        "ground_clearance_sequence_px": [
+          0,
+          0,
+          -1,
+          -1,
+          0,
+          1,
+          5,
+          9,
+          14,
+          21,
+          24,
+          17,
+          10,
+          3,
+          -1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          -1,
+          0
+        ],
+        "jump_duration_ms": 986,
+        "peak_lift_and_apex_pixel_exact": true,
+        "all_non_jump_tracks_unchanged": true
       }
     },
     "military": {
@@ -670,9 +767,9 @@
       },
       "wardrobe_fallback_own_pixels_only": true,
       "unchanged_v2_base_cells": 0,
-      "png_bytes": 5930721,
+      "png_bytes": 5907845,
       "filtered_bytes": 56239040,
-      "sha256": "2beb39cc6072689bca922a5ddb6e4506618eec2c50092d179590847a16530a2f",
+      "sha256": "388945481b7ae2e8c77d3a1295238b655bbe0b2e3d5591470d1a8872a30c12c5",
       "pat_update_note": "8 new genuine outfit-specific petting poses on row29; original real jump track unchanged.",
       "head_follow": {
         "new_articulated_head_poses": 16,
@@ -1082,6 +1179,64 @@
           "pat": 16,
           "base_row7_from_fixed_type": true
         }
+      },
+      "clean_landing_revision": {
+        "base_commit": "15740df47db5a776245e35d171aae2664c4d10f3",
+        "changed_cells_zero_based": {
+          "4": [
+            3
+          ],
+          "40": [
+            2,
+            3,
+            4
+          ]
+        },
+        "changed_cell_count": 4,
+        "active_jump_frames": 16,
+        "kept_jump_indices_zero_based": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          13,
+          14,
+          15
+        ],
+        "new_landing_indices_zero_based": [
+          10,
+          11,
+          12
+        ],
+        "exact_neutral_endpoints": true,
+        "max_ground_clearance_native_px": 25,
+        "ground_clearance_sequence_px": [
+          0,
+          0,
+          0,
+          0,
+          5,
+          12,
+          20,
+          25,
+          18,
+          7,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "jump_duration_ms": 777,
+        "peak_lift_and_apex_pixel_exact": true,
+        "all_non_jump_tracks_unchanged": true
       }
     },
     "casual": {
@@ -1107,9 +1262,9 @@
       },
       "wardrobe_fallback_own_pixels_only": true,
       "unchanged_v2_base_cells": 0,
-      "png_bytes": 7530986,
+      "png_bytes": 7528287,
       "filtered_bytes": 56239040,
-      "sha256": "4c1237c773a59e77457d6a38f276970d4559f825dc5000456b9de6d6f184ddff",
+      "sha256": "d048c5b9793b3f7e24a98c23cd3a32fd0ddca5658804174a16fb624cd0f3beb5",
       "pat_update_note": "8 new genuine outfit-specific petting poses on row29; legacy jump row4 cols0–4 derives 5 actual hop frames from same strip, no added dedicated jump track.",
       "head_follow": {
         "new_articulated_head_poses": 16,
@@ -1262,7 +1417,7 @@
           25,
           19,
           10,
-          2,
+          0,
           0,
           0,
           0,
@@ -1460,6 +1615,65 @@
           12,
           14
         ]
+      },
+      "clean_landing_revision": {
+        "base_commit": "15740df47db5a776245e35d171aae2664c4d10f3",
+        "changed_cells_zero_based": {
+          "4": [
+            3
+          ],
+          "40": [
+            2,
+            3,
+            4,
+            5
+          ]
+        },
+        "changed_cell_count": 5,
+        "active_jump_frames": 16,
+        "kept_jump_indices_zero_based": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          14,
+          15
+        ],
+        "new_landing_indices_zero_based": [
+          10,
+          11,
+          12,
+          13
+        ],
+        "exact_neutral_endpoints": true,
+        "max_ground_clearance_native_px": 25,
+        "ground_clearance_sequence_px": [
+          0,
+          0,
+          0,
+          1,
+          3,
+          10,
+          19,
+          25,
+          19,
+          10,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "jump_duration_ms": 777,
+        "peak_lift_and_apex_pixel_exact": true,
+        "all_non_jump_tracks_unchanged": true
       }
     }
   }
