@@ -42,11 +42,10 @@
         "idle": 8
       },
       "wardrobe_fallback_own_pixels_only": false,
-      "unchanged_v2_base_cells": 96,
-      "png_bytes": 10104326,
+      "png_bytes": 9749195,
       "filtered_bytes": 57517200,
-      "sha256": "f3ffc5b5daab3ed9ac4b3e00e63e480567c27bf06fdf907de559b6ce486cf85a",
-      "idle_update_note": "8 newly authored body/eye idle poses inserted in rows 0 and 15 (duplicates by design); 16 cursor gaze frames derived from new neutral with stable body; all other rows RGBA-identical to main 8257b42.",
+      "sha256": "382eb2cf890d3f54543522551de595414c293efe8637fe45d60c66b8f91914b8",
+      "idle_update_note": "Earlier 8 authored idle poses and 16 articulated cursor head directions remain RGBA pixel-identical. The classic polish is anchored to this accepted neutral; stationary work leg pixels are identical from y=153.",
       "head_follow": {
         "new_articulated_head_poses": 16,
         "rows_zero_based": [
@@ -177,6 +176,267 @@
           ]
         ],
         "note": "Genuine newly authored directional head changes, composed onto exact modern standing lower body; other atlas rows untouched."
+      },
+      "classic_polish": {
+        "base_commit": "120f0a7a6dede13653b8e51c7c3bd8f875fb0694",
+        "changed_cells_zero_based": {
+          "3": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "4": [
+            0,
+            1,
+            2,
+            3,
+            4
+          ],
+          "5": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "6": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "7": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "8": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "13": [
+            0,
+            7
+          ],
+          "14": [
+            0,
+            7
+          ],
+          "17": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "18": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "19": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "20": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "21": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "22": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "25": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "26": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "27": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "28": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "29": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "30": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "31": [
+            0
+          ],
+          "34": [
+            3
+          ],
+          "36": [
+            3
+          ],
+          "39": [
+            0
+          ],
+          "40": [
+            7
+          ]
+        },
+        "changed_cell_count": 116,
+        "legacy_gesture_rows_remapped": [
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
+        "authored_reaction_poses": {
+          "pat": 10,
+          "fail": 11
+        },
+        "shared_neutral_cells": [
+          [
+            13,
+            0
+          ],
+          [
+            13,
+            7
+          ],
+          [
+            14,
+            0
+          ],
+          [
+            14,
+            7
+          ],
+          [
+            18,
+            3
+          ],
+          [
+            29,
+            0
+          ],
+          [
+            30,
+            3
+          ],
+          [
+            31,
+            0
+          ],
+          [
+            34,
+            3
+          ],
+          [
+            36,
+            3
+          ],
+          [
+            39,
+            0
+          ],
+          [
+            40,
+            7
+          ],
+          [
+            28,
+            3
+          ]
+        ],
+        "standing_locked_rows": [
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          25,
+          26
+        ],
+        "standing_lower_body_exact_from_y": 153,
+        "preserved_rows": [
+          0,
+          1,
+          2,
+          9,
+          10,
+          15,
+          41,
+          42,
+          43,
+          44
+        ]
       }
     },
     "military": {

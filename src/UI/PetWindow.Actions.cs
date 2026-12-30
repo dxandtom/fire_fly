@@ -52,7 +52,7 @@ namespace FireflyPet
         double ActiveCelebrationMs()
         {
             Anim celebrate = V3Track("celebrate"), greeting = V3Track("wave");
-            return V4SuccessBridgeMs - V4JumpEntryOffset + ThinkExitMs() + CelebrationJumpMs() +
+            return ClassicSuccessRecoveryMs + V4SuccessBridgeMs - V4JumpEntryOffset + ThinkExitMs() + CelebrationJumpMs() +
                 (celebrate != null ? celebrate.TotalMs : motionV2Celebrate ? MotionCelebrateMs :
                  greeting != null ? greeting.TotalMs : motionV2Wave ? MotionWaveMs : CelebrateMs - 650);
         }
@@ -350,6 +350,7 @@ namespace FireflyPet
         {
             if (resultPose == WorkPose.Celebrate) resultPose = WorkPose.Rest;
             v4SuccessBridge = celebrateAfterRally = celebrateWithIdea = false;
+            classicSuccessRow = -1;
         }
 
         // 丰富动作的起跳、收势和星点共用 resultSince，合并或延后的成功不再产生独立跳跃。
@@ -374,8 +375,11 @@ namespace FireflyPet
             celebrateAfterRally = false;
             if (resultPose == outcome && now - resultSince < Math.Max(1800, fail ? ActiveRallyMs() : ActiveCelebrationMs())) return;
             InterruptV3CosmeticsForResult();
-            v4SuccessBridge = !fail && HasV4Bridge(2, 0) && IsWorkingPose(workPose) && actionVisible && !perched && !FocusQuiet;
-            celebrateWithIdea = !v4SuccessBridge && !fail && workPose == WorkPose.Think && HasV3Track("think");
+            CaptureClassicSuccessRecovery(fail);
+            v4SuccessBridge = !fail && ClassicSuccessRecoveryMs == 0 && HasV4Bridge(2, 0) &&
+                IsWorkingPose(workPose) && actionVisible && !perched && !FocusQuiet;
+            celebrateWithIdea = !v4SuccessBridge && ClassicSuccessRecoveryMs == 0 && !fail &&
+                workPose == WorkPose.Think && HasV3Track("think");
             resultPose = outcome;
             resultSince = now;
             readyUntil = toolUntil = 0;
@@ -407,6 +411,7 @@ namespace FireflyPet
                 InterruptV3CosmeticsForResult();
                 resultPose = WorkPose.Celebrate;
                 v4SuccessBridge = false;
+                classicSuccessRow = -1;
                 resultSince = now; // 从实际切入起跳的这一帧计时，不能沿用已取消的成功时间。
             }
             if (ResultActive(now)) return resultPose;
@@ -486,11 +491,14 @@ namespace FireflyPet
                 workRunning = false;
                 readyUntil = toolUntil = 0;
                 resultPose = WorkPose.Rest;
+                ResetClassicWorkBridges();
                 ResetActionLayer();
                 return;
             }
 
             WorkPose pose = ChooseAction(now, baseState);
+            double classicEntryOffset;
+            if (ShowClassicHandoff(now, baseState, pose, out classicEntryOffset)) return;
             bool sitting = perched && !perchArriving;
             bool urgentApproval = pose == WorkPose.Approval && baseState == "waiting";
             if (lifeNapping || lifePeeking || dragging || throwing || walking || perchArriving ||
@@ -506,16 +514,18 @@ namespace FireflyPet
                 actionSheetKey = frames[0, 0];
                 sitColumns = -1;
             }
-            if (!actionVisible || pose != workPose)
+            if (!actionVisible || pose != workPose || classicEntryOffset > 0)
             {
-                poseSince = now;
+                // The new companion ends at the exact loop anchor. Do not re-play the old
+                // book/tablet entry after reaching it.
+                poseSince = now - classicEntryOffset;
                 workPose = pose;
                 actionVisible = true;
                 // 开工和上一姿势的 780ms 保持都不占用新轨的第一轮播放时间。
                 if (pose == nextWork && now < toolUntil)
                 {
                     Anim track = WorkTrackForPose(pose);
-                    if (track != null) toolUntil = Math.Max(toolUntil, now + track.TotalMs);
+                    if (track != null) toolUntil = Math.Max(toolUntil, now + track.TotalMs - classicEntryOffset);
                 }
                 if (loadedMotionV3) WakeFrameRate(); // 新动作开始即刻恢复快帧
             }
@@ -586,6 +596,10 @@ namespace FireflyPet
                     double p = Math.Min(1, age / StartMs);
                     double dip = Math.Sin(Math.PI * Math.Min(1, p * 3));
                     double up = Math.Sin(Math.PI * Math.Max(0, (p - 0.26) / 0.74));
+                    // A classic work-start flash should not reveal the old row-seven sprite.
+                    Anim idle = V3Track("idle");
+                    if (loadedMotionV3 && !wardrobeV3 && !custom && !sitting && !overlay.HasValue && idle != null)
+                        actionFrame = frames[idle.RowAt(0), idle.Column(0)];
                     if (!loadedMotionV3)
                     {
                         height += 0.043 * up - 0.072 * dip;
@@ -709,6 +723,15 @@ namespace FireflyPet
                 {
                     if (!celebrating) break;
                     double p = Math.Min(1, age / ActiveCelebrationMs());
+                    double recovery = sitting ? 0 : ClassicSuccessRecoveryMs;
+                    if (recovery > 0 && age < recovery)
+                    {
+                        actionFrame = ClassicSuccessRecoveryFrame(age);
+                        starOne.Show(false); starTwo.Show(false);
+                        actionBody.Matrix = Matrix.Identity;
+                        return;
+                    }
+                    age = Math.Max(0, age - recovery);
                     double bridge = sitting ? 0 : V4SuccessBridgeMs;
                     if (bridge > 0 && age < bridge)
                     {

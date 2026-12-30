@@ -305,6 +305,8 @@ namespace FireflyPet
 
         internal static int MotionCompanionRows(string name)
         {
+            // Classic-only authored prop handoffs. It is a companion, never a selectable skin.
+            if (string.Equals(name, "firefly-classic-work-transitions.png", StringComparison.OrdinalIgnoreCase)) return 2;
             foreach (string skin in BuiltInSprites)
             {
                 string stem = System.IO.Path.GetFileNameWithoutExtension(skin);

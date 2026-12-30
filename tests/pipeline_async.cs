@@ -1359,6 +1359,7 @@ namespace FireflyPet
             var rows = new Dictionary<string, int> {
                 { "custom-11.png", 11 }, { Program.CasualSprite, 44 }, { Program.MilitarySprite, 44 },
                 { "firefly-classic-rig.png", 2 }, { "firefly-classic-moments.png", 2 },
+                { "firefly-classic-work-transitions.png", 2 },
                 { "firefly-classic-transitions.png", 3 }, { "firefly-casual-rig.png", 2 },
                 { "firefly-military-rig.png", 2 }
             };

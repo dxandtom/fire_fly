@@ -88,10 +88,12 @@ try {
       const main = skins[name];
       assert.equal(main.filename, `firefly-${name}.png`);
       assert.equal(fs.statSync(path.join(assets, main.filename)).size, main.png_bytes);
+      assert.equal(promptDigest(fs.readFileSync(path.join(assets, main.filename))), main.sha256);
       assert.ok(main.png_bytes <= 32 * 1024 * 1024 && main.filtered_bytes <= 64 * 1024 * 1024);
-      for (const part of name === 'classic' ? ['rig', 'transitions', 'moments'] : ['rig']) {
+      for (const part of name === 'classic' ? ['rig', 'transitions', 'moments', 'work-transitions'] : ['rig']) {
         const file = `firefly-${name}-${part}.png`;
         assert.equal(fs.statSync(path.join(assets, file)).size, companions[file].bytes);
+        assert.equal(promptDigest(fs.readFileSync(path.join(assets, file))), companions[file].sha256);
         assert.deepEqual(companions[file].size, [192 * 8, 208 * (part === 'transitions' ? 3 : 2)]);
       }
     }

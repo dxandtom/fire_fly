@@ -1,15 +1,15 @@
 {
   "id": "pet_6ad3345d9a188191a8df466e89681eee",
   "name": "流萤",
-  "description": "《崩坏：星穹铁道》流萤的像素风伙伴：温柔真诚、略带羞涩，认真时坚定专注。",
+  "description": "《崩坏：星穹铁道》流萤的 Q 版动画伙伴：温柔真诚、略带羞涩，认真时坚定专注。",
   "is_custom": true,
   "active_pet_id": "pet_6ad3345d9a188191a8df466e89681eee",
   "spritesheet": "firefly-classic.png",
-  "sha256": "f3ffc5b5daab3ed9ac4b3e00e63e480567c27bf06fdf907de559b6ce486cf85a",
+  "sha256": "382eb2cf890d3f54543522551de595414c293efe8637fe45d60c66b8f91914b8",
   "generation_mode": "built-in image_gen",
   "prompt_set": "archive: firefly-pixel/prompts",
   "storage": "local, authorized by user",
   "verification": "listed and active",
   "source_sha256": "90f4c8e3a307c6bd122684b6438a3ea53fdc1c0dcc53036dcf26d29afd324be9",
-  "optimized": "经典动作 PNG（1536×9360，8 列 × 45 行，每格 192×208）"
+  "optimized": "经典动作 PNG（1536×9360，8 列 × 45 行，每格 192×208）；统一视觉与动作衔接"
 }

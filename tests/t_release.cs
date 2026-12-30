@@ -78,8 +78,12 @@ namespace FireflyPet
             AssertCase(Program.MotionCompanionRows("firefly-classic-rig.png") == 2 &&
                 Program.MotionCompanionRows("firefly-casual-transitions.png") == 3 &&
                 Program.MotionCompanionRows("firefly-military-moments.png") == 2 &&
+                Program.MotionCompanionRows("firefly-classic-work-transitions.png") == 2 &&
+                Program.ResolveSkinName("firefly-classic-work-transitions.png") == null &&
+                Program.MotionCompanionRows("firefly-custom-work-transitions.png") == 0 &&
                 Program.MotionCompanionRows("firefly-custom-rig.png") == 0,
                 "V4 only fixed local companion names");
+            CheckClassicHandoffRouting();
             AssertCase(V4BridgeRequest(true, 1, 0) == 0 && V4BridgeRequest(true, -1, 0) == 1 &&
                 V4BridgeRequest(true, 1, -1) == 2 && V4BridgeRequest(true, -1, 1) == 3,
                 "V4 stop and alternating reversal route without queue");
@@ -168,7 +172,8 @@ namespace FireflyPet
             AssertCase(TryReloadConfig() && cfg.Spritesheet == current && wardrobeV3 &&
                 casualV3 == (current == Program.CasualSprite) && MotionMarker(frames[0, 0]) == marker &&
                 v4Rig != null && v4Rig[0, 0].IsFrozen && MotionMarker(v4Rig[0, 0]) == marker + 1 &&
-                v4Bridges == null && v4Moments == null &&
+                v4Bridges == null && v4Moments == null && classicWorkBridges == null &&
+                !classicWorkBridgeValid.Any(v => v) &&
                 (skinMenu.Items.Cast<MenuItem>().Single(i => i.IsChecked).Tag as string) == current,
                 "legacy config reload selects the matching main sheet, rig and menu entry for " + current);
         }
@@ -179,7 +184,8 @@ namespace FireflyPet
             curAnim = "idle";
             RefreshSpriteViewAndTray();
             AssertCase(cfg.Spritesheet == "firefly-classic.png" && HasV3Track("idle") && v4Rig != null &&
-                sprite.Source == frames[MotionV3FirstRow, 0], "startup loads the classic sheet and its companions");
+                sprite.Source == frames[MotionV3FirstRow, 0] && classicWorkBridges != null &&
+                !classicWorkBridgeValid.Any(v => v), "startup loads classic companions but rejects unmatched work endpoints");
             var menu = skinMenu.Items.Cast<MenuItem>().ToArray();
             AssertCase(menu.Select(i => (string)i.Header).SequenceEqual(new[] {
                     "流萤 · 经典动作", "流萤 · 日常便装", "流萤 · 航行学院制服", "A-custom", "broken", "Z-last" }) &&
@@ -197,7 +203,8 @@ namespace FireflyPet
             string savedConfig = File.ReadAllText(configFile);
             AssertCase(originalName == CustomSkin && original.GetLength(0) == 11 && original.GetLength(1) == 8 &&
                 sprite.Source == original[0, 0] && original[10, 7].IsFrozen && !loadedMotionV3 &&
-                v4Rig == null && v4Bridges == null && v4Moments == null && ActiveAnimation("jumping").Row == 4 &&
+                v4Rig == null && v4Bridges == null && v4Moments == null && classicWorkBridges == null &&
+                !classicPropHandoff.Active && ActiveAnimation("jumping").Row == 4 &&
                 (skinMenu.Items.Cast<MenuItem>().Single(i => i.IsChecked).Tag as string) == CustomSkin,
                 "11-row sheets use their own basic frames and drop all companions");
             var scratch = new byte[CellW * CellH * 4];
@@ -212,7 +219,7 @@ namespace FireflyPet
 
             // 不让出 UI 线程，连续发出选择。第一张有效图即使先完成也不得提交，最后一张损坏。
             AssertCase(!SwitchSkin("../invalid.png") && !SwitchSkin("firefly-classic-rig.png") &&
-                !SwitchSkin("firefly-v3-casual-rig.png"),
+                !SwitchSkin("firefly-v3-casual-rig.png") && !SwitchSkin("firefly-classic-work-transitions.png"),
                 "invalid names and companions are refused synchronously");
             long before = skinGeneration;
             AssertCase(SwitchSkin(Program.DefaultSprite) && SwitchSkin(originalName) && SwitchSkin("broken.png") &&
@@ -246,8 +253,8 @@ namespace FireflyPet
                 cfg.Spritesheet == Program.DefaultSprite && Json.Load<Config>(configFile).Spritesheet == Program.DefaultSprite &&
                 (skinMenu.Items.Cast<MenuItem>().Single(i => i.IsChecked).Tag as string) == Program.DefaultSprite,
                 "one UI commit publishes validated tracks, layers, menu, frame and configuration");
-            var sheets = new[] { frames, v4Rig, v4Bridges, v4Moments };
-            int[] first = { 10, 150, 170, 200 };
+            var sheets = new[] { frames, v4Rig, v4Bridges, v4Moments, classicWorkBridges };
+            int[] first = { 10, 150, 170, 200, 220 };
             for (int sheet = 0; sheet < sheets.Length; sheet++)
             {
                 int cell = 0;
@@ -446,6 +453,37 @@ namespace FireflyPet
             AssertCase(overlay.Value.Key == "jumping" && overlay.Value.Value == 2 && overlays.Single().Key == "play",
                 "an unrelated jump is not mistaken for preparation");
             RemoveVisualOverlays(name => true);
+        }
+
+        static void CheckClassicHandoffRouting()
+        {
+            var route = new ClassicPropHandoff();
+            int entered, step = ClassicPropHandoff.FrameMs;
+            AssertCase(route.Select(0, 0, out entered) && entered < 0 && route.Row == 0 && route.Cell == 0,
+                "read starts at exact neutral");
+            AssertCase(route.Select(0, step - 1, out entered) && route.Cell == 0,
+                "short dispatcher tick holds the first authored frame");
+            AssertCase(route.Select(0, step * 10, out entered) && route.Cell == 1,
+                "late dispatcher tick does not skip intermediate frames");
+            AssertCase(route.Select(1, step * 11, out entered) && route.Row == 0 && route.Cell == 0,
+                "latest tool reverses from the actually shown cell");
+            AssertCase(route.Select(1, step * 12, out entered) && route.Row == 1 && route.Cell == 1,
+                "read to typing crosses the shared neutral without holding two copies");
+            for (int i = 2; i <= ClassicPropHandoff.Last; i++)
+                AssertCase(route.Select(1, step * (11 + i), out entered) && route.Cell == i,
+                    "typing handoff authored pose " + i);
+            AssertCase(!route.Select(1, step * 19, out entered) && entered == 1 && route.Steady && !route.Active,
+                "exact final anchor becomes the steady pose once");
+            AssertCase(!route.Select(1, step * 20, out entered) && entered == -1,
+                "steady repeated tool does not replay approach");
+            AssertCase(route.Select(0, step * 21, out entered) && route.Row == 1 && route.Cell == 7,
+                "type exit begins from its ready anchor");
+            AssertCase(route.Select(0, step * 22, out entered) && route.Cell == 6 &&
+                route.Select(1, step * 23, out entered) && route.Cell == 7,
+                "rapid target change reverses the current exit, not a queued stale transition");
+            route.Reset();
+            AssertCase(route.Row == -1 && !route.Active && !route.Select(-1, step * 100, out entered),
+                "urgent cancellation resets visual state without hidden queue");
         }
 
         void CheckWorkDeadline()
@@ -673,6 +711,175 @@ namespace FireflyPet
                 CheckNapCursor();
             }
             finally { Program.AppDir = savedApp; }
+        }
+
+        static void CheckBundledClassicWork(string temp, string assetsDir)
+        {
+            var pet = new PetWindow(temp);
+            string savedApp = Program.AppDir;
+            try
+            {
+                Program.AppDir = IOPath.GetDirectoryName(IOPath.GetFullPath(assetsDir));
+                var bitmap = TryLoadValidSheet(ResolveAssetPath(Program.DefaultSprite, Program.AppDir));
+                var prepared = PrepareSkin(bitmap, Program.DefaultSprite);
+                AssertCase(prepared.WorkBridgeValid.All(v => v), "both bundled handoff rows match exact neutral and loop anchors");
+                // A stale row must not activate merely because all its cells contain ink.
+                var oneTrack = prepared.Tracks["read"];
+                int row = oneTrack.RowAt(2), column = oneTrack.Column(2);
+                var anchor = prepared.Frames[row, column];
+                prepared.Frames[row, column] = prepared.Frames[0,0];
+                LoadClassicWorkBridges(prepared, new byte[CellW*CellH*4], new byte[CellW*4]);
+                AssertCase(!prepared.WorkBridgeValid[0] && prepared.WorkBridgeValid[1],
+                    "mismatched read endpoint rejects only that row");
+                prepared.Frames[row, column] = anchor;
+                LoadClassicWorkBridges(prepared, new byte[CellW*CellH*4], new byte[CellW*4]);
+                AssertCase(prepared.WorkBridgeValid.All(v => v) && prepared.WorkBridgeExit[anchor] == 7 &&
+                    prepared.WorkBridgeExit.Values.All(c => c >= 5 && c <= 7),
+                    "real loop frames map to bounded nearest drawable exit pose; anchor exact");
+                pet.ApplyPreparedSkin(prepared);
+                pet.cfg.RichMotion = true;
+                pet.cfg.LifeEnabled = true;
+                pet.cfg.Wander = pet.cfg.Perch = pet.cfg.LookAtCursor = false;
+                pet.ShowInTaskbar = pet.ShowActivated = false;
+                pet.Left = pet.Top = -10000; pet.Show();
+                pet.clock.Reset();
+                pet.sessions.Clear(); pet.RemoveVisualOverlays(name => true);
+                var session = new Session { State = "idle" };
+                pet.sessions.Add("visual-work", session);
+                var t = DateTime.Today.AddHours(12);
+                int step = ClassicPropHandoff.FrameMs, at = 0;
+                pet.TickAt(at, t);
+                AssertCase(pet.UsesV4Frame && pet.actionFrame == null && pet.sprite.Source == pet.V4Frame(null),
+                    "idle starts on the actual layered rig");
+                session.State = "running";
+                pet.workRunning = true;
+                pet.readyUntil = 0; pet.toolUntil = 100000;
+                pet.nextWork = WorkPose.Read;
+                at += step;
+                for (int i = 0; i <= ClassicPropHandoff.Last; i++, at += step)
+                {
+                    pet.TickAt(at, t.AddMilliseconds(at));
+                    AssertCase(pet.sprite.Source == pet.classicWorkBridges[0,i] &&
+                        pet.classicPropHandoff.Active && pet.actionBody.Matrix.IsIdentity &&
+                        pet.actionProps.Visibility == Visibility.Hidden,
+                        "real renderer read handoff pose " + i);
+                }
+                pet.TickAt(at, t.AddMilliseconds(at));
+                var read = pet.V3Track("read");
+                AssertCase(pet.workPose == WorkPose.Read && pet.sprite.Source == pet.frames[read.RowAt(2), read.Column(2)] &&
+                    pet.classicPropHandoff.Steady, "read loop enters its exact matching anchor, not old closed-book pose");
+                pet.nextWork = WorkPose.Type;
+                at = 1300; // past minimum ordinary work-pose dwell
+                for (int i = 7; i >= 0; i--, at += step)
+                {
+                    pet.TickAt(at, t.AddMilliseconds(at));
+                    AssertCase(pet.sprite.Source == pet.classicWorkBridges[0,i], "stow book pose " + i);
+                }
+                for (int i = 1; i <= 7; i++, at += step)
+                {
+                    pet.TickAt(at, t.AddMilliseconds(at));
+                    AssertCase(pet.sprite.Source == pet.classicWorkBridges[1,i], "raise tablet pose " + i);
+                }
+                pet.TickAt(at, t.AddMilliseconds(at));
+                var type = pet.V3Track("type");
+                AssertCase(pet.workPose == WorkPose.Type && pet.sprite.Source == pet.frames[type.RowAt(1), type.Column(1)],
+                    "type loop enters exact same ready pose");
+                // Ordinary return with a prop passes through actual neutral before layered
+                // idle takes over. Cursor and pat subsequently select their own render sources.
+                at += type.Dur[1];
+                pet.TickAt(at, t.AddMilliseconds(at));
+                int exitCell = pet.classicWorkExit[(BitmapSource)pet.sprite.Source];
+                session.State = "idle"; pet.toolUntil = 0;
+                at += step;
+                for (int i = exitCell; i >= 0; i--, at += step)
+                {
+                    pet.TickAt(at, t.AddMilliseconds(at));
+                    AssertCase(pet.sprite.Source == pet.classicWorkBridges[1,i], "return to idle stows tablet " + i);
+                }
+                pet.TickAt(at, t.AddMilliseconds(at));
+                AssertCase(pet.classicPropHandoff.Row == -1 && pet.UsesV4Frame &&
+                    pet.actionFrame == null && pet.sprite.Source == pet.V4Frame(null), "returns to layered idle without residual prop");
+                pet.cfg.LookAtCursor = true;
+                pet.cachedDipScaleX = pet.cachedDipScaleY = 1e-12;
+                pet.Top = -BubbleArea - pet.spriteH * 0.32;
+                pet.Left = -pet.Width / 2 - 300;
+                pet.lastCursorMove = t.AddMilliseconds(at);
+                at += step;
+                pet.TickAt(at, t.AddMilliseconds(at));
+                AssertCase(pet.curAnim == "look" && !pet.UsesV4Frame && pet.actionFrame == null &&
+                    pet.sprite.Source == pet.frames[9+pet.lookIdx/8,pet.lookIdx%8], "idle to look selects actual gaze atlas");
+                var pat = pet.V3Track("pat");
+                AssertCase(pet.OptionalOverlay("pat"), "request same-skin pat");
+                at += step;
+                pet.TickAt(at, t.AddMilliseconds(at));
+                AssertCase(pet.curAnim == "pat" && pet.sprite.Source == pet.frames[pat.RowAt(0), pat.Column(0)],
+                    "pat interrupts look with actual pat source");
+                int patEnd = at + pat.TotalMs;
+                for (; at < patEnd; )
+                {
+                    at = Math.Min(patEnd, at + step);
+                    pet.TickAt(at, t.AddMilliseconds(at));
+                }
+                var idle = pet.V3Track("idle");
+                AssertCase(!pet.overlay.HasValue && pet.curAnim == "idle" && pet.actionFrame == null &&
+                    pet.sprite.Source == pet.frames[idle.RowAt(0), idle.Column(0)] && pet.lookIdx == -1,
+                    "pat returns to actual neutral first; no invisible extreme head angle");
+                at += step;
+                pet.TickAt(at, t.AddMilliseconds(at));
+                AssertCase(pet.curAnim == "look" && pet.lookIdx == 2 && pet.actionFrame == null &&
+                    pet.sprite.Source == pet.frames[9,2], "visible right gaze restarts through authored same-side intermediate");
+                pet.cfg.LookAtCursor = false;
+                at += step;
+                pet.TickAt(at, t.AddMilliseconds(at));
+                AssertCase(pet.curAnim == "idle" && pet.UsesV4Frame && pet.sprite.Source == pet.V4Frame(null),
+                    "look releases to layered idle");
+                session.State = "running"; pet.workRunning = true; pet.nextWork = WorkPose.Type; pet.toolUntil = 100000;
+                at += step;
+                for (int i = 0; i <= 7; i++, at += step) pet.TickAt(at, t.AddMilliseconds(at));
+                pet.TickAt(at, t.AddMilliseconds(at));
+                AssertCase(pet.classicPropHandoff.Steady && pet.workPose == WorkPose.Type,
+                    "typing reacquires its prop after idle interaction");
+                // Real approval interrupts; no delayed transition or stale prop after resume.
+                session.State = "waiting";
+                pet.TickAt(at + step, t.AddMilliseconds(at + step));
+                var approval = pet.V3Track("approval");
+                AssertCase(pet.workPose == WorkPose.Approval && pet.sprite.Source == pet.frames[approval.RowAt(0), approval.Column(0)] &&
+                    pet.classicPropHandoff.Row == -1 && !pet.classicPropHandoff.Active, "approval is immediate even with a held tablet");
+                session.State = "running"; pet.workRunning = true; pet.nextWork = WorkPose.Read; pet.toolUntil = 100000;
+                at += step * 2;
+                for (int i = 0; i <= 7; i++, at += step) pet.TickAt(at, t.AddMilliseconds(at));
+                pet.TickAt(at, t.AddMilliseconds(at));
+                AssertCase(pet.classicPropHandoff.Steady && pet.workPose == WorkPose.Read, "fresh read after approval");
+                session.State = "idle";
+                pet.ActionResult(false);
+                pet.resultSince = at += step;
+                AssertCase(pet.ClassicSuccessRecoveryMs == step * 8 && !pet.v4SuccessBridge,
+                    "success reserves a bounded prop recovery rather than generic work bridge");
+                for (int i = 7; i >= 0; i--, at += step)
+                {
+                    pet.TickAt(at, t.AddMilliseconds(at));
+                    pet.UpdateTickInterval(t.AddMilliseconds(at), 0, "idle");
+                    AssertCase(pet.sprite.Source == pet.classicWorkBridges[0,i] &&
+                        pet.tickTimer.Interval == ActiveTickSpan,
+                        "idle-base success retains fast ticks for prop recovery " + i);
+                }
+                pet.TickAt(at, t.AddMilliseconds(at));
+                var jump = pet.V3Track("jump");
+                AssertCase(pet.sprite.Source == pet.frames[jump.RowAt(0), jump.Column(0)], "success starts full jump after neutral");
+                for (int i = 1; i < jump.Dur.Length; i++)
+                {
+                    at += jump.Dur[i-1];
+                    pet.TickAt(at, t.AddMilliseconds(at));
+                    AssertCase(pet.sprite.Source == pet.frames[jump.RowAt(i), jump.Column(i)],
+                        "success recovery preserves actual jump pose through landing " + i);
+                }
+                pet.ActionResult(true); pet.resultSince = at += step; session.State = "failed";
+                pet.TickAt(at, t.AddMilliseconds(at));
+                var fail = pet.V3Track("fail");
+                AssertCase(pet.ClassicSuccessRecoveryMs == 0 && pet.workPose == WorkPose.Rally &&
+                    pet.sprite.Source == pet.frames[fail.RowAt(0), fail.Column(0)], "actual failure preempts without a prop handoff");
+            }
+            finally { pet.CloseFloats(); if (!pet.isClosed) pet.Close(); Program.AppDir = savedApp; }
         }
 
         void CheckNapCursor()
@@ -926,6 +1133,7 @@ namespace FireflyPet
                 WriteMotionFixture(art, "firefly-classic-rig.png", 2, 150);
                 WriteMotionFixture(art, "firefly-classic-transitions.png", 3, 170);
                 WriteMotionFixture(art, "firefly-classic-moments.png", 2, 200);
+                WriteMotionFixture(art, "firefly-classic-work-transitions.png", 2, 220);
                 foreach (string name in new[] { "broken.png", "Z-last.png", "firefly-spritesheet.png",
                     "firefly-motion-v3.png", "firefly-v3-casual-rig.png" })
                     File.WriteAllBytes(IOPath.Combine(art, name), new byte[] { 1, 2, 3 });
@@ -1980,6 +2188,7 @@ namespace FireflyPet
                 if (args.Length > 0)
                 {
                     new PetWindow(temp).CheckBundledClassicIdle(args[0]);
+                    CheckBundledClassicWork(temp, args[0]);
                     foreach (string skin in Program.BuiltInSprites) CheckBundledPat(temp, args[0], skin);
                 }
                 CheckMotionRelease(temp);

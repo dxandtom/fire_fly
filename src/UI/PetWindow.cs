@@ -400,7 +400,7 @@ namespace FireflyPet
 
         bool ShouldSlowIdle(DateTime t, string baseState)
         {
-            if (V4MotionInProgress || V4BlinkActive) return false;
+            if (V4MotionInProgress || V4BlinkActive || classicPropHandoff.Active || ClassicFastAction) return false;
             if (curAnim != "idle" || baseState != "idle") return false;
             if (!UsesV4Frame && (!IsIdleHoldFrame(frameIdx) || idleGlanceStart >= 0)) return false;
             if (overlay.HasValue || overlays.Count > 0) return false;
@@ -426,7 +426,7 @@ namespace FireflyPet
             bool expressiveEntry = cfg.RichMotion && ((workPose == WorkPose.Approval && approvalTrack != null &&
                 poseAge < approvalTrack.TotalMs) || (workPose == WorkPose.Think && thinkingTrack != null &&
                 poseAge < TrackRangeMs(thinkingTrack, 0, Math.Min(2, thinkingTrack.Dur.Length - 1))));
-            if (restEntering || expressiveEntry || V4MotionInProgress || V4BlinkActive) want = ActiveTickSpan;
+            if (restEntering || expressiveEntry || V4MotionInProgress || V4BlinkActive || classicPropHandoff.Active || ClassicFastAction) want = ActiveTickSpan;
             else if (idleSeconds >= AwaySeconds && (baseState == "idle" || baseState == "waiting") && !walking && !throwing && !ballOn && !gameOn)
                 want = AwayTickSpan;
             else if (ShouldSlowIdle(t, baseState))
@@ -569,11 +569,13 @@ namespace FireflyPet
         sealed class PreparedSkin
         {
             internal string Name;
-            internal BitmapSource[,] Frames, Rig, Bridges, Moments;
+            internal BitmapSource[,] Frames, Rig, Bridges, Moments, WorkBridges;
             internal readonly Dictionary<string, Anim> Tracks = new Dictionary<string, Anim>(StringComparer.Ordinal);
             internal bool Jump, Wave, Celebrate, SeatValid, BasicJumpMoves, HeadFollow;
             internal readonly bool[,] BridgeValid = new bool[3, 2];
             internal readonly bool[] MomentValid = new bool[2];
+            internal readonly bool[] WorkBridgeValid = new bool[2];
+            internal readonly Dictionary<BitmapSource, int> WorkBridgeExit = new Dictionary<BitmapSource, int>();
             internal byte[][] Layers;
         }
 
@@ -613,7 +615,11 @@ namespace FireflyPet
             bool builtIn = IsBuiltInSkin(loadedName);
             var main = SliceSheet(bmp, pixels, builtIn, false);
             var next = PrepareMotionRows(loadedName, main, scan);
-            if (builtIn) LoadV4Companions(next, pixels, scan);
+            if (builtIn)
+            {
+                LoadV4Companions(next, pixels, scan);
+                LoadClassicWorkBridges(next, pixels, scan);
+            }
             return next;
         }
 
@@ -623,6 +629,7 @@ namespace FireflyPet
             frames = next.Frames;
             ApplyMotionRows(next);
             ApplyV4Companions(next);
+            ApplyClassicWorkBridges(next);
         }
 
         void ApplyLoadedSpriteSheet(BitmapImage bmp, string loadedName)

@@ -285,6 +285,7 @@ namespace FireflyPet
             actionFrame = actionSheetKey = null;
             sitColumns = -1;
             ResetIdleGlance();
+            ResetClassicWorkBridges();
             if (actionTorso != null) ResetActionLayer();
         }
 
@@ -695,8 +696,14 @@ namespace FireflyPet
             }
             Point c = CursorDip();
             if ((c - lastCursor).Length > 2) { lastCursor = c; lastCursorMove = t; }
+            // Sampling continues while a classic authored action owns the sprite, but do
+            // not turn its invisible head. Otherwise pat/recovery ending could cut straight
+            // to an extreme 90-degree pose; the next visible look starts from the neutral.
+            bool hiddenClassicLook = loadedMotionV3 && !wardrobeV3 && modernHeadFollow &&
+                (overlay.HasValue || classicPropHandoff.Active ||
+                 (actionVisible && !perched && workPose != WorkPose.Rest));
             // 午睡只暂停转头，醒来时仍按光标实际静止时长判断。
-            if (lifeNapping)
+            if (lifeNapping || hiddenClassicLook)
             {
                 ResetCursorLook();
                 return;
