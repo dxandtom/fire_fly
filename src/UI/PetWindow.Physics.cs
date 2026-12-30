@@ -88,11 +88,9 @@ namespace FireflyPet
             if (walking)
             {
                 if (!allowed) { walking = false; dodging = false; SavePos(); return; }
-                // The classic 48-frame gait uses moderate, springy steps. Match its
-                // ordinary stroll displacement without weakening active ball chase or dodge.
-                double speed = !free && cfg.RichMotion && !FocusQuiet && loadedMotionV3 && !wardrobeV3 &&
-                    HasMotion48("run-right") && HasMotion48("run-left") ? 54 : 70;
-                double step = speed * dt / 1000 * Math.Max(scale, 0.6) / 0.7 * (free ? 3.2 : 1);
+                // All outfits use the approved casual gait's ordinary displacement;
+                // active chase or dodge keeps its existing multiplier.
+                double step = 70 * dt / 1000 * Math.Max(scale, 0.6) / 0.7 * (free ? 3.2 : 1);
                 double d = walkTarget - Left;
                 if (!free && HasV4Bridge(0, d > 0 ? 0 : 4) && cfg.RichMotion && !FocusQuiet)
                     step *= Math.Max(0.40, Math.Min(1, Math.Abs(d) / (18 * Math.Max(scale, 0.6))));

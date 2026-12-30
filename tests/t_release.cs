@@ -1612,8 +1612,8 @@ namespace FireflyPet
                 DateTime noon = DateTime.Today.AddHours(12);
                 pet.walking = true; pet.Left = 100; pet.walkTarget = 600;
                 pet.UpdateWander(noon, 1000, "idle");
-                AssertCase(Math.Abs(pet.Left - (skin == Program.DefaultSprite ? 154 : 170)) < .001,
-                    "only classic rich 48-frame ordinary wander is gentler");
+                AssertCase(Math.Abs(pet.Left - 170) < .001,
+                    "all outfits match the approved casual ordinary wander speed");
                 pet.Left = 100; pet.walkTarget = 600; pet.ballOn = true;
                 pet.UpdateWander(noon, 1000, "idle");
                 AssertCase(Math.Abs(pet.Left - 324) < .001, "free ball chase speed remains 70 × 3.2");
