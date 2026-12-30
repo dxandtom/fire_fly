@@ -1600,10 +1600,35 @@ namespace FireflyPet
                     "prop steady entry starts once at authored held anchor");
                 AssertCase(handoff.Select(1, 490, out entered, 14, 15, 30) && handoff.Cell == 14,
                     "new tool reverses current prop at nearest authored exit");
+                // Exercise actual wander physics at one fixed long target, far from stop easing.
+                pet.cfg.Spritesheet = skin;
+                pet.cfg.Wander = true;
+                pet.curLevel = Growth.WanderLevel;
+                DateTime noon = DateTime.Today.AddHours(12);
+                pet.walking = true; pet.Left = 100; pet.walkTarget = 600;
+                pet.UpdateWander(noon, 1000, "idle");
+                AssertCase(Math.Abs(pet.Left - (skin == Program.DefaultSprite ? 146 : 170)) < .001,
+                    "only classic rich 48-frame ordinary wander is gentler");
+                pet.Left = 100; pet.walkTarget = 600; pet.ballOn = true;
+                pet.UpdateWander(noon, 1000, "idle");
+                AssertCase(Math.Abs(pet.Left - 324) < .001, "free ball chase speed remains 70 × 3.2");
+                pet.Left = 100; pet.walkTarget = 600; pet.ballOn = false; pet.dodging = true;
+                pet.UpdateWander(noon, 1000, "idle");
+                AssertCase(Math.Abs(pet.Left - 324) < .001, "physical dodge keeps original speed");
+                pet.dodging = false;
+                pet.focusUntilUtc = DateTime.UtcNow.AddMinutes(1);
+                pet.Left = 100; pet.walkTarget = 600;
+                pet.UpdateWander(noon, 1000, "idle");
+                AssertCase(Math.Abs(pet.Left - 170) < .001, "focus quiet keeps existing ordinary walk speed");
+                pet.focusUntilUtc = DateTime.MinValue;
                 var legacy = PrepareSkin(bitmap, skin, false);
                 pet.ApplyPreparedSkin(legacy);
                 AssertCase(!IsMotion48(pet.ActiveAnimation("jumping")) && pet.modernHeadFollow &&
                     !IsMotion48(pet.ActiveAnimation("idle")), "legacy motion and discrete gaze survive opt-out");
+                pet.Left = 100; pet.walkTarget = 600;
+                pet.UpdateWander(noon, 1000, "idle");
+                AssertCase(Math.Abs(pet.Left - 170) < .001, "legacy fallback keeps ordinary walk speed");
+                pet.walking = false;
             }
             finally { pet.Close(); Program.AppDir = savedApp; }
         }
@@ -2749,6 +2774,70 @@ namespace FireflyPet
             AssertCase(acknowledgments == 1, "retry success acknowledges once");
         }
 
+        void CheckAtmosphere()
+        {
+            ShowInTaskbar = ShowActivated = false;
+            Left = Top = -10000;
+            Show();
+            try
+            {
+                AssertCase(new Config().AtmosphereEffects, "old/default config has subtle atmosphere enabled");
+                var host = (Grid)atmosphereLayer.Parent;
+                var body = (Grid)actionTorso.Parent;
+                AssertCase(host.Children.IndexOf(atmosphereLayer) < host.Children.IndexOf(body) &&
+                    !atmosphereLayer.IsHitTestVisible && atmosphereLayer.Background == null &&
+                    atmosphereLayer.Children.Count == 6 && atmosphereLayer.Opacity == 1,
+                    "transparent noninteractive scenery behind character, six pooled shapes");
+                cfg.RichMotion = cfg.AtmosphereEffects = true;
+                double strength;
+                AssertCase(ChooseAtmosphere(0, "running", out strength) == AtmosphereKind.Off,
+                    "passive running permission check does not display approval");
+                AssertCase(ChooseAtmosphere(0, "waiting", out strength) == AtmosphereKind.Approval,
+                    "real waiting shows explicit subtle approval cue");
+                actionVisible = true;
+                workPose = WorkPose.Think;
+                AssertCase(ChooseAtmosphere(0, "running", out strength) == AtmosphereKind.Focus,
+                    "actual thinking shows focus cue");
+                workPose = resultPose = WorkPose.Celebrate;
+                resultSince = 0; celebrationDurationMs = 1400;
+                AssertCase(ChooseAtmosphere(325, "idle", out strength) == AtmosphereKind.Success && strength > .99,
+                    "success scenery peaks at authored jump midpoint");
+                AssertCase(ChooseAtmosphere(651, "idle", out strength) == AtmosphereKind.Off,
+                    "no lingering second gesture or background after standing hop");
+                AssertCase(ChooseAtmosphere(325, "waiting", out strength) == AtmosphereKind.Approval,
+                    "genuine approval takes priority over stale success scenery");
+                resultPose = WorkPose.Rest; actionVisible = false;
+                curAnim = "rest"; lifeNapping = true;
+                AssertCase(ChooseAtmosphere(1000, "idle", out strength) == AtmosphereKind.Dream,
+                    "quiet sleeping pose selected separately");
+                lifeNapping = false;
+                curAnim = "idle"; dragging = true;
+                AssertCase(ChooseAtmosphere(1000, "waiting", out strength) == AtmosphereKind.Off,
+                    "no scenery during physical drag");
+                dragging = false;
+                cfg.AtmosphereEffects = false;
+                UpdateAtmosphere(2000, "waiting");
+                AssertCase(atmosphereLayer.Visibility == Visibility.Hidden, "toggle suppresses background only");
+                cfg.AtmosphereEffects = true;
+                focusUntilUtc = DateTime.UtcNow.AddMinutes(1);
+                AssertCase(ChooseAtmosphere(2000, "waiting", out strength) == AtmosphereKind.Off,
+                    "focus mode suppresses purely decorative approval ambience");
+                focusUntilUtc = DateTime.MinValue;
+                var original = atmosphereLayer.Children.Cast<UIElement>().ToArray();
+                for (int i = 0; i < 240; i++)
+                    RenderAtmosphere((AtmosphereKind)(1+i%6), i*20, .85);
+                AssertCase(atmosphereLayer.Children.Cast<UIElement>().SequenceEqual(original) &&
+                    atmosphereLayer.Children.Cast<System.Windows.Shapes.Shape>().All(e => e.Opacity == 1 &&
+                        (e.Fill == null || e.Fill.IsFrozen) && (e.Stroke == null || e.Stroke.IsFrozen)),
+                    "repeated updates allocate no new shapes or mutable brushes and never alpha-blend element opacity");
+                ApplyScale(1.25, false);
+                AssertCase(Math.Abs(atmosphereUnits.Matrix.M11 - spriteW/CellW) < .0001 &&
+                    Math.Abs(atmosphereUnits.Matrix.OffsetY + spriteH/2) < .0001,
+                    "atmosphere remains native-space registered on size change");
+            }
+            finally { Close(); }
+        }
+
         [STAThread]
         public static int Main(string[] args)
         {
@@ -2767,6 +2856,7 @@ namespace FireflyPet
                     }
                 }
                 CheckMotionRelease(temp);
+                new PetWindow(temp).CheckAtmosphere();
                 var w = new PetWindow(temp);
                 w.CheckRelease();
                 new PetWindow(temp).CheckLateEvents();

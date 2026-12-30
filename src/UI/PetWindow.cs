@@ -794,6 +794,7 @@ namespace FireflyPet
             fx = new Canvas { IsHitTestVisible = false };
             nightGlow = new Ellipse { IsHitTestVisible = false, Visibility = Visibility.Collapsed, Fill = NightSteps[0] };
             spriteHost.Children.Add(nightGlow);
+            BuildAtmosphereLayer(spriteHost);
             spriteHost.Children.Add(sprite);
             spriteHost.Children.Add(fx);
             BuildActionLayer(spriteHost);
@@ -898,6 +899,7 @@ namespace FireflyPet
             sprite.Width = spriteW; sprite.Height = spriteH;
             fx.Width = spriteW; fx.Height = spriteH;
             nightGlow.Width = spriteW * 1.05; nightGlow.Height = spriteH * 0.85;
+            UpdateAtmosphereScale();
             bubbleWrap.Margin = new Thickness(0, 0, 0, -spriteH * 0.06);
             Width = w; Height = h;
             if (keepFeet && !double.IsNaN(oldW))
@@ -1235,6 +1237,14 @@ namespace FireflyPet
             var motion = new MenuItem { Header = "丰富动作（工作道具、坐姿与庆祝）", IsCheckable = true, IsChecked = cfg.RichMotion };
             motion.Click += (s, e) => { cfg.RichMotion = motion.IsChecked; WakeFrameRate(); SaveConfig(); };
             appearance.Items.Add(motion);
+            var atmosphere = new MenuItem { Header = "动作氛围（角色背后微光）", IsCheckable = true, IsChecked = cfg.AtmosphereEffects };
+            atmosphere.Click += (s, e) =>
+            {
+                cfg.AtmosphereEffects = atmosphere.IsChecked;
+                UpdateAtmosphere(clock.Elapsed.TotalMilliseconds, BaseState());
+                SaveConfig();
+            };
+            appearance.Items.Add(atmosphere);
             appearance.Items.Add(BuildLifeMenu());
 
             skinMenu = new MenuItem { Header = "外观 / 皮肤" };
@@ -1430,6 +1440,7 @@ namespace FireflyPet
                 Advance(0);
             }
             else Advance(dt);
+            UpdateAtmosphere(now, baseState);
 
             // 气泡（悬停暂停倒计时，到期自动推进重要气泡短队列）
             if (IsVisible && bubbleHover && (!bubbleWrap.IsVisible || !bubble.IsMouseOver))

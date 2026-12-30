@@ -15,6 +15,9 @@ if (Test-Path (Join-Path $testsDir 't_integrations.js')) {
 if (Test-Path (Join-Path $testsDir 't_hook.py')) {
   [void]$suites.Add(@{ Name = 't_hook.py'; Cmd = 'python'; Args = @((Join-Path $testsDir 't_hook.py')) })
 }
+if (Test-Path (Join-Path $testsDir 't_motion48_assets.py')) {
+  [void]$suites.Add(@{ Name = 't_motion48_assets.py'; Cmd = 'python'; Args = @((Join-Path $testsDir 't_motion48_assets.py')) })
+}
 $psTests = Get-ChildItem $testsDir -Filter 't_*.ps1' | Sort-Object Name
 foreach ($f in $psTests) {
   [void]$suites.Add(@{ Name = $f.Name; Cmd = 'powershell'; Args = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $f.FullName, '-Exe', $Exe) })

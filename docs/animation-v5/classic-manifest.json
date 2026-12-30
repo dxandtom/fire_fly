@@ -108,19 +108,19 @@
     },
     "run-right": {
       "unique_pbgra": 48,
-      "exact_key_frame_count": 12,
-      "inbetween_frames": 36,
-      "input_key_count": 12,
-      "newly_authored_key_count": 0,
-      "source": "Prior direction-specific 12 running keys with complete cycle"
+      "exact_key_frame_count": 8,
+      "inbetween_frames": 40,
+      "input_key_count": 8,
+      "newly_authored_key_count": 8,
+      "source": "Original upright gentle two-step gait, restrained arm swing and hair lag; motion-compensated loop"
     },
     "run-left": {
       "unique_pbgra": 48,
-      "exact_key_frame_count": 12,
-      "inbetween_frames": 36,
-      "input_key_count": 12,
-      "newly_authored_key_count": 0,
-      "source": "Prior direction-specific 12 running keys with complete cycle"
+      "exact_key_frame_count": 8,
+      "inbetween_frames": 40,
+      "input_key_count": 8,
+      "newly_authored_key_count": 8,
+      "source": "Original upright gentle two-step gait, restrained arm swing and hair lag; motion-compensated loop"
     }
   },
   "track_order": [

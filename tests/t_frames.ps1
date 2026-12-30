@@ -18,7 +18,8 @@ $pw = $asm.GetType('FireflyPet.PetWindow')
 $w = [Activator]::CreateInstance($pw, $I, $null, @($false), $null)
 $fr = $pw.GetField('frames', $I).GetValue($w)
 $cfg = $pw.GetField('cfg', $I).GetValue($w)
-$expectedRows = 48
+$baseRows = 48
+$expectedRows = 162 # 48 base + 6 companion groups x 18 + 6 reverse-wake references
 $expectedCols = 8
 if ($cfg.Spritesheet -cne 'firefly-classic.png' -or $fr.GetLength(0) -ne $expectedRows -or $fr.GetLength(1) -ne $expectedCols) {
   throw "默认皮肤应为 $expectedRows 行 × $expectedCols 列的经典动作"
@@ -27,14 +28,14 @@ $sheet = [IO.Path]::Combine([IO.Path]::GetDirectoryName($Exe), 'assets', $cfg.Sp
 $bmp = New-Object System.Windows.Media.Imaging.BitmapImage
 $bmp.BeginInit(); $bmp.CacheOption = 'OnLoad'; $bmp.UriSource = New-Object Uri($sheet); $bmp.EndInit(); $bmp.Freeze()
 $cw = 192; $ch = 208; $stride = $cw * 4
-if ($bmp.PixelWidth -ne ($expectedCols * $cw) -or $bmp.PixelHeight -ne ($expectedRows * $ch)) { throw '经典主图尺寸不符' }
+if ($bmp.PixelWidth -ne ($expectedCols * $cw) -or $bmp.PixelHeight -ne ($baseRows * $ch)) { throw '经典主图尺寸不符' }
 $reference = New-Object System.Windows.Media.Imaging.FormatConvertedBitmap($bmp, [System.Windows.Media.PixelFormats]::Pbgra32, $null, 0)
 $reference.Freeze()
 $a = New-Object byte[] ($stride * $ch); $b = New-Object byte[] ($stride * $ch)
 $empty = New-Object byte[] ($stride * $ch)
 $blankV3 = $null; $reused = 0
 $bad = 0; $crop = 0; $n = 0
-for ($r = 0; $r -lt $fr.GetLength(0); $r++) { for ($c = 0; $c -lt $fr.GetLength(1); $c++) {
+for ($r = 0; $r -lt $baseRows; $r++) { for ($c = 0; $c -lt $fr.GetLength(1); $c++) {
   $f = $fr.GetValue($r, $c); $n++
   if ($f -is [System.Windows.Media.Imaging.CroppedBitmap]) { $crop++ }
   if ($null -eq $f -or -not $f.IsFrozen -or $f.PixelWidth -ne $cw -or $f.PixelHeight -ne $ch -or
@@ -51,6 +52,35 @@ for ($r = 0; $r -lt $fr.GetLength(0); $r++) { for ($c = 0; $c -lt $fr.GetLength(
     else { $bad++ }
   }
 } }
+# 每个独立 Motion48 伴随图的真帧，用其自己的 PNG 精确裁剪对比。保持旧底图 48 行的完整检查。
+$assets = [IO.Path]::GetDirectoryName($sheet)
+for ($g = 0; $g -lt 6; $g++) {
+  $suffix = if ($g -eq 5) { 'extra' } else { "$g" }
+  $companion = Join-Path $assets "firefly-classic-motion48-$suffix.png"
+  $cb = New-Object System.Windows.Media.Imaging.BitmapImage
+  $cb.BeginInit(); $cb.CacheOption = 'OnLoad'; $cb.UriSource = New-Object Uri($companion); $cb.EndInit(); $cb.Freeze()
+  if ($cb.PixelWidth -ne ($expectedCols * $cw) -or $cb.PixelHeight -ne (18 * $ch)) { throw "伴随图尺寸不符：$companion" }
+  $cref = New-Object System.Windows.Media.Imaging.FormatConvertedBitmap($cb, [System.Windows.Media.PixelFormats]::Pbgra32, $null, 0)
+  $cref.Freeze()
+  for ($r = 0; $r -lt 18; $r++) { for ($c = 0; $c -lt $expectedCols; $c++) {
+    $f = $fr.GetValue(($baseRows + 18 * $g + $r), $c); $n++
+    if ($f -is [System.Windows.Media.Imaging.CroppedBitmap]) { $crop++ }
+    if ($null -eq $f -or -not $f.IsFrozen -or $f.PixelWidth -ne $cw -or $f.PixelHeight -ne $ch -or
+        $f.Format -ne [System.Windows.Media.PixelFormats]::Pbgra32) { $bad++; continue }
+    $rect = New-Object System.Windows.Int32Rect(($c * $cw), ($r * $ch), $cw, $ch)
+    $cref.CopyPixels($rect, $a, $stride, 0); $f.CopyPixels($b, $stride, 0)
+    if (-not [System.Linq.Enumerable]::SequenceEqual([byte[]]$a, [byte[]]$b) -or
+        [Math]::Abs($f.DpiX - 96) -gt 0.001 -or [Math]::Abs($f.DpiY - 96) -gt 0.001) { $bad++ }
+  } }
+}
+# 唤醒是原休息 48 格的反向引用，不应为第二套像素或重复分配的位图。
+for ($i = 0; $i -lt 48; $i++) {
+  $r = [int][Math]::Floor($i / 8); $c = $i % 8
+  $j = 47 - $i; $rr = [int][Math]::Floor($j / 8); $cc = $j % 8
+  $f = $fr.GetValue(($baseRows + 6 * 18 + $r), $c); $n++
+  $rest = $fr.GetValue(($baseRows + 2 * 18 + 2 * 6 + $rr), $cc)
+  if ($null -eq $f -or -not $f.IsFrozen -or -not [object]::ReferenceEquals($rest, $f)) { $bad++ }
+}
 "帧数 $n，复用空帧 $reused，仍是 CroppedBitmap 的 $crop，位图或像素/DPI 异常 $bad"
 
 # 透明窗口里元素的 Opacity 介于 0 和 1 之间会让每次重绘漏内存：气泡淡入到一半、飞出萤火时检查整棵界面树

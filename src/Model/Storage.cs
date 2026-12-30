@@ -820,6 +820,7 @@ namespace FireflyPet
         public bool Perch { get; set; }            // Lv.15：坐在当前窗口的顶边上
         public bool Festive { get; set; }          // 节日特效
         public bool RichMotion { get; set; }
+        public bool AtmosphereEffects { get; set; } // 角色后方的轻量透明动作背景
         public bool LifeEnabled { get; set; }
         public bool PatHearts { get; set; }       // 摸头爱心，旧配置未设置时也默认关闭
         public string Outfit { get; set; }
@@ -838,7 +839,7 @@ namespace FireflyPet
             Scale = 0.7; AutoStart = true; FollowClaude = true; Bubbles = "all"; LookAtCursor = true; HideInFullscreen = true; SystemNotify = true; BreakReminder = true; Festive = true;
             Spritesheet = Program.DefaultSprite; PetName = "流萤"; CtxBar = true; ExtraApps = new List<string>();
             ContextWindow = 0; BreakMinutes = 50; StuckMinutes = 10;
-            RichMotion = true; LifeEnabled = true; Outfit = "auto"; Weather = "auto";
+            RichMotion = true; AtmosphereEffects = true; LifeEnabled = true; Outfit = "auto"; Weather = "auto";
         }
 
         static string StripControls(string s)
