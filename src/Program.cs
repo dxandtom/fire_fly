@@ -398,6 +398,8 @@ namespace FireflyPet
                             if (!synced.SetEquals(prior))
                             {
                                 byte[] bytes = Encoding.ASCII.GetBytes(string.Join("\n", synced));
+                                // Never publish an inventory that the next sync cannot read.
+                                if (bytes.Length > SpriteRecordsByteLimit) throw new IOException("内置素材清单过大");
                                 CheckedFile.WritePrivate(records, f => f.Write(bytes, 0, bytes.Length), true);
                             }
                             if (!NeedsRetiredSprites(petMutex) && !NeedsRetiredSprites(watchMutex))
@@ -435,13 +437,15 @@ namespace FireflyPet
 
         // 只记录本次同步成功的内置文件及内容摘要。跨进程接管时不从记录中取路径。
         const string SpriteRecords = "FireflyPet.sprites";
+        // V7's 33 built-in sprites already require about 2.4 KiB; keep bounded headroom.
+        const int SpriteRecordsByteLimit = 16 * 1024;
 
         static HashSet<string> ReadSpriteRecords(string path)
         {
             if (!CheckedFile.ExistingRegular(path)) return new HashSet<string>();
             using (var file = CheckedFile.OpenForRead(path))
             {
-                byte[] data = CheckedFile.ReadBounded(file, 2048);
+                byte[] data = CheckedFile.ReadBounded(file, SpriteRecordsByteLimit);
                 if (data == null) throw new IOException("内置素材清单过大");
                 return new HashSet<string>(Encoding.ASCII.GetString(data).Split('\n'));
             }
