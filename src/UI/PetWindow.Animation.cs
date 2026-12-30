@@ -128,11 +128,14 @@ namespace FireflyPet
 
         static int[] LightJumpTiming(int count)
         {
-            // Authored anticipation / flight / landing. No deep crouch hold and no repeated
-            // body transform; real short poses occupy ~35–50 ms, final neutral settles.
+            // Let the acting read: quick spring and descent, a short delighted
+            // peak (raised hands / closed-eye smile), then time for bashful
+            // hair/cap touch and a relaxed recovery. No deep crouch hold.
+            // At 20ms dispatch, short 32–45ms poses remain visible; expressions
+            // are deliberately held rather than slowing every in-between.
             return count == 24 ?
-                new[] { 44, 34, 34, 34, 34, 34, 34, 34, 36, 36, 36, 38, 38, 36, 36, 34, 34, 34, 36, 38, 38, 40, 42, 68 } :
-                new[] { 48, 38, 38, 35, 34, 34, 38, 39, 39, 34, 35, 39, 48, 42, 45, 68 };
+                new[] { 42, 34, 38, 38, 42, 32, 32, 34, 35, 40, 72, 58, 58, 36, 33, 34, 42, 62, 75, 75, 62, 57, 55, 46 } :
+                new[] { 42, 40, 48, 45, 34, 36, 42, 105, 40, 36, 44, 100, 115, 67, 75, 52 };
         }
 
         static int VisibleBottom(byte[] pixels)

@@ -49,7 +49,9 @@ namespace FireflyPet
             return jump != null ? jump.TotalMs : motionV2Jump ? MotionJumpMs : wardrobeV3 ? 0 : 650;
         }
 
-        const int LightCelebrateHoldMs = 420, LightResultMergeMs = 2700;
+        // The authored reaction already contains a smile and settling movement.
+        // Keep only a short handoff at its exact neutral, not a dead 420ms pause.
+        const int LightCelebrateHoldMs = 100, LightResultMergeMs = 2700;
         double ActiveCelebrationMs()
         {
             // New single-hop celebration already returns to the exact neutral. Do not
@@ -92,6 +94,18 @@ namespace FireflyPet
             if (motionV2Celebrate) return MotionCelebrateRow * 8 + FrameColumnAt(MotionCelebrateAnim, waveAge);
             return greeting != null ? FrameCellAt(greeting, waveAge) :
                 motionV2Wave ? MotionWaveRow * 8 + FrameColumnAt(MotionWaveAnim, waveAge) : CelebrationCell(650 + waveAge, false);
+        }
+
+        static double LightCelebrationProgress(double jumpAge, Anim jump)
+        {
+            // Synchronize the existing subtle sparkle with the face/hand acting
+            // at the authored apex, not with a preceding prop or idea-exit pose.
+            int peakIndex = jump.Dur.Length == 24 ? 10 : 7;
+            double peak = TrackRangeMs(jump, 0, peakIndex - 1) + jump.Dur[peakIndex] * 0.5;
+            double finish = jump.TotalMs + LightCelebrateHoldMs;
+            jumpAge = Math.Max(0, Math.Min(finish, jumpAge));
+            return jumpAge <= peak ? 0.5 * jumpAge / peak :
+                0.5 + 0.5 * (jumpAge - peak) / (finish - peak);
         }
 
         static double SmoothUnit(double p)
@@ -772,6 +786,8 @@ namespace FireflyPet
                     // 新图集已经画出起跳、落地、衣摆和发丝的 Follow-through，不再二次拉伸整个人。
                     bool legacyJump = !wardrobeV3 && !motionV2Jump && !HasV3Track("jump");
                     double jumpAge = age - ThinkExitMs();
+                    Anim light = lightweightJump && !sitting ? V3Track("jump") : null;
+                    if (light != null) p = LightCelebrationProgress(jumpAge, light);
                     double settle = sitting || !legacyJump ? 0 : LandingAccent(jumpAge);
                     if (!sitting && legacyJump && jumpAge >= 0 && loadedMotionV2)
                         lift = CelebrationLift(jumpAge);

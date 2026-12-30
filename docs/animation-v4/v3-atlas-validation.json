@@ -42,9 +42,9 @@
         "run-left": 12
       },
       "wardrobe_fallback_own_pixels_only": false,
-      "png_bytes": 10630856,
+      "png_bytes": 10756069,
       "filtered_bytes": 61351680,
-      "sha256": "561e5fe86197d44f6bb8e34a883661e283cf6fb5df7ac6c074bd002a7f831580",
+      "sha256": "9be04cf59638533fbd6d1708b7aa6f227735f77966a2a8f43136a420531cc980",
       "idle_update_note": "Earlier 8 authored idle poses and 16 articulated cursor head directions remain RGBA pixel-identical. The classic polish is anchored to this accepted neutral; stationary work leg pixels are identical from y=153.",
       "head_follow": {
         "new_articulated_head_poses": 16,
@@ -445,32 +445,32 @@
         "unique_pose_bitmaps": 23,
         "original_jump_v3_cells": 16,
         "exact_neutral_endpoints": true,
-        "max_ground_clearance_native_px": 15,
+        "max_ground_clearance_native_px": 24,
         "old_max_ground_clearance_native_px": 52,
         "ground_clearance_sequence_px": [
           0,
           0,
+          -1,
+          -1,
+          0,
           1,
-          1,
-          1,
-          3,
-          4,
-          8,
-          10,
-          13,
-          15,
-          15,
-          12,
+          5,
           9,
-          6,
+          14,
+          21,
+          24,
+          17,
+          10,
           4,
-          1,
-          1,
-          1,
-          1,
-          1,
-          1,
-          1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          0,
+          0,
+          -1,
+          -1,
           0
         ],
         "changed_cells_zero_based": {
@@ -549,6 +549,104 @@
           "jump": 22
         },
         "freshly_drawn_poses": 22
+      },
+      "expressive_revision": {
+        "base_commit": "eba8d953a6211b4e1e2c14673931fdcec8f6c140",
+        "changed_cells_zero_based": {
+          "4": [
+            1,
+            2,
+            3
+          ],
+          "12": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6
+          ],
+          "39": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "40": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6
+          ],
+          "45": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "46": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "47": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6
+          ]
+        },
+        "changed_cell_count": 45,
+        "active_jump_frames": 24,
+        "unique_bitmaps": 23,
+        "previous_light_hop_lift_px": 15,
+        "current_max_lift_px": 24,
+        "ground_clearance_sequence_px": [
+          0,
+          0,
+          -1,
+          -1,
+          0,
+          1,
+          5,
+          9,
+          14,
+          21,
+          24,
+          17,
+          10,
+          4,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          0,
+          0,
+          -1,
+          -1,
+          0
+        ],
+        "exact_neutral_endpoints": true,
+        "new_authored_jump_intermediates": 22,
+        "restored_old_key_poses": 0
       }
     },
     "military": {
@@ -572,9 +670,9 @@
       },
       "wardrobe_fallback_own_pixels_only": true,
       "unchanged_v2_base_cells": 0,
-      "png_bytes": 5659955,
+      "png_bytes": 5930721,
       "filtered_bytes": 56239040,
-      "sha256": "13448724099400d5ed28edeebecea829822e0184f0d7b1a3add522a473dacf16",
+      "sha256": "2beb39cc6072689bca922a5ddb6e4506618eec2c50092d179590847a16530a2f",
       "pat_update_note": "8 new genuine outfit-specific petting poses on row29; original real jump track unchanged.",
       "head_follow": {
         "new_articulated_head_poses": 16,
@@ -714,20 +812,20 @@
         "unique_pose_bitmaps": 15,
         "original_jump_v3_cells": 8,
         "exact_neutral_endpoints": true,
-        "max_ground_clearance_native_px": 13,
+        "max_ground_clearance_native_px": 25,
         "old_max_ground_clearance_native_px": 57,
         "ground_clearance_sequence_px": [
           0,
           0,
           0,
-          1,
-          3,
-          7,
-          10,
-          13,
+          0,
+          5,
           12,
-          9,
-          4,
+          20,
+          25,
+          18,
+          7,
+          0,
           0,
           0,
           0,
@@ -864,6 +962,126 @@
             ]
           }
         }
+      },
+      "expressive_revision": {
+        "base_commit": "eba8d953a6211b4e1e2c14673931fdcec8f6c140",
+        "changed_cells_zero_based": {
+          "4": [
+            1,
+            2,
+            3
+          ],
+          "7": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "19": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "20": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "21": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "22": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "29": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "30": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6
+          ],
+          "39": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "40": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6
+          ]
+        },
+        "changed_cell_count": 63,
+        "active_jump_frames": 16,
+        "unique_bitmaps": 15,
+        "previous_light_hop_lift_px": 13,
+        "current_max_lift_px": 25,
+        "ground_clearance_sequence_px": [
+          0,
+          0,
+          0,
+          0,
+          5,
+          12,
+          20,
+          25,
+          18,
+          7,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "exact_neutral_endpoints": true,
+        "new_authored_jump_intermediates": 14,
+        "restored_old_key_poses": 0,
+        "whole_body_registration_without_lower_body_blending": {
+          "read": 12,
+          "type": 16,
+          "pat": 16,
+          "base_row7_from_fixed_type": true
+        }
       }
     },
     "casual": {
@@ -889,9 +1107,9 @@
       },
       "wardrobe_fallback_own_pixels_only": true,
       "unchanged_v2_base_cells": 0,
-      "png_bytes": 7498612,
+      "png_bytes": 7530986,
       "filtered_bytes": 56239040,
-      "sha256": "15ae6c9328e1c6750814d47994d628a518cf244a29a9f95c301a29e822699924",
+      "sha256": "4c1237c773a59e77457d6a38f276970d4559f825dc5000456b9de6d6f184ddff",
       "pat_update_note": "8 new genuine outfit-specific petting poses on row29; legacy jump row4 cols0–4 derives 5 actual hop frames from same strip, no added dedicated jump track.",
       "head_follow": {
         "new_articulated_head_poses": 16,
@@ -1031,21 +1249,21 @@
         "unique_pose_bitmaps": 15,
         "original_jump_v3_cells": 0,
         "exact_neutral_endpoints": true,
-        "max_ground_clearance_native_px": 11,
+        "max_ground_clearance_native_px": 25,
         "old_max_ground_clearance_native_px": null,
         "ground_clearance_sequence_px": [
           0,
           0,
           0,
-          0,
+          1,
           3,
-          6,
-          9,
-          11,
           10,
-          8,
-          5,
+          19,
+          25,
+          19,
+          10,
           2,
+          0,
           0,
           0,
           0,
@@ -1054,9 +1272,6 @@
         "changed_cells_zero_based": {
           "4": [
             0,
-            1,
-            2,
-            3,
             4
           ],
           "6": [
@@ -1155,12 +1370,12 @@
           15
         ],
         "freshly_drawn_poses_by_track": {
-          "jump": 14,
+          "jump": 8,
           "pat": 14,
           "read": 15,
           "approval": 16
         },
-        "freshly_drawn_poses": 59,
+        "freshly_drawn_poses": 53,
         "work_entry": {
           "read": {
             "entry": [
@@ -1183,6 +1398,68 @@
             ]
           }
         }
+      },
+      "expressive_revision": {
+        "base_commit": "eba8d953a6211b4e1e2c14673931fdcec8f6c140",
+        "changed_cells_zero_based": {
+          "4": [
+            1,
+            2,
+            3
+          ],
+          "39": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "40": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6
+          ]
+        },
+        "changed_cell_count": 17,
+        "active_jump_frames": 16,
+        "unique_bitmaps": 15,
+        "previous_light_hop_lift_px": 11,
+        "current_max_lift_px": 25,
+        "ground_clearance_sequence_px": [
+          0,
+          0,
+          0,
+          1,
+          3,
+          10,
+          19,
+          25,
+          19,
+          10,
+          2,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "exact_neutral_endpoints": true,
+        "new_authored_jump_intermediates": 8,
+        "restored_old_key_poses": 6,
+        "old_approved_key_pose_indices": [
+          1,
+          3,
+          7,
+          11,
+          12,
+          14
+        ]
       }
     }
   }

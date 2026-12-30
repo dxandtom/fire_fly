@@ -1053,8 +1053,19 @@ namespace FireflyPet
             int expectedCount = skin == Program.DefaultSprite ? 24 : 16;
             Anim jump = V3Track("jump");
             AssertCase(lightweightJump && jump != null && jump.Dur.Length == expectedCount &&
-                jump.Dur.Min() > DenseMotionTickMs && jump.TotalMs < 1000,
-                "real bundled light hop has exact authored cells with dense timing: " + skin);
+                jump.Dur.Min() > DenseMotionTickMs &&
+                (expectedCount == 24 ? jump.TotalMs >= 1000 && jump.TotalMs <= 1150 :
+                    jump.TotalMs >= 850 && jump.TotalMs <= 950),
+                "real bundled expressive hop has authored poses with dense movement and relaxed acting cadence: " + skin);
+            int peakIndex = expectedCount == 24 ? 10 : 7;
+            double peak = TrackRangeMs(jump, 0, peakIndex - 1) + jump.Dur[peakIndex] * 0.5;
+            AssertCase(jump.Dur[peakIndex] > jump.Dur[4] &&
+                jump.Dur[expectedCount == 24 ? 18 : 12] > jump.Dur[4] &&
+                jump.Dur[expectedCount-1] + LightCelebrateHoldMs <= 180 &&
+                LightCelebrationProgress(0, jump) == 0 &&
+                LightCelebrationProgress(peak, jump) == 0.5 &&
+                LightCelebrationProgress(jump.TotalMs + LightCelebrateHoldMs, jump) == 1,
+                "delight and post-landing expression are readable, sparkle peaks there, no dead neutral pause: " + skin);
             var scan = new byte[CellW * 4];
             var p = new byte[CellW * CellH * 4];
             var q = new byte[p.Length];
@@ -1105,6 +1116,28 @@ namespace FireflyPet
             resultSince = -2200;
             ActionResult(false);
             AssertCase(resultSince == -2200, "shorter gentle clip preserves duplicate-result merge window: " + skin);
+            ResetMotionResult(); curAnim = "idle"; lastTickMs = 0;
+            frameIdx = 0; curFrameDur = frameElapsed = 0;
+            // Hover is a real entry point too, not the work-result code path.
+            DateTime previousHover = hoverCooldown;
+            hoverCooldown = DateTime.MinValue;
+            OnEnter(null, null);
+            AssertCase(overlay.HasValue && overlay.Value.Key == "jumping" && jumpPreparation == "pat",
+                "real hover selects expressive authored jump before optional click: " + skin);
+            visited.Clear();
+            for (int age = 0; age < jump.TotalMs; age += DenseMotionTickMs)
+            {
+                TickAt(age, noon);
+                int i = FrameStepAt(jump, age);
+                visited.Add(i);
+                AssertCase(curAnim == "jumping" && sprite.Source == frames[jump.RowAt(i), jump.Column(i)] &&
+                    actionBody.Matrix.IsIdentity && tickTimer.Interval == DenseMotionTickSpan && !squashOn,
+                    "hover renderer retains each actual acting and jump cell " + skin + "/" + i);
+            }
+            AssertCase(visited.Count == expectedCount, "hover shows all authored frames at dense cadence: " + skin);
+            TickAt(jump.TotalMs, noon);
+            AssertCase(!overlay.HasValue && curAnim != "jumping", "hover completes one jump, no replay at neutral: " + skin);
+            hoverCooldown = previousHover;
             ResetMotionResult(); curAnim = "idle"; lastTickMs = 0;
         }
 
