@@ -88,10 +88,10 @@ namespace FireflyPet
             if (walking)
             {
                 if (!allowed) { walking = false; dodging = false; SavePos(); return; }
-                // The classic 48-frame gait uses shorter, upright steps. Match its
+                // The classic 48-frame gait uses moderate, springy steps. Match its
                 // ordinary stroll displacement without weakening active ball chase or dodge.
                 double speed = !free && cfg.RichMotion && !FocusQuiet && loadedMotionV3 && !wardrobeV3 &&
-                    HasMotion48("run-right") && HasMotion48("run-left") ? 46 : 70;
+                    HasMotion48("run-right") && HasMotion48("run-left") ? 54 : 70;
                 double step = speed * dt / 1000 * Math.Max(scale, 0.6) / 0.7 * (free ? 3.2 : 1);
                 double d = walkTarget - Left;
                 if (!free && HasV4Bridge(0, d > 0 ? 0 : 4) && cfg.RichMotion && !FocusQuiet)
@@ -114,6 +114,7 @@ namespace FireflyPet
 
         void OnDown(object sender, MouseButtonEventArgs e)
         {
+            CancelIdleLifeEgg();
             WakeFrameRate();
             pressed = true; dragging = false;
             dragTrail.Clear(); throwing = false; throwGrounded = false;
@@ -179,6 +180,7 @@ namespace FireflyPet
 
         void OnEnter(object sender, MouseEventArgs e)
         {
+            CancelIdleLifeEgg();
             WakeFrameRate();
             if (pressed || DateTime.Now < hoverCooldown) return;
             hoverCooldown = DateTime.Now.AddSeconds(6);
@@ -239,6 +241,7 @@ namespace FireflyPet
             string b = BaseState();
             if (b == "review" || b == "waiting")
             {
+                CancelLife48Eggs();
                 FocusPendingSession(b);
                 return;
             }
@@ -250,12 +253,15 @@ namespace FireflyPet
                 return;
             }
             if (RewardsPaused() || CheckPoke()) return;
+            CancelIdleLifeEgg();
+            double now = clock.Elapsed.TotalMilliseconds;
+            bool eligibleIdleHop = CanIdleClickPerformance(now, b);
             stats.Pats++;
             OnBondPat();
             bool lastReward = stats.TodayPats == Growth.PatsPerDay - 1;
             if (stats.TodayPats < Growth.PatsPerDay) { stats.TodayPats++; GainXp(Growth.XpPat, true); }
             MarkStatsDirty();
-            if (!OptionalOverlay("pat"))
+            if (!TryIdleClickMotion(now, b, eligibleIdleHop) && !OptionalOverlay("pat"))
             {
                 // The newer low-hop poses already draw knee softness and rebound.
                 if (!lightweightJump) TriggerSquash(1.12, 0.88, 200);

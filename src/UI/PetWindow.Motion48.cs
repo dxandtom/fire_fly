@@ -36,6 +36,9 @@ namespace FireflyPet
                     case "approval": d[i] = i < 32 ? 35 : 160; break;
                     case "rest": d[i] = i < 32 ? 38 : 120; break;
                     case "jump": d[i] = 24; break;
+                    case "sam": d[i] = i >= 18 && i < 31 ? 72 : 52; break; // 2.756s
+                    case "snack": d[i] = i >= 18 && i < 30 ? 70 : 45; break; // 2.460s
+                    case "rehearse": d[i] = 54; break; // 2.592s
                     default: d[i] = 34; break;
                 }
             }
@@ -52,7 +55,7 @@ namespace FireflyPet
             neutral.CopyPixels(baseline, CellW * 4, 0);
             bool startsNeutral = key != "run-right" && key != "run-left" && !Motion48ExtraTracks.Contains(key);
             bool endsNeutral = key == "jump" || key == "wave" || key == "pat" || key == "play" ||
-                key == "subagent" || key == "fail" || key == "celebrate";
+                key == "subagent" || key == "fail" || key == "celebrate" || IsLife48Egg(key);
             var hashes = new HashSet<string>(StringComparer.Ordinal);
             int ground = key == "jump" ? VisibleBottom(baseline) : -1;
             bool airborne = false;
@@ -113,6 +116,41 @@ namespace FireflyPet
                             expanded[wake+i/8, i%8] = sheet[src+(47-i)/8, (47-i)%8];
                         next.Tracks["wake"] = new Anim(wake, true, Enumerable.Repeat(32, Motion48Count).ToArray());
                     }
+                    any = true;
+                }
+            }
+            if (any) next.Frames = expanded;
+        }
+
+        // The life clips are separately optional; a rejected SAM must not disable
+        // snack/rehearse or any V5 movement. Retain only the selected outfit.
+        static void LoadLife48Companions(PreparedSkin next, byte[] pixels, byte[] scan)
+        {
+            var original = next.Frames;
+            if (original == null || original.GetLength(1) != 8) return;
+            Anim idle;
+            BitmapSource neutral = next.Tracks.TryGetValue("idle", out idle) ?
+                original[idle.RowAt(0), idle.Column(0)] : original[0,0];
+            var expanded = new BitmapSource[original.GetLength(0) + Motion48GroupRows, 8];
+            for (int r = 0; r < original.GetLength(0); r++)
+                for (int c = 0; c < 8; c++) expanded[r,c] = original[r,c];
+            string[] keys = { "sam", "snack", "rehearse" };
+            bool any = false;
+            for (int group = 0; group < 2; group++)
+            {
+                int rows = group == 0 ? 6 : 12;
+                var sheet = LoadV4Companion(next.Name, "-life48-" + group, rows, pixels);
+                if (sheet == null) continue;
+                for (int local = 0; local < rows / 6; local++)
+                {
+                    int index = group == 0 ? 0 : local + 1;
+                    string key = keys[index];
+                    int src = local * Motion48TrackRows;
+                    if (!ReadMotion48Track(sheet, src, key, neutral, pixels, scan)) continue;
+                    int dest = original.GetLength(0) + index * Motion48TrackRows;
+                    for (int r = 0; r < Motion48TrackRows; r++)
+                        for (int c = 0; c < 8; c++) expanded[dest+r,c] = sheet[src+r,c];
+                    next.Tracks[key] = new Anim(dest, true, Motion48Timing(key));
                     any = true;
                 }
             }

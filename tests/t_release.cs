@@ -85,6 +85,10 @@ namespace FireflyPet
                 Program.MotionCompanionRows("firefly-military-motion48-4.png") == 18 &&
                 Program.MotionCompanionRows("firefly-casual-motion48-extra.png") == 18 &&
                 Program.ResolveSkinName("firefly-casual-motion48-extra.png") == null &&
+                Program.MotionCompanionRows("firefly-classic-life48-0.png") == 6 &&
+                Program.MotionCompanionRows("firefly-military-life48-1.png") == 12 &&
+                Program.ResolveSkinName("firefly-casual-life48-1.png") == null &&
+                Program.MotionCompanionRows("firefly-custom-life48-0.png") == 0 &&
                 Program.ResolveSkinName("firefly-classic-motion48-0.png") == null &&
                 Program.MotionCompanionRows("firefly-classic-motion48-5.png") == 0 &&
                 Program.MotionCompanionRows("firefly-custom-motion48-0.png") == 0,
@@ -1600,6 +1604,7 @@ namespace FireflyPet
                     "prop steady entry starts once at authored held anchor");
                 AssertCase(handoff.Select(1, 490, out entered, 14, 15, 30) && handoff.Cell == 14,
                     "new tool reverses current prop at nearest authored exit");
+                pet.CheckBundledLife48(skin);
                 // Exercise actual wander physics at one fixed long target, far from stop easing.
                 pet.cfg.Spritesheet = skin;
                 pet.cfg.Wander = true;
@@ -1607,7 +1612,7 @@ namespace FireflyPet
                 DateTime noon = DateTime.Today.AddHours(12);
                 pet.walking = true; pet.Left = 100; pet.walkTarget = 600;
                 pet.UpdateWander(noon, 1000, "idle");
-                AssertCase(Math.Abs(pet.Left - (skin == Program.DefaultSprite ? 146 : 170)) < .001,
+                AssertCase(Math.Abs(pet.Left - (skin == Program.DefaultSprite ? 154 : 170)) < .001,
                     "only classic rich 48-frame ordinary wander is gentler");
                 pet.Left = 100; pet.walkTarget = 600; pet.ballOn = true;
                 pet.UpdateWander(noon, 1000, "idle");
@@ -1631,6 +1636,78 @@ namespace FireflyPet
                 pet.walking = false;
             }
             finally { pet.Close(); Program.AppDir = savedApp; }
+        }
+
+        void CheckBundledLife48(string skin)
+        {
+            ShowInTaskbar = ShowActivated = false;
+            Left = Top = -10000;
+            Show();
+            cfg.Spritesheet = skin; cfg.RichMotion = cfg.LifeEnabled = true;
+            cfg.Wander = cfg.LookAtCursor = cfg.Perch = false;
+            actionFrame = null; actionVisible = false; v4IdleEligible = false; v4Moment = -1;
+            curAnim = "idle"; frameIdx = 0; curFrameDur = frameElapsed = 0;
+            int draws = 0;
+            Func<int, int> zero = n => { draws++; AssertCase(n == 12, "SAM is one-in-twelve"); return 0; };
+            AssertCase(!RollSam(false, 0, 0, zero) && !RollSam(true, 89000, 90000, zero) && draws == 0,
+                "ineligible/cooldown requests consume no random draw");
+            AssertCase(RollSam(true, 90000, 90000, zero) && draws == 1, "cooldown release allows one deterministic draw");
+            foreach (string key in new[] { "sam", "snack", "rehearse" })
+            {
+                Anim a = ActiveAnimation(key);
+                AssertCase(IsMotion48(a) && HasMotion48(key) && a.Dur.Min() >= DenseMotionTickMs,
+                    "authored optional life clip selected: " + skin + "/" + key);
+                AssertCase(a.TotalMs >= 2400 && a.TotalMs <= 3000, "finite life clip duration: " + key);
+                Overlay(key, 1); curAnim = key; frameIdx = 0; frameElapsed = curFrameDur = 0;
+                Advance(0);
+                for (int j = 0; j < 48; j++)
+                {
+                    AssertCase(sprite.Source == frames[a.RowAt(j),a.Column(j)],
+                        "actual animation renderer displays life clip frame " + key + "/" + j);
+                    Advance(a.Dur[j]);
+                }
+                AssertCase(!overlay.HasValue && overlays.Count == 0 && curAnim == "idle",
+                    "life clip returns exactly once to idle with no pending cosmetic gesture");
+            }
+            long xp = stats.Xp;
+            long pats = stats.Pats;
+            PreviewSam();
+            AssertCase(overlay.HasValue && overlay.Value.Key == "sam" && stats.Xp == xp && stats.Pats == pats &&
+                nextSamAt > clock.Elapsed.TotalMilliseconds + 89000, "preview starts actual SAM without granting rewards");
+            UpdateLife48(clock.Elapsed.TotalMilliseconds, "waiting");
+            AssertCase(!overlay.HasValue, "genuine approval immediately cancels SAM");
+            AssertCase(!TryIdleClickMotion(0, "running", true), "real work cannot roll or start SAM");
+            // Cooldown ensures the ordinary click takes the newly approved 48-frame hop.
+            curAnim = "idle"; frameIdx = 0; nextSamAt = double.MaxValue;
+            stats.TodayPats = 0; pokes.Clear();
+            PrepareInteractionJump("pat");
+            OnClick();
+            AssertCase(stats.Pats == pats + 1 && stats.Xp == xp + Growth.XpPat &&
+                overlay.HasValue && overlay.Value.Key == "jumping" && overlay.Value.Value == 1 &&
+                overlays.Count == 0 && jumpPreparation == null,
+                "ordinary standing click keeps exact pat rewards and adopts one gentle hop, not a queued second pat");
+            RemoveVisualOverlays(name => true);
+            curAnim = "idle"; frameIdx = 0; curFrameDur = frameElapsed = 0;
+            ClearBubbleQueue(); ExpireBubble(); ClearPatHearts(); squashOn = false; bubbleAlpha = 0;
+            Advance(0); // restore the exact same-skin neutral in the real renderer
+            nextIdleEggAt = -1;
+            UpdateLife48(1, "idle");
+            AssertCase(nextIdleEggAt >= 30001 && nextIdleEggAt <= 65001 && !overlay.HasValue,
+                "idle performance is scheduled after randomized quiet interval");
+            nextIdleEggAt = 50000;
+            UpdateLife48(50000, "idle");
+            AssertCase(overlay.HasValue && IsIdleLifeEgg(overlay.Value.Key) && overlays.Count == 0,
+                "automatic egg starts only from exact neutral hold without queue");
+            UpdateLife48(50020, "running");
+            AssertCase(!overlay.HasValue && nextIdleEggAt < 0,
+                "new actual work cancels autonomous performance and clears its schedule");
+            // Turning rich/life off or showing a real action continues original behavior.
+            cfg.LifeEnabled = false;
+            AssertCase(!CanStartSam(100000, "idle"), "life toggle suppresses rare SAM only");
+            UpdateLife48(100000, "idle");
+            AssertCase(!overlay.HasValue, "life toggle disables autonomous eggs");
+            cfg.LifeEnabled = true;
+            AssertCase(!CanStartSam(100000, "waiting"), "manual preview never interrupts genuine approval");
         }
 
         static void CheckBundledPat(string temp, string assetsDir, string skin)
@@ -2786,8 +2863,8 @@ namespace FireflyPet
                 var body = (Grid)actionTorso.Parent;
                 AssertCase(host.Children.IndexOf(atmosphereLayer) < host.Children.IndexOf(body) &&
                     !atmosphereLayer.IsHitTestVisible && atmosphereLayer.Background == null &&
-                    atmosphereLayer.Children.Count == 6 && atmosphereLayer.Opacity == 1,
-                    "transparent noninteractive scenery behind character, six pooled shapes");
+                    atmosphereLayer.Children.Count == 18 && atmosphereLayer.Opacity == 1,
+                    "transparent noninteractive scenery behind character, eighteen pooled shapes");
                 cfg.RichMotion = cfg.AtmosphereEffects = true;
                 double strength;
                 AssertCase(ChooseAtmosphere(0, "running", out strength) == AtmosphereKind.Off,
@@ -2825,7 +2902,7 @@ namespace FireflyPet
                 focusUntilUtc = DateTime.MinValue;
                 var original = atmosphereLayer.Children.Cast<UIElement>().ToArray();
                 for (int i = 0; i < 240; i++)
-                    RenderAtmosphere((AtmosphereKind)(1+i%6), i*20, .85);
+                    RenderAtmosphere((AtmosphereKind)(1+i%8), i*20, .85);
                 AssertCase(atmosphereLayer.Children.Cast<UIElement>().SequenceEqual(original) &&
                     atmosphereLayer.Children.Cast<System.Windows.Shapes.Shape>().All(e => e.Opacity == 1 &&
                         (e.Fill == null || e.Fill.IsFrozen) && (e.Stroke == null || e.Stroke.IsFrozen)),

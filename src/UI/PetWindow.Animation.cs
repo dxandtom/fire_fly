@@ -386,7 +386,7 @@ namespace FireflyPet
 
         bool CosmeticBeforeApproval(string name)
         {
-            return name == "jumping" || (loadedMotionV3 && (name == "pat" || name == "play" || name == "subagent" || name == "wake" || name == "celebrate"));
+            return name == "jumping" || IsLife48Egg(name) || (loadedMotionV3 && (name == "pat" || name == "play" || name == "subagent" || name == "wake" || name == "celebrate"));
         }
 
         void InterruptExpandedJumpForWait()
@@ -678,6 +678,8 @@ namespace FireflyPet
         void Overlay(string name, int loops)
         {
             if (!CanUseAnimation(name) || loops <= 0) return;
+            // A real interaction never queues behind a spontaneous idle performance.
+            if (!IsLife48Egg(name) && overlay.HasValue && IsIdleLifeEgg(overlay.Value.Key)) CancelIdleLifeEgg();
             WakeFrameRate();
             if (!overlay.HasValue)
             {

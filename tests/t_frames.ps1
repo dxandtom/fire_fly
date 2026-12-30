@@ -19,7 +19,7 @@ $w = [Activator]::CreateInstance($pw, $I, $null, @($false), $null)
 $fr = $pw.GetField('frames', $I).GetValue($w)
 $cfg = $pw.GetField('cfg', $I).GetValue($w)
 $baseRows = 48
-$expectedRows = 162 # 48 base + 6 companion groups x 18 + 6 reverse-wake references
+$expectedRows = 180 # 48 base + 6 Motion48 groups x 18 + 6 reverse-wake references + 18 Life48
 $expectedCols = 8
 if ($cfg.Spritesheet -cne 'firefly-classic.png' -or $fr.GetLength(0) -ne $expectedRows -or $fr.GetLength(1) -ne $expectedCols) {
   throw "默认皮肤应为 $expectedRows 行 × $expectedCols 列的经典动作"
@@ -80,6 +80,26 @@ for ($i = 0; $i -lt 48; $i++) {
   $f = $fr.GetValue(($baseRows + 6 * 18 + $r), $c); $n++
   $rest = $fr.GetValue(($baseRows + 2 * 18 + 2 * 6 + $rr), $cc)
   if ($null -eq $f -or -not $f.IsFrozen -or -not [object]::ReferenceEquals($rest, $f)) { $bad++ }
+}
+# 验证独立生命彩蛋图：SAM 6 行，零食/练习 12 行；没有改变原来的 162 行布局。
+for ($g = 0; $g -lt 2; $g++) {
+  $rows = if ($g -eq 0) { 6 } else { 12 }
+  $companion = Join-Path $assets "firefly-classic-life48-$g.png"
+  $cb = New-Object System.Windows.Media.Imaging.BitmapImage
+  $cb.BeginInit(); $cb.CacheOption = 'OnLoad'; $cb.UriSource = New-Object Uri($companion); $cb.EndInit(); $cb.Freeze()
+  if ($cb.PixelWidth -ne ($expectedCols * $cw) -or $cb.PixelHeight -ne ($rows * $ch)) { throw "彩蛋图尺寸不符：$companion" }
+  $cref = New-Object System.Windows.Media.Imaging.FormatConvertedBitmap($cb, [System.Windows.Media.PixelFormats]::Pbgra32, $null, 0)
+  $cref.Freeze()
+  for ($r = 0; $r -lt $rows; $r++) { for ($c = 0; $c -lt $expectedCols; $c++) {
+    $f = $fr.GetValue((162 + 6 * $g + $r), $c); $n++
+    if ($f -is [System.Windows.Media.Imaging.CroppedBitmap]) { $crop++ }
+    if ($null -eq $f -or -not $f.IsFrozen -or $f.PixelWidth -ne $cw -or $f.PixelHeight -ne $ch -or
+        $f.Format -ne [System.Windows.Media.PixelFormats]::Pbgra32) { $bad++; continue }
+    $rect = New-Object System.Windows.Int32Rect(($c * $cw), ($r * $ch), $cw, $ch)
+    $cref.CopyPixels($rect, $a, $stride, 0); $f.CopyPixels($b, $stride, 0)
+    if (-not [System.Linq.Enumerable]::SequenceEqual([byte[]]$a, [byte[]]$b) -or
+        [Math]::Abs($f.DpiX - 96) -gt 0.001 -or [Math]::Abs($f.DpiY - 96) -gt 0.001) { $bad++ }
+  } }
 }
 "帧数 $n，复用空帧 $reused，仍是 CroppedBitmap 的 $crop，位图或像素/DPI 异常 $bad"
 

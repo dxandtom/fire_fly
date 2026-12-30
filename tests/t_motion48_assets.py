@@ -11,7 +11,8 @@ ASSETS = Path(__file__).resolve().parents[1] / "plugins/firefly-pet/bin/assets"
 SKINS = ("classic", "casual", "military")
 ACTIONS = ("idle", "think", "read", "type", "wave", "approval", "fail", "pat",
            "rest", "play", "subagent", "celebrate", "jump", "run-right", "run-left")
-FINITE = {"wave", "fail", "pat", "play", "subagent", "celebrate", "jump"}
+LIFE = ("sam", "snack", "rehearse")
+FINITE = {"wave", "fail", "pat", "play", "subagent", "celebrate", "jump", *LIFE}
 W, H = 192, 208
 
 def frames(image, i):
@@ -31,7 +32,7 @@ def test_track(skin, action, ims, neutral):
         assert (np.sum(v[16:H:16, :, 3] >= 64, axis=1) >= 8).any(), (skin, action, i, "blank")
     hashes = {hashlib.sha256(v.tobytes()).digest() for v in values}
     assert len(hashes) >= 40, (skin, action, len(hashes))
-    if action in ACTIONS and not action.startswith("run"):
+    if (action in ACTIONS or action in LIFE) and not action.startswith("run"):
         assert np.array_equal(values[0], neutral), (skin, action, "start mismatch")
     if action in FINITE:
         assert np.array_equal(values[-1], neutral), (skin, action, "end mismatch")
@@ -53,6 +54,7 @@ def main():
     for skin in SKINS:
         base = Image.open(ASSETS / f"firefly-{skin}.png").convert("RGBA")
         neutral = pbgra(base.crop((0, 15*H, W, 16*H)))
+        assert np.array_equal(pbgra(base.crop((0, 0, W, H))), neutral), (skin, "base idle neutral differs")
         tracks = {}
         for group in range(5):
             sheet = load(skin, group)
@@ -64,8 +66,13 @@ def main():
                 assert all(im.getchannel("A").getbbox() is None for im in frames(sheet, i))
             else:
                 tracks[action] = test_track(skin, action, frames(sheet, i), neutral)
+        for g, names in enumerate((("sam",), ("snack", "rehearse"))):
+            life = Image.open(ASSETS / f"firefly-{skin}-life48-{g}.png")
+            assert life.size == (1536, H*6*len(names)) and life.mode == "RGBA", (skin, g, life.size, life.mode)
+            for i, action in enumerate(names):
+                tracks[action] = test_track(skin, action, frames(life, i), neutral)
         results[skin] = tracks
-    assert sum(len(v) for v in results.values()) == 50
+    assert sum(len(v) for v in results.values()) == 59
     print(json.dumps(results, indent=2))
 
 if __name__ == "__main__":

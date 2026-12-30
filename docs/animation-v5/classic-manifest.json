@@ -112,7 +112,7 @@
       "inbetween_frames": 40,
       "input_key_count": 8,
       "newly_authored_key_count": 8,
-      "source": "Original upright gentle two-step gait, restrained arm swing and hair lag; motion-compensated loop"
+      "source": "V6 original natural jog: moderate stride, 10px bounce, opposing arm motion, matching standing face; selected from two drawn variants."
     },
     "run-left": {
       "unique_pbgra": 48,
@@ -120,7 +120,7 @@
       "inbetween_frames": 40,
       "input_key_count": 8,
       "newly_authored_key_count": 8,
-      "source": "Original upright gentle two-step gait, restrained arm swing and hair lag; motion-compensated loop"
+      "source": "V6 original natural jog: moderate stride, 10px bounce, opposing arm motion, matching standing face; selected from two drawn variants."
     }
   },
   "track_order": [

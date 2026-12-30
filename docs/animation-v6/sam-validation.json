@@ -1,0 +1,113 @@
+{
+  "base": "16904047 (primary neutral unchanged from 4eee06d clone)",
+  "armored_shared_frames": 26,
+  "armored_original_key_poses": 16,
+  "human_original_keys_per_skin": 4,
+  "flight_key_heights_px": [
+    0,
+    0,
+    0,
+    5,
+    12,
+    19,
+    24,
+    25,
+    23,
+    17,
+    9,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "phase_bounds": {
+    "gesture": [
+      0,
+      7
+    ],
+    "transform": [
+      8,
+      11
+    ],
+    "SAM": [
+      12,
+      37
+    ],
+    "dissolve": [
+      38,
+      41
+    ],
+    "recovery": [
+      42,
+      47
+    ]
+  },
+  "SAM_interpolation_report": {
+    "count": 26,
+    "unique_visible": 26,
+    "min_significant_changed_pixels": 7637,
+    "median_significant_changed_pixels": 9794.0,
+    "min_visible_pixels": 8996,
+    "max_visible_pixels": 13685,
+    "source_keys": 16,
+    "intervals": [
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "high_occlusion_risk_pairs": []
+  },
+  "tracks": {
+    "classic": {
+      "count": 48,
+      "unique_visible": 47,
+      "min_significant_changed_pixels": 4629,
+      "median_significant_changed_pixels": 9726.0,
+      "min_visible_pixels": 8996,
+      "max_visible_pixels": 16015,
+      "file": "plugins/firefly-pet/bin/assets/firefly-classic-life48-0.png",
+      "sha256": "250d489b987187e9879ff3506588c744682b54544f51fd476eebd5ef10412145",
+      "canonical_endpoints": true
+    },
+    "casual": {
+      "count": 48,
+      "unique_visible": 47,
+      "min_significant_changed_pixels": 5447,
+      "median_significant_changed_pixels": 9726.0,
+      "min_visible_pixels": 8996,
+      "max_visible_pixels": 16047,
+      "file": "plugins/firefly-pet/bin/assets/firefly-casual-life48-0.png",
+      "sha256": "a6bceb2a4a644d251f78cf8d19530b8e8ccd8dfda8e7f691e192ed4699dc556b",
+      "canonical_endpoints": true
+    },
+    "military": {
+      "count": 48,
+      "unique_visible": 47,
+      "min_significant_changed_pixels": 6349,
+      "median_significant_changed_pixels": 9726.0,
+      "min_visible_pixels": 8996,
+      "max_visible_pixels": 15571,
+      "file": "plugins/firefly-pet/bin/assets/firefly-military-life48-0.png",
+      "sha256": "c1a8ea3324ca0f4f941907fe0977a2dc0f731cdab5e328290b944edbb513c2a0",
+      "canonical_endpoints": true
+    }
+  },
+  "sources": [
+    "https://www.hoyolab.com/article/30028409",
+    "https://www.youtube.com/watch?v=eFXQqY3ia6k"
+  ],
+  "method": "Original chibi body drawings; full body registration; alpha-aware motion interpolation; cyan magical glow swap without crossfading human and armored anatomy. Visual only; no external asset copies, weapons, attack or ballistic motion."
+}

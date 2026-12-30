@@ -691,7 +691,11 @@ namespace FireflyPet
             if (builtIn)
             {
                 LoadV4Companions(next, pixels, scan);
-                if (loadMotion48) LoadMotion48Companions(next, pixels, scan);
+                if (loadMotion48)
+                {
+                    LoadMotion48Companions(next, pixels, scan);
+                    LoadLife48Companions(next, pixels, scan);
+                }
                 LoadClassicWorkBridges(next, pixels, scan);
             }
             return next;
@@ -702,6 +706,7 @@ namespace FireflyPet
             Dispatcher.VerifyAccess();
             // 先按旧截止时间判定，已结束的结果只保留用于去重。
             bool continuing = resultPose == WorkPose.Celebrate && ResultActive(clock.Elapsed.TotalMilliseconds);
+            CancelLife48Eggs();
             frames = next.Frames;
             ApplyMotionRows(next);
             ApplyV4Companions(next);
@@ -1246,6 +1251,13 @@ namespace FireflyPet
             };
             appearance.Items.Add(atmosphere);
             appearance.Items.Add(BuildLifeMenu());
+            if (HasMotion48("sam"))
+            {
+                var previewSam = new MenuItem { Header = "预览萨姆彩蛋（空闲时）",
+                    IsEnabled = CanStartSam(clock.Elapsed.TotalMilliseconds, BaseState()) };
+                previewSam.Click += (s, e) => PreviewSam();
+                appearance.Items.Add(previewSam);
+            }
 
             skinMenu = new MenuItem { Header = "外观 / 皮肤" };
             var skins = ScanSkins();
@@ -1412,6 +1424,7 @@ namespace FireflyPet
             UpdateAmbient(baseState);
             UpdateSquash();
             UpdateLife(now, dt, baseState);
+            UpdateLife48(now, baseState);
             bool wasFallbackCelebration = FallbackCelebrationVisible;
             UpdateActions(now, dt, baseState);
             if (gamePoolReleaseAt > 0 && !gameOn && now >= gamePoolReleaseAt) ReleaseGamePools();

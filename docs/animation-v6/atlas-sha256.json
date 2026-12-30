@@ -1,0 +1,26 @@
+{
+  "firefly-casual-life48-0.png": {
+    "size_bytes": 1917617,
+    "sha256": "a6bceb2a4a644d251f78cf8d19530b8e8ccd8dfda8e7f691e192ed4699dc556b"
+  },
+  "firefly-casual-life48-1.png": {
+    "size_bytes": 4069609,
+    "sha256": "59e70399d6d379e262fe3d3e04841214bf3b488ae5fb29d48b194b339c7f88e3"
+  },
+  "firefly-classic-life48-0.png": {
+    "size_bytes": 1902828,
+    "sha256": "250d489b987187e9879ff3506588c744682b54544f51fd476eebd5ef10412145"
+  },
+  "firefly-classic-life48-1.png": {
+    "size_bytes": 3905579,
+    "sha256": "d6e488ae9ffdc3a15ae33eb9b893cdfb122ccd552f4c2e3b8709ace3390ae60d"
+  },
+  "firefly-military-life48-0.png": {
+    "size_bytes": 1870274,
+    "sha256": "c1a8ea3324ca0f4f941907fe0977a2dc0f731cdab5e328290b944edbb513c2a0"
+  },
+  "firefly-military-life48-1.png": {
+    "size_bytes": 3672021,
+    "sha256": "31569d17c93cba4fe1c496811fe70ae1d399b6adcb4fa274308520c5ea2078d5"
+  }
+}
