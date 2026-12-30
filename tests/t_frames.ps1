@@ -74,9 +74,9 @@ for ($g = 0; $g -lt 6; $g++) {
   } }
 }
 # 唤醒是原休息 48 格的反向引用，不应为第二套像素或重复分配的位图。
-for ($i = 0; $i -lt 48; $i++) {
-  $r = [int][Math]::Floor($i / 8); $c = $i % 8
-  $j = 47 - $i; $rr = [int][Math]::Floor($j / 8); $cc = $j % 8
+for ($frameIdx = 0; $frameIdx -lt 48; $frameIdx++) {
+  $r = [int][Math]::Floor($frameIdx / 8); $c = $frameIdx % 8
+  $j = 47 - $frameIdx; $rr = [int][Math]::Floor($j / 8); $cc = $j % 8
   $f = $fr.GetValue(($baseRows + 6 * 18 + $r), $c); $n++
   $rest = $fr.GetValue(($baseRows + 2 * 18 + 2 * 6 + $rr), $cc)
   if ($null -eq $f -or -not $f.IsFrozen -or -not [object]::ReferenceEquals($rest, $f)) { $bad++ }

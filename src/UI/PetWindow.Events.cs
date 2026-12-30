@@ -218,7 +218,8 @@ namespace FireflyPet
 
         void AnnounceFeats()
         {
-            if (FocusQuiet) return;
+            // Visible results have priority. Hidden overlays cannot advance until the window returns.
+            if (FocusQuiet || (IsVisible && ResultOwnsSprite())) return;
             if (bubbleSticky || bubbleHover || bubbleQueue.Count > 0 || DateTime.Now < bubbleUntil) return;
             if (featQueue.Count == 0)
             {
@@ -385,6 +386,7 @@ namespace FireflyPet
             PruneEndedSessions(t);
             RollDay();
             TrackClaudeTime(t);
+            if (!IsVisible) AdvanceBubbleQueue(t); // The render timer is paused while hidden.
             AnnounceFeats();
             CheckCare(t);
             UpdateChip();
@@ -872,7 +874,11 @@ namespace FireflyPet
             try
             {
                 IntPtr hwnd = new WindowInteropHelper(this).Handle;
-                if (hwnd != IntPtr.Zero) Desk.EnsureTopmostNoActivate(hwnd);
+                if (hwnd != IntPtr.Zero)
+                {
+                    Desk.EnsureTopmostNoActivate(hwnd);
+                    PositionAtmosphere();
+                }
             }
             catch (Exception e) { Program.Log("置顶自愈失败: " + e.Message); }
         }
@@ -1618,7 +1624,8 @@ namespace FireflyPet
                     try { tray.Text = TruncateTrayText(cfg.PetName + " · 桌宠"); } catch { }
                 }
                 // next.Sanitize() 已迁移新值，旧别名与同一张主图之间无需重新解码。
-                if (!string.Equals(Config.NormalizeSpritesheet(prev.Spritesheet), cfg.Spritesheet, StringComparison.OrdinalIgnoreCase))
+                if (!string.Equals(Config.NormalizeSpritesheet(prev.Spritesheet), cfg.Spritesheet, StringComparison.OrdinalIgnoreCase) ||
+                    (!skinLoading && !ConfiguredSkinApplied()))
                     ReloadSpritesAndTrayIcon();
                 if (prev.Festive != cfg.Festive || !string.Equals(prev.Birthday, cfg.Birthday, StringComparison.Ordinal))
                     festDay = null;

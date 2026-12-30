@@ -76,8 +76,13 @@ namespace FireflyPet
                 !lifeNapping && !lifePeeking && HasV3Track("rest");
         }
 
+        // A live HWND rounds Left to device pixels. Continue from the requested
+        // DIP position only while the window is still where this walk put it.
+        double walkDipLeft, walkRenderedLeft = double.NaN;
+
         void UpdateWander(DateTime t, double dt, string baseState)
         {
+            if (!walking || perched || perchReturning) walkRenderedLeft = double.NaN;
             if (perched || perchReturning) return; // 跳跃和停靠期间不能散步或保存途中坐标
             bool free = dodging || ballOn;
             bool allowed = free ? !dragging && !throwing
@@ -87,15 +92,28 @@ namespace FireflyPet
                     classicPropHandoff.Row < 0 && !ResultActive(lastTickMs);
             if (walking)
             {
-                if (!allowed) { walking = false; dodging = false; SavePos(); return; }
+                if (!allowed) { walkRenderedLeft = double.NaN; walking = false; dodging = false; SavePos(); return; }
                 // All outfits use the approved casual gait's ordinary displacement;
                 // active chase or dodge keeps its existing multiplier.
                 double step = 70 * dt / 1000 * Math.Max(scale, 0.6) / 0.7 * (free ? 3.2 : 1);
-                double d = walkTarget - Left;
+                double x = Left == walkRenderedLeft ? walkDipLeft : Left;
+                double d = walkTarget - x;
                 if (!free && HasV4Bridge(0, d > 0 ? 0 : 4) && cfg.RichMotion && !FocusQuiet)
                     step *= Math.Max(0.40, Math.Min(1, Math.Abs(d) / (18 * Math.Max(scale, 0.6))));
-                if (Math.Abs(d) <= step) { Left = walkTarget; walking = false; dodging = false; if (!ballOn) SavePos(); nextWander = t.AddSeconds(25 + rnd.Next(40)); }
-                else Left += Math.Sign(d) * step;
+                if (Math.Abs(d) <= step || Left == walkTarget)
+                {
+                    Left = walkTarget;
+                    walkRenderedLeft = double.NaN;
+                    walking = dodging = false;
+                    if (!ballOn) SavePos();
+                    nextWander = t.AddSeconds(25 + rnd.Next(40));
+                }
+                else
+                {
+                    walkDipLeft = x + Math.Sign(d) * step;
+                    Left = walkDipLeft;
+                    walkRenderedLeft = Left;
+                }
                 return;
             }
             if (!allowed || looking || t < nextWander) return;

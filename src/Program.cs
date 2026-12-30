@@ -381,27 +381,28 @@ namespace FireflyPet
                         // 每次都检查必需的精灵表，失败则保留旧程序，下次同版本仍能修复。
                         string records = System.IO.Path.Combine(dstDir, SpriteRecords);
                         var prior = ReadSpriteRecords(records);
+                        var cache = new SpriteSyncCache(records + ".cache", source, same ? previous : null);
                         var synced = new HashSet<string>();
                         string sheet = System.IO.Path.Combine(assets, DefaultSprite);
-                        synced.Add(SyncAsset(System.IO.Path.Combine(srcAssets, DefaultSprite), sheet, true, same, prior));
+                        synced.Add(SyncAsset(System.IO.Path.Combine(srcAssets, DefaultSprite), sheet, true, same, prior, cache));
                         using (var required = CheckedFile.OpenForRead(sheet))
                         {
-                            if (!ValidSprite(required)) return;
+                            if (!cache.VerifiedDefault(required) && !ValidSprite(required)) return;
                             if (!same)
                             {
                                 CleanOldBinaries();
                                 CheckedFile.WritePrivate(dst, stage => CheckedFile.CopyWithTime(source, stage), true,
-                                    stage => PublishInstalled(stage, dst, previous));
+                                    stage =>
+                                    {
+                                        string version = InstallationVersion(stage);
+                                        PublishInstalled(stage, dst, previous);
+                                        previous = version;
+                                    });
                             }
                             // 保持目录和已校验的默认图句柄，直到其余素材同步和旧图清理都完成。
-                            SyncOtherAssets(srcAssets, assets, same, prior, synced);
-                            if (!synced.SetEquals(prior))
-                            {
-                                byte[] bytes = Encoding.ASCII.GetBytes(string.Join("\n", synced));
-                                // Never publish an inventory that the next sync cannot read.
-                                if (bytes.Length > SpriteRecordsByteLimit) throw new IOException("内置素材清单过大");
-                                CheckedFile.WritePrivate(records, f => f.Write(bytes, 0, bytes.Length), true);
-                            }
+                            SyncOtherAssets(srcAssets, assets, same, prior, synced, cache);
+                            if (!synced.SetEquals(prior)) WriteSpriteRecords(records, synced);
+                            cache.Save(previous);
                             if (!NeedsRetiredSprites(petMutex) && !NeedsRetiredSprites(watchMutex))
                                 CleanRetiredSprites(assets, synced);
                         }
@@ -417,7 +418,8 @@ namespace FireflyPet
             }
         }
 
-        static void SyncOtherAssets(string srcAssets, string assets, bool same, HashSet<string> prior, HashSet<string> synced)
+        static void SyncOtherAssets(string srcAssets, string assets, bool same, HashSet<string> prior,
+            HashSet<string> synced, SpriteSyncCache cache)
         {
             foreach (string path in Directory.EnumerateFiles(srcAssets))
             {
@@ -426,7 +428,7 @@ namespace FireflyPet
                 string target = System.IO.Path.Combine(assets, name);
                 try
                 {
-                    string record = SyncAsset(path, target, false, same, prior);
+                    string record = SyncAsset(path, target, false, same, prior, cache);
                     if (record != null) synced.Add(record);
                 }
                 catch (CheckedFile.UnsafeFileException) { } // 跳过危险素材，不影响其余文件
@@ -440,14 +442,123 @@ namespace FireflyPet
         // V7's 33 built-in sprites already require about 2.4 KiB; keep bounded headroom.
         const int SpriteRecordsByteLimit = 16 * 1024;
 
-        static HashSet<string> ReadSpriteRecords(string path)
+        static HashSet<string> ReadSpriteRecords(string path, bool disposable = false)
         {
             if (!CheckedFile.ExistingRegular(path)) return new HashSet<string>();
             using (var file = CheckedFile.OpenForRead(path))
             {
                 byte[] data = CheckedFile.ReadBounded(file, SpriteRecordsByteLimit);
+                // Only a safely opened cache may be discarded. Keep the inventory strict.
+                if (data == null && disposable) return new HashSet<string>();
                 if (data == null) throw new IOException("内置素材清单过大");
                 return new HashSet<string>(Encoding.ASCII.GetString(data).Split('\n'));
+            }
+        }
+
+        static void WriteSpriteRecords(string path, HashSet<string> records)
+        {
+            byte[] bytes = Encoding.ASCII.GetBytes(string.Join("\n", records));
+            if (bytes.Length > SpriteRecordsByteLimit) throw new IOException("内置素材清单过大");
+            CheckedFile.WritePrivate(path, f => f.Write(bytes, 0, bytes.Length), true);
+        }
+
+        // The digest inventory remains the sole record of official content. This
+        // separate, disposable index never supplies a path or authorizes a backup deletion.
+        internal sealed class SpriteSyncCache
+        {
+            readonly string path, header;
+            readonly Func<FileStream, string> volumeFileSystem;
+            readonly HashSet<string> saved, current = new HashSet<string>();
+            string verifiedDefault;
+
+            [StructLayout(LayoutKind.Explicit, Size = 40)]
+            struct FileBasicInfo
+            {
+                [FieldOffset(24)] public long Changed;
+            }
+
+            [DllImport("kernel32.dll", ExactSpelling = true)]
+            static extern bool GetFileInformationByHandleEx(Microsoft.Win32.SafeHandles.SafeFileHandle handle,
+                int infoClass, out FileBasicInfo info, int size);
+
+            [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+            static extern bool GetVolumeInformationByHandleW(Microsoft.Win32.SafeHandles.SafeFileHandle handle,
+                IntPtr volumeName, uint volumeNameSize, IntPtr serial, IntPtr maxComponentLength, IntPtr flags,
+                StringBuilder fileSystemName, uint fileSystemNameSize);
+
+            internal static bool HasIndependentChangeTime(string fileSystem)
+            {
+                return string.Equals(fileSystem, "NTFS", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(fileSystem, "ReFS", StringComparison.OrdinalIgnoreCase);
+            }
+
+            static string VolumeFileSystem(FileStream file)
+            {
+                // FAT-family volumes can report LastWriteTime as ChangeTime. Check
+                // the actual handle on each side before relying on a restored mtime.
+                var fs = new StringBuilder(32);
+                try
+                {
+                    if (!GetVolumeInformationByHandleW(file.SafeFileHandle, IntPtr.Zero, 0, IntPtr.Zero,
+                        IntPtr.Zero, IntPtr.Zero, fs, (uint)fs.Capacity)) return null;
+                    return fs.ToString();
+                }
+                catch (EntryPointNotFoundException) { return null; }
+            }
+
+            string Stamp(FileStream file)
+            {
+                if (!HasIndependentChangeTime(volumeFileSystem(file))) return null;
+                FileBasicInfo info;
+                if (!GetFileInformationByHandleEx(file.SafeFileHandle, 0, out info, Marshal.SizeOf(typeof(FileBasicInfo))) ||
+                    info.Changed <= 0) return null;
+                return InstallationVersion(file) + ":" + info.Changed.ToString(CultureInfo.InvariantCulture);
+            }
+
+            internal SpriteSyncCache(string file, FileStream source, string installed,
+                Func<FileStream, string> fileSystem = null)
+            {
+                volumeFileSystem = fileSystem ?? VolumeFileSystem;
+                path = file;
+                header = "v1|" + InstallationVersion(source) + "|";
+                try { saved = ReadSpriteRecords(path, disposable: true); }
+                catch (IOException) { return; }
+                catch (UnauthorizedAccessException) { return; }
+                if (installed == null || !saved.Contains(header + installed)) saved.Clear();
+            }
+
+            internal bool CanRepairTimestamp(FileStream source, FileStream target)
+            {
+                // Coarse timestamps may never converge. Only recopy if both sides can be stamped.
+                return saved != null && Stamp(source) != null && Stamp(target) != null;
+            }
+
+            internal bool VerifiedDefault(FileStream file)
+            {
+                return verifiedDefault != null && verifiedDefault == Stamp(file);
+            }
+
+            internal bool Remember(string record, FileStream source, FileStream target, bool requireHit)
+            {
+                if (saved == null || record == null || source.Length != target.Length ||
+                    CheckedFile.LastWriteUtc(source) != CheckedFile.LastWriteUtc(target)) return false;
+                string a = Stamp(source), b = Stamp(target);
+                if (a == null || b == null) return false;
+                string entry = record + "|" + a + "|" + b;
+                if (requireHit && !saved.Contains(entry)) return false;
+                current.Add(entry);
+                if (record.StartsWith(DefaultSprite + "=", StringComparison.Ordinal)) verifiedDefault = b;
+                return true;
+            }
+
+            internal void Save(string installed)
+            {
+                if (saved == null) return;
+                current.Add(header + installed);
+                if (current.SetEquals(saved)) return;
+                try { WriteSpriteRecords(path, current); }
+                catch (IOException) { } // A cache failure must never block installation or handoff.
+                catch (UnauthorizedAccessException) { }
             }
         }
 
@@ -492,27 +603,45 @@ namespace FireflyPet
         }
 
         internal static string SyncAsset(string source, string target, bool required, bool sameVersion,
-            HashSet<string> prior = null)
+            HashSet<string> prior = null, SpriteSyncCache cache = null)
         {
             using (var file = CheckedFile.OpenForRead(source))
             {
                 bool optionalPng = !required && source.EndsWith(".png", StringComparison.OrdinalIgnoreCase);
-                // 默认图始终校验。可选图先限制读取量，再比较两个受保护句柄中的压缩字节。
-                if ((required && !ValidSprite(file)) ||
-                    (optionalPng && (file.Length <= 0 || file.Length > SpriteByteLimit)))
+                if ((required || optionalPng) && (file.Length <= 0 || file.Length > SpriteByteLimit))
                     throw new IOException("精灵表无效");
                 string name = System.IO.Path.GetFileName(source);
                 // 新增伴生图也可能与用户文件同名，即使没有对应的退役旧名。
                 bool builtIn = BuiltInSprites.Contains(name, StringComparer.OrdinalIgnoreCase) || MotionCompanionRows(name) > 0;
+                bool compare = (sameVersion || builtIn) && CheckedFile.ExistingRegular(target);
+                if (compare && builtIn && sameVersion && cache != null && prior != null)
+                {
+                    string prefix = name.ToLowerInvariant() + "=";
+                    string known = prior.FirstOrDefault(r => r.StartsWith(prefix, StringComparison.Ordinal));
+                    using (var existing = CheckedFile.OpenForRead(target))
+                        if (cache.Remember(known, file, existing, true)) return known;
+                }
+                if (required && !ValidSprite(file)) throw new IOException("精灵表无效");
                 string record = builtIn ? SpriteRecord(name, file) : null;
                 if (optionalPng && !sameVersion) ValidateOptionalSprite(file, name);
-                if ((sameVersion || builtIn) && CheckedFile.ExistingRegular(target))
+                bool timestampOnly = false;
+                if (compare)
                 {
                     using (var existing = CheckedFile.OpenForRead(target))
                     {
                         if (builtIn)
                         {
-                            if (SpriteRecord(name, existing) == record) return record;
+                            if (SpriteRecord(name, existing) == record)
+                            {
+                                if (cache == null) return record;
+                                if (CheckedFile.LastWriteUtc(existing) == CheckedFile.LastWriteUtc(file))
+                                {
+                                    cache.Remember(record, file, existing, false);
+                                    return record;
+                                }
+                                if (!cache.CanRepairTimestamp(file, existing)) return record;
+                                timestampOnly = true;
+                            }
                         }
                         else if (existing.Length == file.Length &&
                             (optionalPng || CheckedFile.LastWriteUtc(existing) == CheckedFile.LastWriteUtc(file)))
@@ -525,8 +654,22 @@ namespace FireflyPet
                 }
                 if (optionalPng && sameVersion) ValidateOptionalSprite(file, name);
                 Action<FileStream> publish = null;
-                if (builtIn) publish = stage => PublishSprite(stage, target, prior);
-                CheckedFile.WritePrivate(target, stage => CheckedFile.CopyWithTime(file, stage), true, publish);
+                if (builtIn) publish = stage => PublishSprite(stage, target, prior, record);
+                // A reader may prevent a timestamp repair. Reopen and verify the
+                // surviving bytes below before accepting the record in that case.
+                try { CheckedFile.WritePrivate(target, stage => CheckedFile.CopyWithTime(file, stage), true, publish); }
+                catch (IOException) { if (!timestampOnly) throw; }
+                catch (UnauthorizedAccessException) { if (!timestampOnly) throw; }
+                if (builtIn && cache != null)
+                {
+                    // Bind the stamp to the final, closed-and-reopened file. A
+                    // competing replacement cannot inherit the stage's digest.
+                    using (var installed = CheckedFile.OpenForRead(target))
+                    {
+                        if (SpriteRecord(name, installed) != record) throw new IOException("安装的精灵表已更换");
+                        cache.Remember(record, file, installed, false);
+                    }
+                }
                 return record;
             }
         }
@@ -538,7 +681,7 @@ namespace FireflyPet
                 throw new IOException("精灵表无效");
         }
 
-        static void PublishSprite(FileStream stage, string target, HashSet<string> prior)
+        static void PublishSprite(FileStream stage, string target, HashSet<string> prior, string incoming)
         {
             if (!CheckedFile.ExistingRegular(target)) { CheckedFile.Publish(stage, target); return; }
             // 首次引入的内置名可能已有用户皮肤。按句柄保留原件，发布失败也只向空槽回滚。
@@ -546,7 +689,10 @@ namespace FireflyPet
             {
                 string dir = System.IO.Path.GetDirectoryName(target);
                 string name = System.IO.Path.GetFileName(target);
-                bool known = prior != null && prior.Contains(SpriteRecord(name, current));
+                // A timestamp-only repair may follow a partial inventory. Recheck
+                // the displaced handle against both official digests before moving it.
+                string old = SpriteRecord(name, current);
+                bool known = old == incoming || (prior != null && prior.Contains(old));
                 string stem = System.IO.Path.GetFileNameWithoutExtension(name) + "-custom-backup";
                 string backup = System.IO.Path.Combine(dir, stem + ".png");
                 if (known) backup = System.IO.Path.Combine(dir, Guid.NewGuid().ToString("N") + ".tmp");

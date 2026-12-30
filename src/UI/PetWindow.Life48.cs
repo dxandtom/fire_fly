@@ -94,6 +94,17 @@ namespace FireflyPet
             RemoveVisualOverlays(IsLife48Egg);
         }
 
+        void ResetHiddenLife48()
+        {
+            // There is no hidden tick to expire the clip or its quiet-time deadline.
+            CancelLife48Eggs();
+            if (!IsLife48Egg(curAnim)) return;
+            curAnim = overlay.HasValue ? overlay.Value.Key : BaseState();
+            frameIdx = 0;
+            frameElapsed = curFrameDur = 0;
+            Advance(0);
+        }
+
         bool QuietLifeEggContext(double now, string state)
         {
             return cfg.LifeEnabled && StandingLifeContext(now, state) && !looking &&

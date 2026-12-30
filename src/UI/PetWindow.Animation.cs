@@ -216,10 +216,9 @@ namespace FireflyPet
 
         bool CanGreetSubagent()
         {
-            if (FocusQuiet || ResultActive(clock.Elapsed.TotalMilliseconds) || celebrateAfterRally) return false;
+            if (FocusQuiet || ResultOwnsSprite()) return false;
             string state = BaseState();
-            return state != "waiting" && state != "failed" && (!overlay.HasValue || overlay.Value.Key != "failed") &&
-                !overlays.Any(item => item.Key == "failed");
+            return state != "waiting" && state != "failed";
         }
 
         bool OptionalOverlay(string name)
@@ -563,6 +562,18 @@ namespace FireflyPet
             return casualV3 && anim.Dur.Length == 12 ? 7 : anim.Dur.Length - 1;
         }
 
+        // Only finite overlays can spend a full away tick. Keep the normal time
+        // limit for physics, looping base animations and the idle-to-blink transition.
+        bool ThrottledOverlay
+        {
+            get
+            {
+                return overlay.HasValue && overlay.Value.Key == curAnim && !walking && !dragging &&
+                    (away || lastIdleSeconds >= AwaySeconds || (tickTimer != null && tickTimer.Interval == AwayTickSpan)) &&
+                    HasMotion48(V3AnimationKey(curAnim));
+            }
+        }
+
         void Advance(double dt)
         {
             // TickAt 先更新视线再更新生活姿势。入睡当帧也要直接回到待机，跳过转头过渡帧。
@@ -622,6 +633,7 @@ namespace FireflyPet
                             else
                             {
                                 string next = BaseState();
+                                if (ShouldRestAway(next)) { next = "rest"; WakeFrameRate(); }
                                 if (next == "idle" && looking)
                                 {
                                     curAnim = "look";
@@ -651,7 +663,7 @@ namespace FireflyPet
                     break;
                 }
                 // Dense authored tracks prefer preserving the next pose across a slow tick.
-                if (IsMotion48(a) && frameElapsed >= curFrameDur)
+                if (IsMotion48(a) && frameElapsed >= curFrameDur && !ThrottledOverlay)
                 {
                     frameElapsed = 0;
                     break;

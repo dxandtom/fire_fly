@@ -396,11 +396,15 @@ namespace FireflyPet
             return false;
         }
 
+        bool ResultOwnsSprite()
+        {
+            return ResultActive(clock.Elapsed.TotalMilliseconds) || celebrateAfterRally || HasFailureOverlay();
+        }
+
         void SessionWave(int loops)
         {
             // 结果展示期间跳过会话问候和告别手势，待确认的招手仍由通知事件直接触发。
-            if (cfg.RichMotion && (ResultActive(clock.Elapsed.TotalMilliseconds) ||
-                celebrateAfterRally || HasFailureOverlay())) return;
+            if (cfg.RichMotion && ResultOwnsSprite()) return;
             Overlay("waving", loops);
         }
 

@@ -15,6 +15,14 @@ namespace FireflyPet
         static bool IsMotion48(Anim a) { return a != null && a.Dur.Length == Motion48Count; }
         bool HasMotion48(string key) { return IsMotion48(V3Track(key)); }
 
+        int EntryFrame(string next)
+        {
+            // Only the dense wake track aliases the rest frames in reverse order.
+            if (curAnim == "rest" && next == "wake" && HasMotion48("rest") && HasMotion48("wake"))
+                return Motion48Count - 1 - Math.Max(0, Math.Min(frameIdx, Motion48Count - 1));
+            return 0;
+        }
+
         static int[] Motion48Timing(string key)
         {
             // All 48 poses can be displayed at a 20 ms dispatcher target. Long holds

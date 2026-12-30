@@ -2,8 +2,10 @@
 // firefly lights, warm Spring Missive, and twilight hideout imagery. No external pixels.
 // Transparent, behind the body, no hit target, no new timer or per-element alpha compositing.
 using System;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shapes;
 
@@ -15,6 +17,8 @@ namespace FireflyPet
         enum AtmosphereTone { Mint, Gold, Dusk }
 
         Canvas atmosphereLayer;
+        Grid atmosphereRoot;
+        FloatWin atmosphereWindow;
         Ellipse atmosphereWash;
         readonly Path[] atmosphereWings = new Path[4];
         readonly Path[] atmosphereSweeps = new Path[2];
@@ -132,7 +136,7 @@ namespace FireflyPet
             layer.Children.Add(p); return p;
         }
 
-        void BuildAtmosphereLayer(Grid spriteHost)
+        void BuildAtmosphereLayer()
         {
             atmosphereLayer = new Canvas
             {
@@ -140,8 +144,13 @@ namespace FireflyPet
                 VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Hidden,
                 IsHitTestVisible = false, RenderTransform = atmosphereUnits, ClipToBounds = false
             };
-            // Entire vignette is beneath the character; transparent body pixels reveal it.
-            spriteHost.Children.Add(atmosphereLayer);
+            // Keep every scenery pixel off the interactive layered HWND. FloatWin
+            // supplies WS_EX_TRANSPARENT even for clicks into a different process.
+            atmosphereRoot = new Grid { IsHitTestVisible = false };
+            atmosphereLayer.Margin = new Thickness(0, BubbleArea, 0, BadgeArea);
+            atmosphereRoot.Children.Add(atmosphereLayer);
+            LocationChanged += delegate { PositionAtmosphere(); };
+            SizeChanged += delegate { PositionAtmosphere(); };
             atmosphereWash = AtmosphereEllipse(atmosphereLayer, 3, 9, 186, 186);
             for (int i = 0; i < atmosphereScenery.Length; i++) atmosphereScenery[i] = AtmospherePath(atmosphereLayer, null);
             for (int i = 0; i < atmosphereWings.Length; i++) atmosphereWings[i] = AtmospherePath(atmosphereLayer, AtmosphereWingGeometry[i]);
@@ -156,6 +165,39 @@ namespace FireflyPet
         void UpdateAtmosphereScale()
         {
             atmosphereUnits.Matrix = new Matrix(spriteW / CellW, 0, 0, spriteH / CellH, -spriteW / 2, -spriteH / 2);
+        }
+
+        [DllImport("user32.dll")]
+        static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int w, int h, uint flags);
+
+        void PositionAtmosphere()
+        {
+            if (atmosphereWindow == null || !atmosphereWindow.IsVisible || !IsVisible ||
+                root.ActualWidth <= 0 || root.ActualHeight <= 0 || PresentationSource.FromVisual(root) == null) return;
+            // Map both corners through the current presentation source, including
+            // fractional DPI and negative monitor origins. Insert directly behind the pet.
+            Point start = root.PointToScreen(new Point());
+            Point end = root.PointToScreen(new Point(root.ActualWidth, root.ActualHeight));
+            const uint noActivate = 0x0010, noOwnerZOrder = 0x0200;
+            if (!SetWindowPos(new WindowInteropHelper(atmosphereWindow).Handle, new WindowInteropHelper(this).Handle,
+                (int)Math.Round(start.X), (int)Math.Round(start.Y), (int)Math.Round(end.X - start.X),
+                (int)Math.Round(end.Y - start.Y), noActivate | noOwnerZOrder))
+                atmosphereWindow.Hide();
+        }
+
+        void ShowAtmosphere()
+        {
+            if (!IsVisible || isClosed) return;
+            if (atmosphereWindow == null)
+            {
+                atmosphereWindow = new FloatWin(atmosphereRoot, Width, true)
+                {
+                    Height = this.Height, Left = this.Left, Top = this.Top, UseLayoutRounding = this.UseLayoutRounding
+                };
+            }
+            if (atmosphereWindow.IsVisible) return;
+            atmosphereWindow.Show();
+            PositionAtmosphere();
         }
 
         AtmosphereKind ChooseAtmosphere(double now, string baseState, out double strength)
@@ -225,6 +267,7 @@ namespace FireflyPet
             if (kind == AtmosphereKind.Off)
             {
                 atmosphereLayer.Visibility = Visibility.Hidden;
+                if (atmosphereWindow != null && atmosphereWindow.IsVisible) atmosphereWindow.Hide();
                 return;
             }
 
@@ -290,6 +333,7 @@ namespace FireflyPet
                 atmosphereDrift[i].Y = Math.Cos(phase * .7) * (transform ? 7 : kind == AtmosphereKind.Success ? 6 : 3);
             }
             atmosphereLayer.Visibility = Visibility.Visible;
+            ShowAtmosphere();
         }
 
         void UpdateAtmosphere(double now, string state)

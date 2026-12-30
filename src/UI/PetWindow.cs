@@ -70,8 +70,8 @@ namespace FireflyPet
         bool displaySettingsHooked;
         BitmapSource[,] frames;
         long skinGeneration;
-        bool skinLoading;
-        string pendingSkin;
+        bool skinLoading, pendingSkinFromConfig, resumeConfigAfterMenu;
+        string pendingSkin, appliedSkin;
         MenuItem skinMenu;
 
         // 视图
@@ -275,12 +275,6 @@ namespace FireflyPet
             tickTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = ActiveTickSpan };
             tickTimer.Tick += (s, e) => Tick();
             tickTimer.Start();
-            IsVisibleChanged += (s, e) =>
-            {
-                tickTimer.IsEnabled = IsVisible;
-                if (IsVisible) WakeFrameRate();
-                else { bubbleHover = false; bubbleRemainMs = 0; EndBall(); EndGame(false); ReleaseGamePools(); }
-            };
             Closed += (s, e) => CloseFloats();
             // 换日、计时、会话超时这些不看画面，每秒一次，藏起来也照常
             var stale = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -339,6 +333,7 @@ namespace FireflyPet
             {
                 Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
                 if (tickTimer != null) tickTimer.Stop();
+                if (atmosphereWindow != null) { atmosphereWindow.Close(); atmosphereWindow = null; }
                 DisposeEventWatcher();
                 DisposeConfigWatcher();
                 DisposeCuePlayer();
@@ -367,6 +362,7 @@ namespace FireflyPet
                     Interlocked.Exchange(ref cachedDipScaleY, 0);
                     RefreshDipScale();
                     EnsureOnScreen();
+                    PositionAtmosphere();
                 }));
             }
             catch { }
@@ -377,6 +373,25 @@ namespace FireflyPet
             foreach (var s in sessions.Values)
                 if (s.State == "running" || s.State == "waiting") return true;
             return false;
+        }
+
+        void OnPetVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e)
+        {
+            if (tickTimer != null) tickTimer.IsEnabled = IsVisible;
+            if (IsVisible)
+            {
+                // Only visible ticks contribute elapsed time to throttled overlays.
+                lastTickMs = clock.Elapsed.TotalMilliseconds;
+                WakeFrameRate();
+                return;
+            }
+            RenderAtmosphere(AtmosphereKind.Off, lastTickMs, 0);
+            ResetHiddenLife48();
+            bubbleHover = false;
+            bubbleRemainMs = 0;
+            EndBall();
+            EndGame(false);
+            ReleaseGamePools();
         }
 
         void WakeFrameRate()
@@ -707,25 +722,30 @@ namespace FireflyPet
             // 先按旧截止时间判定，已结束的结果只保留用于去重。
             bool continuing = resultPose == WorkPose.Celebrate && ResultActive(clock.Elapsed.TotalMilliseconds);
             CancelLife48Eggs();
+            if (!next.Tracks.ContainsKey("celebrate"))
+            {
+                RemoveVisualOverlays(name => name == "celebrate");
+                if (curAnim == "celebrate") curAnim = overlay.HasValue ? overlay.Value.Key : BaseState();
+            }
             frames = next.Frames;
             ApplyMotionRows(next);
             ApplyV4Companions(next);
             ApplyClassicWorkBridges(next);
+            appliedSkin = next.Name;
             // 旧道具和过渡已清空，按新轨道重算总长，沿用原来的 resultSince。
             if (continuing) SetCelebrationTiming();
         }
 
-        void ApplyLoadedSpriteSheet(BitmapImage bmp, string loadedName)
-        {
-            ApplyPreparedSkin(PrepareSkin(bmp, loadedName));
-        }
-
         void LoadSprites()
         {
-            // 启动或外部配置重载时，之前菜单发起的请求不再有效。
+            // Only startup needs a sheet synchronously, before the first window is shown.
             skinGeneration++;
             pendingSkin = null;
-            string sheetName = Config.NormalizeSpritesheet(cfg.Spritesheet);
+            ApplyPreparedSkin(PrepareConfiguredSkin(Config.NormalizeSpritesheet(cfg.Spritesheet)));
+        }
+
+        static PreparedSkin PrepareConfiguredSkin(string sheetName)
+        {
             string sheet = ResolveAssetPath(sheetName, Program.AppDir);
             BitmapImage bmp = TryLoadValidSheet(sheet);
             if (bmp == null)
@@ -739,11 +759,12 @@ namespace FireflyPet
                 }
             }
             if (bmp == null) throw new InvalidDataException("精灵表缺失或尺寸不足（需要至少 " + (CellW * 8) + "×" + (CellH * 11) + "）：" + sheet);
-            ApplyLoadedSpriteSheet(bmp, sheetName);
+            return PrepareSkin(bmp, sheetName);
         }
 
         void BuildView()
         {
+            IsVisibleChanged += OnPetVisibilityChanged;
             root = new Grid();
             root.RowDefinitions.Add(new RowDefinition());
             root.RowDefinitions.Add(new RowDefinition());
@@ -799,7 +820,7 @@ namespace FireflyPet
             fx = new Canvas { IsHitTestVisible = false };
             nightGlow = new Ellipse { IsHitTestVisible = false, Visibility = Visibility.Collapsed, Fill = NightSteps[0] };
             spriteHost.Children.Add(nightGlow);
-            BuildAtmosphereLayer(spriteHost);
+            BuildAtmosphereLayer();
             spriteHost.Children.Add(sprite);
             spriteHost.Children.Add(fx);
             BuildActionLayer(spriteHost);
@@ -1058,18 +1079,14 @@ namespace FireflyPet
             }
         }
 
+        bool ConfiguredSkinApplied()
+        {
+            return string.Equals(appliedSkin, Config.NormalizeSpritesheet(cfg.Spritesheet), StringComparison.OrdinalIgnoreCase);
+        }
+
         void ReloadSpritesAndTrayIcon()
         {
-            try
-            {
-                LoadSprites();
-            }
-            catch (Exception e)
-            {
-                Program.Log("重载精灵表失败，保留当前贴图: " + e.Message);
-                return;
-            }
-            RefreshSpriteViewAndTray();
+            QueueSkinLoad(Config.NormalizeSpritesheet(cfg.Spritesheet), true);
         }
 
         bool SwitchSkin(string file)
@@ -1081,15 +1098,28 @@ namespace FireflyPet
                 Say("皮肤文件名无效（仅支持 assets 目录下的 .png 文件）～", 1, 4000, true);
                 return false;
             }
-            // true 表示已受理。只允许一张大图正在解码，连点时仅保留最后一次选择。
+            return QueueSkinLoad(file, false);
+        }
+
+        bool QueueSkinLoad(string file, bool fromConfig)
+        {
+            if (isClosed || Dispatcher.HasShutdownStarted) return false;
+            // One decoder, one latest request across menu selections and file changes.
             skinGeneration++;
+            // The latest request may be active or queued. Carry a displaced config
+            // request across rapid menu choices, never across a completed fallback.
+            resumeConfigAfterMenu = !fromConfig && skinLoading && (pendingSkinFromConfig || resumeConfigAfterMenu);
             pendingSkin = file;
+            pendingSkinFromConfig = fromConfig;
+            // WPF toggles the clicked item before the new sheet has decoded.
+            RefreshSkinChecks();
             return skinLoading || StartSkinLoad();
         }
 
         bool StartSkinLoad()
         {
             string file = pendingSkin;
+            bool fromConfig = pendingSkinFromConfig;
             pendingSkin = null;
             long generation = skinGeneration;
             Dispatcher ui = Dispatcher;
@@ -1098,17 +1128,21 @@ namespace FireflyPet
                 PreparedSkin next = null;
                 try
                 {
-                    var bmp = TryLoadValidSheet(ResolveAssetPath(file, Program.AppDir));
-                    if (bmp != null) next = PrepareSkin(bmp, file);
+                    if (fromConfig) next = PrepareConfiguredSkin(file);
+                    else
+                    {
+                        var bmp = TryLoadValidSheet(ResolveAssetPath(file, Program.AppDir));
+                        if (bmp != null) next = PrepareSkin(bmp, file);
+                    }
                 }
                 catch (Exception e) { Program.Log("切换皮肤失败，保留当前贴图: " + e.Message); }
-                try { ui.BeginInvoke(new Action(() => CompleteSkinLoad(generation, next))); }
+                try { ui.BeginInvoke(new Action(() => CompleteSkinLoad(generation, next, fromConfig))); }
                 catch (InvalidOperationException) { } // Dispatcher 已退出。
             });
             return skinLoading;
         }
 
-        void CompleteSkinLoad(long generation, PreparedSkin next)
+        void CompleteSkinLoad(long generation, PreparedSkin next, bool fromConfig)
         {
             Dispatcher.VerifyAccess();
             skinLoading = false;
@@ -1118,25 +1152,33 @@ namespace FireflyPet
                 if (pendingSkin != null) StartSkinLoad();
                 return;
             }
+            bool resumeConfig = resumeConfigAfterMenu;
+            resumeConfigAfterMenu = false;
             if (next == null)
             {
                 Say("这张皮肤图无法加载，继续用原来的皮肤～", 1, 4000, true);
+                if (resumeConfig && !ConfiguredSkinApplied()) ReloadSpritesAndTrayIcon();
             }
             else
             {
                 ApplyPreparedSkin(next);
-                cfg.Spritesheet = next.Name;
+                // Config reload has already adopted the external settings. Do not
+                // write them back or persist a temporary fallback over the user's choice.
+                if (!fromConfig) cfg.Spritesheet = next.Name;
                 RefreshSpriteViewAndTray();
                 WakeFrameRate();
-                SaveConfig();
+                if (!fromConfig) SaveConfig();
             }
+            RefreshSkinChecks();
+        }
+
+        void RefreshSkinChecks()
+        {
             // 加载途中可能再次打开菜单，只更新当前菜单的勾选项。
-            if (skinMenu != null)
-            {
-                string selected = Config.NormalizeSpritesheet(cfg.Spritesheet);
-                foreach (MenuItem item in skinMenu.Items)
-                    if (item.IsCheckable) item.IsChecked = string.Equals(item.Tag as string, selected, StringComparison.OrdinalIgnoreCase);
-            }
+            if (skinMenu == null) return;
+            string selected = appliedSkin ?? Config.NormalizeSpritesheet(cfg.Spritesheet);
+            foreach (MenuItem item in skinMenu.Items)
+                if (item.IsCheckable) item.IsChecked = string.Equals(item.Tag as string, selected, StringComparison.OrdinalIgnoreCase);
         }
 
         static string TruncateTrayText(string text)
@@ -1261,7 +1303,7 @@ namespace FireflyPet
 
             skinMenu = new MenuItem { Header = "外观 / 皮肤" };
             var skins = ScanSkins();
-            string curSkin = Config.NormalizeSpritesheet(cfg.Spritesheet);
+            string curSkin = appliedSkin ?? Config.NormalizeSpritesheet(cfg.Spritesheet);
             if (skins.Count == 0)
             {
                 skinMenu.Items.Add(new MenuItem { Header = "（assets 目录下暂无皮肤）", IsEnabled = false });
@@ -1401,7 +1443,8 @@ namespace FireflyPet
 
         void TickAt(double now, DateTime t)
         {
-            double dt = Math.Min(now - lastTickMs, 200);
+            double elapsed = now - lastTickMs;
+            double dt = Math.Min(elapsed, 200);
             lastTickMs = now;
 
             string baseState = BaseState();
@@ -1444,15 +1487,15 @@ namespace FireflyPet
 
             if (want != curAnim)
             {
+                frameIdx = EntryFrame(want);
                 curAnim = want;
-                frameIdx = 0;
                 frameElapsed = 0;
-                curFrameDur = curAnim == "look" ? 0 : FrameDur(curAnim, 0);
+                curFrameDur = curAnim == "look" ? 0 : FrameDur(curAnim, frameIdx);
                 if (curAnim == "rest") WakeFrameRate();
                 // 前一个动作所消耗的 Tick 不计入新动作，否则第一个关键姿势可能直接被跳过。
                 Advance(0);
             }
-            else Advance(dt);
+            else Advance(ThrottledOverlay ? elapsed : dt);
             UpdateAtmosphere(now, baseState);
 
             // 气泡（悬停暂停倒计时，到期自动推进重要气泡短队列）
@@ -1789,6 +1832,7 @@ namespace FireflyPet
             {
                 if (++n > 30) { timer.Stop(); return; }
                 var rtb = new RenderTargetBitmap((int)Math.Ceiling(ActualWidth), (int)Math.Ceiling(ActualHeight), 96, 96, PixelFormats.Pbgra32);
+                if (atmosphereWindow != null && atmosphereWindow.IsVisible) rtb.Render(atmosphereRoot);
                 rtb.Render(root);
                 var enc = new PngBitmapEncoder();
                 enc.Frames.Add(BitmapFrame.Create(rtb));
