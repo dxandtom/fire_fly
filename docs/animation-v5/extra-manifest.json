@@ -1,0 +1,94 @@
+{
+  "classic": {
+    "seat": {
+      "count": 48,
+      "unique_visible": 47,
+      "min_significant_changed_pixels": 271,
+      "median_significant_changed_pixels": 431.0,
+      "min_visible_pixels": 8232,
+      "max_visible_pixels": 8538,
+      "source_keys": 4,
+      "intervals": [
+        16,
+        10,
+        10,
+        12
+      ],
+      "high_occlusion_risk_pairs": []
+    },
+    "moment0": {
+      "count": 48,
+      "unique_visible": 48,
+      "min_significant_changed_pixels": 1867,
+      "median_significant_changed_pixels": 4842.0,
+      "min_visible_pixels": 10461,
+      "max_visible_pixels": 13394,
+      "source_keys": 8,
+      "intervals": [
+        6,
+        5,
+        5,
+        7,
+        11,
+        6,
+        7
+      ],
+      "high_occlusion_risk_pairs": []
+    },
+    "moment1": {
+      "count": 48,
+      "unique_visible": 47,
+      "min_significant_changed_pixels": 4151,
+      "median_significant_changed_pixels": 6278.0,
+      "min_visible_pixels": 11743,
+      "max_visible_pixels": 13394,
+      "source_keys": 8,
+      "intervals": [
+        5,
+        5,
+        6,
+        7,
+        9,
+        6,
+        9
+      ],
+      "high_occlusion_risk_pairs": []
+    }
+  },
+  "casual": {
+    "seat": {
+      "count": 48,
+      "unique_visible": 47,
+      "min_significant_changed_pixels": 433,
+      "median_significant_changed_pixels": 820.0,
+      "min_visible_pixels": 10748,
+      "max_visible_pixels": 11070,
+      "source_keys": 4,
+      "intervals": [
+        16,
+        10,
+        10,
+        12
+      ],
+      "high_occlusion_risk_pairs": []
+    }
+  },
+  "military": {
+    "seat": {
+      "count": 48,
+      "unique_visible": 47,
+      "min_significant_changed_pixels": 3285,
+      "median_significant_changed_pixels": 4326.0,
+      "min_visible_pixels": 10742,
+      "max_visible_pixels": 11308,
+      "source_keys": 4,
+      "intervals": [
+        16,
+        10,
+        10,
+        12
+      ],
+      "high_occlusion_risk_pairs": []
+    }
+  }
+}

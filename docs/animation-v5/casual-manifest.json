@@ -1,0 +1,624 @@
+{
+  "skin": "casual",
+  "base": "4eee06d9babcd3e282736e6bb5e329b133d49bcc",
+  "tracks": {
+    "idle": {
+      "key_count": 8,
+      "source": "existing atlas",
+      "interpolation": {
+        "count": 48,
+        "unique_visible": 48,
+        "min_significant_changed_pixels": 2553,
+        "median_significant_changed_pixels": 5273.0,
+        "min_visible_pixels": 12931,
+        "max_visible_pixels": 14147,
+        "source_keys": 8,
+        "intervals": [
+          6,
+          6,
+          6,
+          6,
+          6,
+          6,
+          6,
+          6
+        ],
+        "high_occlusion_risk_pairs": []
+      },
+      "report": {
+        "count": 48,
+        "unique_visible": 48,
+        "min_significant_changed_pixels": 2553,
+        "median_significant_changed_pixels": 5273.0,
+        "min_visible_pixels": 12931,
+        "max_visible_pixels": 14147
+      }
+    },
+    "think": {
+      "key_count": 11,
+      "source": "existing atlas",
+      "interpolation": [
+        {
+          "count": 12,
+          "unique_visible": 12,
+          "min_significant_changed_pixels": 4237,
+          "median_significant_changed_pixels": 5102.0,
+          "min_visible_pixels": 12257,
+          "max_visible_pixels": 13208,
+          "source_keys": 3,
+          "intervals": [
+            6,
+            5
+          ],
+          "high_occlusion_risk_pairs": []
+        },
+        {
+          "count": 21,
+          "unique_visible": 20,
+          "min_significant_changed_pixels": 4855,
+          "median_significant_changed_pixels": 7459.5,
+          "min_visible_pixels": 12003,
+          "max_visible_pixels": 12740,
+          "source_keys": 7,
+          "intervals": [
+            4,
+            4,
+            3,
+            3,
+            3,
+            3
+          ],
+          "high_occlusion_risk_pairs": []
+        },
+        {
+          "count": 17,
+          "unique_visible": 17,
+          "min_significant_changed_pixels": 2390,
+          "median_significant_changed_pixels": 7669.0,
+          "min_visible_pixels": 12130,
+          "max_visible_pixels": 13208,
+          "source_keys": 5,
+          "intervals": [
+            4,
+            4,
+            4,
+            4
+          ],
+          "high_occlusion_risk_pairs": []
+        }
+      ],
+      "report": {
+        "count": 48,
+        "unique_visible": 46,
+        "min_significant_changed_pixels": 2390,
+        "median_significant_changed_pixels": 7183.0,
+        "min_visible_pixels": 12003,
+        "max_visible_pixels": 13208
+      }
+    },
+    "read": {
+      "key_count": 16,
+      "source": "existing atlas",
+      "interpolation": [
+        {
+          "count": 16,
+          "unique_visible": 16,
+          "min_significant_changed_pixels": 5485,
+          "median_significant_changed_pixels": 7104.0,
+          "min_visible_pixels": 12079,
+          "max_visible_pixels": 13208,
+          "source_keys": 8,
+          "intervals": [
+            3,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2
+          ],
+          "high_occlusion_risk_pairs": []
+        },
+        {
+          "count": 33,
+          "unique_visible": 33,
+          "min_significant_changed_pixels": 1903,
+          "median_significant_changed_pixels": 3969.5,
+          "min_visible_pixels": 11880,
+          "max_visible_pixels": 12156,
+          "source_keys": 9,
+          "intervals": [
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            3,
+            3,
+            3
+          ],
+          "high_occlusion_risk_pairs": []
+        }
+      ],
+      "report": {
+        "count": 48,
+        "unique_visible": 48,
+        "min_significant_changed_pixels": 1903,
+        "median_significant_changed_pixels": 4432.0,
+        "min_visible_pixels": 11880,
+        "max_visible_pixels": 13208
+      }
+    },
+    "type": {
+      "key_count": 9,
+      "source": "original new terminal drawing (8 keys), current neutral",
+      "interpolation": [
+        {
+          "count": 16,
+          "unique_visible": 16,
+          "min_significant_changed_pixels": 2990,
+          "median_significant_changed_pixels": 3696.0,
+          "min_visible_pixels": 13208,
+          "max_visible_pixels": 14050,
+          "source_keys": 3,
+          "intervals": [
+            8,
+            7
+          ],
+          "high_occlusion_risk_pairs": []
+        },
+        {
+          "count": 33,
+          "unique_visible": 33,
+          "min_significant_changed_pixels": 2248,
+          "median_significant_changed_pixels": 3577.5,
+          "min_visible_pixels": 13634,
+          "max_visible_pixels": 13871,
+          "source_keys": 7,
+          "intervals": [
+            5,
+            5,
+            5,
+            5,
+            5,
+            4,
+            4
+          ],
+          "high_occlusion_risk_pairs": []
+        }
+      ],
+      "report": {
+        "count": 48,
+        "unique_visible": 48,
+        "min_significant_changed_pixels": 2248,
+        "median_significant_changed_pixels": 3602.0,
+        "min_visible_pixels": 13208,
+        "max_visible_pixels": 14050
+      }
+    },
+    "wave": {
+      "key_count": 9,
+      "source": "existing atlas",
+      "interpolation": {
+        "count": 48,
+        "unique_visible": 47,
+        "min_significant_changed_pixels": 3246,
+        "median_significant_changed_pixels": 7660.0,
+        "min_visible_pixels": 13073,
+        "max_visible_pixels": 14142,
+        "source_keys": 10,
+        "intervals": [
+          6,
+          6,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5
+        ],
+        "high_occlusion_risk_pairs": []
+      },
+      "report": {
+        "count": 48,
+        "unique_visible": 47,
+        "min_significant_changed_pixels": 3246,
+        "median_significant_changed_pixels": 7660.0,
+        "min_visible_pixels": 13073,
+        "max_visible_pixels": 14142
+      }
+    },
+    "approval": {
+      "key_count": 17,
+      "source": "existing atlas",
+      "interpolation": [
+        {
+          "count": 32,
+          "unique_visible": 32,
+          "min_significant_changed_pixels": 2597,
+          "median_significant_changed_pixels": 5205.0,
+          "min_visible_pixels": 11966,
+          "max_visible_pixels": 13208,
+          "source_keys": 13,
+          "intervals": [
+            3,
+            3,
+            3,
+            3,
+            3,
+            3,
+            3,
+            2,
+            2,
+            2,
+            2,
+            2
+          ],
+          "high_occlusion_risk_pairs": []
+        },
+        {
+          "count": 17,
+          "unique_visible": 17,
+          "min_significant_changed_pixels": 2946,
+          "median_significant_changed_pixels": 4516.0,
+          "min_visible_pixels": 11673,
+          "max_visible_pixels": 12001,
+          "source_keys": 5,
+          "intervals": [
+            4,
+            4,
+            3,
+            3,
+            3
+          ],
+          "high_occlusion_risk_pairs": []
+        }
+      ],
+      "report": {
+        "count": 48,
+        "unique_visible": 48,
+        "min_significant_changed_pixels": 2597,
+        "median_significant_changed_pixels": 5091.0,
+        "min_visible_pixels": 11673,
+        "max_visible_pixels": 13208
+      }
+    },
+    "fail": {
+      "key_count": 9,
+      "source": "original new worried-to-resolved drawing (8 keys), current neutral",
+      "interpolation": {
+        "count": 48,
+        "unique_visible": 47,
+        "min_significant_changed_pixels": 3083,
+        "median_significant_changed_pixels": 5614.0,
+        "min_visible_pixels": 13208,
+        "max_visible_pixels": 14363,
+        "source_keys": 10,
+        "intervals": [
+          6,
+          6,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5
+        ],
+        "high_occlusion_risk_pairs": []
+      },
+      "report": {
+        "count": 48,
+        "unique_visible": 47,
+        "min_significant_changed_pixels": 3083,
+        "median_significant_changed_pixels": 5614.0,
+        "min_visible_pixels": 13208,
+        "max_visible_pixels": 14363
+      }
+    },
+    "pat": {
+      "key_count": 15,
+      "source": "existing atlas",
+      "interpolation": {
+        "count": 48,
+        "unique_visible": 47,
+        "min_significant_changed_pixels": 3348,
+        "median_significant_changed_pixels": 5523.0,
+        "min_visible_pixels": 13208,
+        "max_visible_pixels": 13589,
+        "source_keys": 16,
+        "intervals": [
+          4,
+          4,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3
+        ],
+        "high_occlusion_risk_pairs": []
+      },
+      "report": {
+        "count": 48,
+        "unique_visible": 47,
+        "min_significant_changed_pixels": 3348,
+        "median_significant_changed_pixels": 5523.0,
+        "min_visible_pixels": 13208,
+        "max_visible_pixels": 13589
+      }
+    },
+    "rest": {
+      "key_count": 10,
+      "source": "existing atlas",
+      "interpolation": [
+        {
+          "count": 32,
+          "unique_visible": 32,
+          "min_significant_changed_pixels": 3536,
+          "median_significant_changed_pixels": 5700.0,
+          "min_visible_pixels": 11747,
+          "max_visible_pixels": 13214,
+          "source_keys": 7,
+          "intervals": [
+            6,
+            5,
+            5,
+            5,
+            5,
+            5
+          ],
+          "high_occlusion_risk_pairs": []
+        },
+        {
+          "count": 17,
+          "unique_visible": 17,
+          "min_significant_changed_pixels": 4998,
+          "median_significant_changed_pixels": 6229.0,
+          "min_visible_pixels": 11083,
+          "max_visible_pixels": 11879,
+          "source_keys": 4,
+          "intervals": [
+            5,
+            4,
+            4,
+            4
+          ],
+          "high_occlusion_risk_pairs": []
+        }
+      ],
+      "report": {
+        "count": 48,
+        "unique_visible": 48,
+        "min_significant_changed_pixels": 3536,
+        "median_significant_changed_pixels": 5835.0,
+        "min_visible_pixels": 11083,
+        "max_visible_pixels": 13214
+      }
+    },
+    "play": {
+      "key_count": 9,
+      "source": "original new warm firefly-catching drawing (8 keys), current neutral",
+      "interpolation": {
+        "count": 48,
+        "unique_visible": 47,
+        "min_significant_changed_pixels": 6440,
+        "median_significant_changed_pixels": 8807.0,
+        "min_visible_pixels": 13208,
+        "max_visible_pixels": 14496,
+        "source_keys": 10,
+        "intervals": [
+          6,
+          6,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5
+        ],
+        "high_occlusion_risk_pairs": []
+      },
+      "report": {
+        "count": 48,
+        "unique_visible": 47,
+        "min_significant_changed_pixels": 6440,
+        "median_significant_changed_pixels": 8807.0,
+        "min_visible_pixels": 13208,
+        "max_visible_pixels": 14496
+      }
+    },
+    "subagent": {
+      "key_count": 9,
+      "source": "original new polite welcome/encouragement drawing (8 keys), current neutral",
+      "interpolation": {
+        "count": 48,
+        "unique_visible": 47,
+        "min_significant_changed_pixels": 4992,
+        "median_significant_changed_pixels": 7390.0,
+        "min_visible_pixels": 13208,
+        "max_visible_pixels": 14628,
+        "source_keys": 10,
+        "intervals": [
+          6,
+          6,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5
+        ],
+        "high_occlusion_risk_pairs": []
+      },
+      "report": {
+        "count": 48,
+        "unique_visible": 47,
+        "min_significant_changed_pixels": 4992,
+        "median_significant_changed_pixels": 7390.0,
+        "min_visible_pixels": 13208,
+        "max_visible_pixels": 14628
+      }
+    },
+    "celebrate": {
+      "key_count": 9,
+      "source": "existing atlas",
+      "interpolation": {
+        "count": 48,
+        "unique_visible": 47,
+        "min_significant_changed_pixels": 5093,
+        "median_significant_changed_pixels": 7390.0,
+        "min_visible_pixels": 12433,
+        "max_visible_pixels": 13840,
+        "source_keys": 10,
+        "intervals": [
+          6,
+          6,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5
+        ],
+        "high_occlusion_risk_pairs": []
+      },
+      "report": {
+        "count": 48,
+        "unique_visible": 47,
+        "min_significant_changed_pixels": 5093,
+        "median_significant_changed_pixels": 7390.0,
+        "min_visible_pixels": 12433,
+        "max_visible_pixels": 13840
+      }
+    },
+    "jump": {
+      "key_count": 15,
+      "source": "existing atlas",
+      "interpolation": {
+        "count": 48,
+        "unique_visible": 47,
+        "min_significant_changed_pixels": 4948,
+        "median_significant_changed_pixels": 8331.0,
+        "min_visible_pixels": 12780,
+        "max_visible_pixels": 14477,
+        "source_keys": 16,
+        "intervals": [
+          4,
+          4,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3
+        ],
+        "high_occlusion_risk_pairs": []
+      },
+      "report": {
+        "count": 48,
+        "unique_visible": 47,
+        "min_significant_changed_pixels": 4948,
+        "median_significant_changed_pixels": 8331.0,
+        "min_visible_pixels": 12780,
+        "max_visible_pixels": 14477
+      }
+    },
+    "run-right": {
+      "key_count": 8,
+      "source": "existing atlas",
+      "interpolation": {
+        "count": 48,
+        "unique_visible": 48,
+        "min_significant_changed_pixels": 7889,
+        "median_significant_changed_pixels": 9123.0,
+        "min_visible_pixels": 11413,
+        "max_visible_pixels": 13730,
+        "source_keys": 8,
+        "intervals": [
+          6,
+          6,
+          6,
+          6,
+          6,
+          6,
+          6,
+          6
+        ],
+        "high_occlusion_risk_pairs": []
+      },
+      "report": {
+        "count": 48,
+        "unique_visible": 48,
+        "min_significant_changed_pixels": 7889,
+        "median_significant_changed_pixels": 9123.0,
+        "min_visible_pixels": 11413,
+        "max_visible_pixels": 13730
+      }
+    },
+    "run-left": {
+      "key_count": 8,
+      "source": "existing atlas",
+      "interpolation": {
+        "count": 48,
+        "unique_visible": 48,
+        "min_significant_changed_pixels": 7650,
+        "median_significant_changed_pixels": 9131.0,
+        "min_visible_pixels": 11653,
+        "max_visible_pixels": 13794,
+        "source_keys": 8,
+        "intervals": [
+          6,
+          6,
+          6,
+          6,
+          6,
+          6,
+          6,
+          6
+        ],
+        "high_occlusion_risk_pairs": []
+      },
+      "report": {
+        "count": 48,
+        "unique_visible": 48,
+        "min_significant_changed_pixels": 7650,
+        "median_significant_changed_pixels": 9131.0,
+        "min_visible_pixels": 11653,
+        "max_visible_pixels": 13794
+      }
+    }
+  },
+  "files": [
+    "/workspace/shared/firefly-v5-casual/firefly-casual-motion48-0.png",
+    "/workspace/shared/firefly-v5-casual/firefly-casual-motion48-1.png",
+    "/workspace/shared/firefly-v5-casual/firefly-casual-motion48-2.png",
+    "/workspace/shared/firefly-v5-casual/firefly-casual-motion48-3.png",
+    "/workspace/shared/firefly-v5-casual/firefly-casual-motion48-4.png"
+  ],
+  "source_refs": [
+    "https://www.youtube.com/watch?v=eFXQqY3ia6k",
+    "https://www.bilibili.com/list/189283155?bvid=BV1HS411P7Ya&oid=1905574696",
+    "https://dyberpet.com/mods/"
+  ],
+  "notes": "Each key is an original drawing (current repository or newly generated); intermediate frames alpha-aware optical flow; no third-party assets copied."
+}

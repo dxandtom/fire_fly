@@ -81,7 +81,13 @@ namespace FireflyPet
                 Program.MotionCompanionRows("firefly-classic-work-transitions.png") == 2 &&
                 Program.ResolveSkinName("firefly-classic-work-transitions.png") == null &&
                 Program.MotionCompanionRows("firefly-custom-work-transitions.png") == 0 &&
-                Program.MotionCompanionRows("firefly-custom-rig.png") == 0,
+                Program.MotionCompanionRows("firefly-custom-rig.png") == 0 &&
+                Program.MotionCompanionRows("firefly-military-motion48-4.png") == 18 &&
+                Program.MotionCompanionRows("firefly-casual-motion48-extra.png") == 18 &&
+                Program.ResolveSkinName("firefly-casual-motion48-extra.png") == null &&
+                Program.ResolveSkinName("firefly-classic-motion48-0.png") == null &&
+                Program.MotionCompanionRows("firefly-classic-motion48-5.png") == 0 &&
+                Program.MotionCompanionRows("firefly-custom-motion48-0.png") == 0,
                 "V4 only fixed local companion names");
             CheckClassicHandoffRouting();
             AssertCase(V4BridgeRequest(true, 1, 0) == 0 && V4BridgeRequest(true, -1, 0) == 1 &&
@@ -700,7 +706,7 @@ namespace FireflyPet
                 Program.AppDir = IOPath.GetDirectoryName(IOPath.GetFullPath(assetsDir));
                 var bitmap = TryLoadValidSheet(ResolveAssetPath(Program.DefaultSprite, Program.AppDir));
                 AssertCase(bitmap != null, "bundled classic atlas decodes through real loader");
-                PreparedSkin bundled = PrepareSkin(bitmap, Program.DefaultSprite);
+                PreparedSkin bundled = PrepareSkin(bitmap, Program.DefaultSprite, false);
                 Anim idle;
                 AssertCase(bundled.Tracks.TryGetValue("idle", out idle) && idle.Dur.Length == 8 &&
                     idle.RowAt(0) == MotionV3FirstRow,
@@ -726,7 +732,7 @@ namespace FireflyPet
             {
                 Program.AppDir = IOPath.GetDirectoryName(IOPath.GetFullPath(assetsDir));
                 var bitmap = TryLoadValidSheet(ResolveAssetPath(Program.DefaultSprite, Program.AppDir));
-                var prepared = PrepareSkin(bitmap, Program.DefaultSprite);
+                var prepared = PrepareSkin(bitmap, Program.DefaultSprite, false);
                 AssertCase(prepared.WorkBridgeValid.All(v => v), "both bundled handoff rows match exact neutral and loop anchors");
                 // A stale row must not activate merely because all its cells contain ink.
                 var oneTrack = prepared.Tracks["read"];
@@ -1184,7 +1190,7 @@ namespace FireflyPet
         void CheckCelebrationSkinSwitch(PreparedSkin casual)
         {
             var bitmap = TryLoadValidSheet(ResolveAssetPath(Program.DefaultSprite, Program.AppDir));
-            var classic = PrepareSkin(bitmap, Program.DefaultSprite);
+            var classic = PrepareSkin(bitmap, Program.DefaultSprite, false);
             foreach (bool expired in new[] { false, true })
             {
                 ResetMotionResult();
@@ -1504,6 +1510,104 @@ namespace FireflyPet
             ResetMotionResult(); lastTickMs = 0; curAnim = "idle"; frameIdx = 0; curFrameDur = frameElapsed = 0;
         }
 
+        static void CheckBundledMotion48(string temp, string assetsDir, string skin)
+        {
+            string savedApp = Program.AppDir;
+            var pet = new PetWindow(temp);
+            try
+            {
+                Program.AppDir = IOPath.GetDirectoryName(IOPath.GetFullPath(assetsDir));
+                var bitmap = TryLoadValidSheet(ResolveAssetPath(skin, Program.AppDir));
+                var prepared = PrepareSkin(bitmap, skin);
+                var pixels = new byte[CellW * CellH * 4];
+                var scan = new byte[CellW * 4];
+                foreach (string key in MotionV3Tracks)
+                {
+                    AssertCase(prepared.Tracks.ContainsKey(key) && IsMotion48(prepared.Tracks[key]),
+                        "all 48 authored frames pass real per-track validation: " + skin + "/" + key);
+                    var track = prepared.Tracks[key];
+                    AssertCase(track.Dur.Min() >= DenseMotionTickMs,
+                        "no requested display step shorter than dispatcher target: " + key);
+                    for (int i = 0; i < Motion48Count; i++)
+                        AssertCase(prepared.Frames[track.RowAt(i), track.Column(i)].IsFrozen,
+                            "selected skin independent immutable frame " + key + "/" + i);
+                }
+                AssertCase(prepared.WorkBridgeValid.All(x => x) &&
+                    prepared.WorkBridgeAnchor.All(x => x == 15), "both 16-cell prop handoffs match steady anchor");
+                var read = prepared.Tracks["read"]; var jump = prepared.Tracks["jump"];
+                AssertCase(prepared.WorkBridgeExit[prepared.Frames[read.RowAt(15),read.Column(15)]] == 15,
+                    "exact work anchor maps to late entry pose");
+                var group = LoadV4Companion(skin, "-motion48-0", Motion48GroupRows, pixels);
+                var idle = prepared.Tracks["idle"];
+                var neutral = prepared.Frames[idle.RowAt(0),idle.Column(0)];
+                group[0, 1] = null;
+                AssertCase(!ReadMotion48Track(group, 0, "idle", neutral, pixels, scan) &&
+                    ReadMotion48Track(group, 6, "think", neutral, pixels, scan),
+                    "missing frame rejects only malformed track, sibling remains valid");
+                // Check the renderer's actual range selection and approved single-hop timing.
+                pet.ApplyPreparedSkin(prepared);
+                pet.cfg.RichMotion = true;
+                pet.cfg.LifeEnabled = true; pet.v4IdleEligible = true;
+                pet.actionFrame = null;
+                AssertCase(!pet.UsesV4Frame, "layered V4 idle yields to visible dense idle");
+                var seat = prepared.Tracks["seat"];
+                AssertCase(IsMotion48(seat) && seat.TotalMs == 2030 && pet.CanV4Seat("idle"),
+                    "dense same-skin seat loop is selected and retains its original duration");
+                for (int i = 0, age = 0; i < Motion48Count; age += seat.Dur[i++])
+                    AssertCase(pet.V4SeatFrame(age) == pet.frames[seat.RowAt(i),seat.Column(i)],
+                        "actual V4 seat renderer selects dense frame " + i);
+                pet.v4SeatActive = false;
+                if (skin == Program.DefaultSprite)
+                {
+                    for (int m = 0; m < 2; m++)
+                    {
+                        string key = pet.Moment48Key(m);
+                        Anim moment = prepared.Tracks[key];
+                        AssertCase(IsMotion48(moment) && pet.HasV4Moment(m) &&
+                            pet.V4MomentMs(m) == (m == 0 ? 2020 : 1960),
+                            "classic rare moment has validated dense frames and original timing");
+                        pet.v4Moment = m; pet.v4MomentSince = 0;
+                        for (int i = 0, age = 0; i < Motion48Count; age += moment.Dur[i++])
+                        {
+                            pet.v4Now = age;
+                            AssertCase(pet.V4Frame(neutral) == pet.frames[moment.RowAt(i),moment.Column(i)],
+                                "actual V4 moment renderer selects dense frame " + i);
+                        }
+                    }
+                    pet.v4Moment = -1;
+                }
+                AssertCase(pet.RestHoldStep(pet.ActiveAnimation("rest")) == 47 &&
+                    pet.ActiveAnimation("wake").Dur.Length == 48 && pet.modernHeadFollow,
+                    "rest reaches held pose, reverse wake and original gaze remain available");
+                pet.actionSheetKey = pet.frames[0,0];
+                for (int i = 15, age = 0; i < Motion48Count; age += read.Dur[i++])
+                {
+                    pet.UseActionRange(read, 15, 47, age, true);
+                    AssertCase(pet.actionFrame == pet.frames[read.RowAt(i),read.Column(i)],
+                        "actual work loop selects every authored held-prop frame: " + i);
+                }
+                foreach (string name in new[] { "idle", "jumping", "waving", "pat", "play", "subagent", "running-right", "running-left" })
+                    AssertCase(IsMotion48(pet.ActiveAnimation(name)), "base/overlay resolves dense track: " + name);
+                AssertCase(pet.lightweightJump && pet.MeasureCelebrationMs() == jump.TotalMs + LightCelebrateHoldMs &&
+                    pet.ActiveCelebrationCell(jump.TotalMs, false) == jump.CellAt(47),
+                    "same-skin success uses exactly one 48-frame hop with landed hold; no extra celebration");
+                var handoff = new ClassicPropHandoff();
+                int entered;
+                for (int i = 0; i <= 15; i++)
+                    AssertCase(handoff.Select(0, i*30, out entered, 15, 15, 30) && handoff.Cell == i,
+                        "new prop approach advances every cell: " + i);
+                AssertCase(!handoff.Select(0, 480, out entered, 15, 15, 30) && entered == 0,
+                    "prop steady entry starts once at authored held anchor");
+                AssertCase(handoff.Select(1, 490, out entered, 14, 15, 30) && handoff.Cell == 14,
+                    "new tool reverses current prop at nearest authored exit");
+                var legacy = PrepareSkin(bitmap, skin, false);
+                pet.ApplyPreparedSkin(legacy);
+                AssertCase(!IsMotion48(pet.ActiveAnimation("jumping")) && pet.modernHeadFollow &&
+                    !IsMotion48(pet.ActiveAnimation("idle")), "legacy motion and discrete gaze survive opt-out");
+            }
+            finally { pet.Close(); Program.AppDir = savedApp; }
+        }
+
         static void CheckBundledPat(string temp, string assetsDir, string skin)
         {
             string bin = IOPath.GetDirectoryName(IOPath.GetFullPath(assetsDir));
@@ -1513,7 +1617,7 @@ namespace FireflyPet
                 Program.AppDir = bin;
                 var bitmap = TryLoadValidSheet(ResolveAssetPath(skin, Program.AppDir));
                 AssertCase(bitmap != null, "bundled skin opens: " + skin);
-                PreparedSkin prepared = PrepareSkin(bitmap, skin);
+                PreparedSkin prepared = PrepareSkin(bitmap, skin, false);
                 if (skin != Program.DefaultSprite) CheckBundledLookArtwork(prepared, 130);
                 pet.ApplyPreparedSkin(prepared);
                 pet.cfg.Spritesheet = skin;
@@ -2656,7 +2760,11 @@ namespace FireflyPet
                 {
                     new PetWindow(temp).CheckBundledClassicIdle(args[0]);
                     CheckBundledClassicWork(temp, args[0]);
-                    foreach (string skin in Program.BuiltInSprites) CheckBundledPat(temp, args[0], skin);
+                    foreach (string skin in Program.BuiltInSprites)
+                    {
+                        CheckBundledPat(temp, args[0], skin);
+                        CheckBundledMotion48(temp, args[0], skin);
+                    }
                 }
                 CheckMotionRelease(temp);
                 var w = new PetWindow(temp);

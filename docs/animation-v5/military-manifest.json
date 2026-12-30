@@ -1,0 +1,553 @@
+{
+  "base_commit": "4eee06d9babcd3e282736e6bb5e329b133d49bcc",
+  "phase_diagnostics": {
+    "idle": {
+      "count": 48,
+      "unique_visible": 48,
+      "min_significant_changed_pixels": 2261,
+      "median_significant_changed_pixels": 3965.0,
+      "min_visible_pixels": 11247,
+      "max_visible_pixels": 11683,
+      "source_keys": 8,
+      "intervals": [
+        6,
+        6,
+        6,
+        6,
+        6,
+        6,
+        6,
+        6
+      ],
+      "high_occlusion_risk_pairs": []
+    },
+    "think-entry": {
+      "count": 12,
+      "unique_visible": 12,
+      "min_significant_changed_pixels": 2631,
+      "median_significant_changed_pixels": 5053.0,
+      "min_visible_pixels": 10448,
+      "max_visible_pixels": 11666,
+      "source_keys": 4,
+      "intervals": [
+        4,
+        4,
+        3
+      ],
+      "high_occlusion_risk_pairs": []
+    },
+    "think-hold": {
+      "count": 20,
+      "unique_visible": 20,
+      "min_significant_changed_pixels": 2691,
+      "median_significant_changed_pixels": 4149.0,
+      "min_visible_pixels": 10352,
+      "max_visible_pixels": 10526,
+      "source_keys": 6,
+      "intervals": [
+        4,
+        4,
+        3,
+        3,
+        3,
+        3
+      ],
+      "high_occlusion_risk_pairs": []
+    },
+    "think-idea": {
+      "count": 16,
+      "unique_visible": 16,
+      "min_significant_changed_pixels": 2590,
+      "median_significant_changed_pixels": 4956.0,
+      "min_visible_pixels": 10352,
+      "max_visible_pixels": 11666,
+      "source_keys": 4,
+      "intervals": [
+        5,
+        5,
+        5
+      ],
+      "high_occlusion_risk_pairs": []
+    },
+    "read-entry": {
+      "count": 16,
+      "unique_visible": 16,
+      "min_significant_changed_pixels": 583,
+      "median_significant_changed_pixels": 3009.0,
+      "min_visible_pixels": 10248,
+      "max_visible_pixels": 11666,
+      "source_keys": 4,
+      "intervals": [
+        5,
+        5,
+        5
+      ],
+      "high_occlusion_risk_pairs": []
+    },
+    "read-loop": {
+      "count": 33,
+      "unique_visible": 33,
+      "min_significant_changed_pixels": 690,
+      "median_significant_changed_pixels": 1529.5,
+      "min_visible_pixels": 10227,
+      "max_visible_pixels": 10320,
+      "source_keys": 10,
+      "intervals": [
+        4,
+        4,
+        4,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3
+      ],
+      "high_occlusion_risk_pairs": []
+    },
+    "type-entry": {
+      "count": 16,
+      "unique_visible": 16,
+      "min_significant_changed_pixels": 2052,
+      "median_significant_changed_pixels": 3009.0,
+      "min_visible_pixels": 10245,
+      "max_visible_pixels": 11666,
+      "source_keys": 6,
+      "intervals": [
+        3,
+        3,
+        3,
+        3,
+        3
+      ],
+      "high_occlusion_risk_pairs": []
+    },
+    "type-loop": {
+      "count": 33,
+      "unique_visible": 33,
+      "min_significant_changed_pixels": 1558,
+      "median_significant_changed_pixels": 2675.5,
+      "min_visible_pixels": 10199,
+      "max_visible_pixels": 10323,
+      "source_keys": 11,
+      "intervals": [
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3
+      ],
+      "high_occlusion_risk_pairs": []
+    },
+    "wave": {
+      "count": 48,
+      "unique_visible": 47,
+      "min_significant_changed_pixels": 1079,
+      "median_significant_changed_pixels": 4451.0,
+      "min_visible_pixels": 11659,
+      "max_visible_pixels": 12104,
+      "source_keys": 10,
+      "intervals": [
+        6,
+        6,
+        5,
+        5,
+        5,
+        5,
+        5,
+        5,
+        5
+      ],
+      "high_occlusion_risk_pairs": []
+    },
+    "pat": {
+      "count": 48,
+      "unique_visible": 47,
+      "min_significant_changed_pixels": 1897,
+      "median_significant_changed_pixels": 4982.0,
+      "min_visible_pixels": 11666,
+      "max_visible_pixels": 12584,
+      "source_keys": 16,
+      "intervals": [
+        4,
+        4,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3
+      ],
+      "high_occlusion_risk_pairs": []
+    },
+    "jump": {
+      "count": 48,
+      "unique_visible": 47,
+      "min_significant_changed_pixels": 4516,
+      "median_significant_changed_pixels": 8762.0,
+      "min_visible_pixels": 11666,
+      "max_visible_pixels": 13499,
+      "source_keys": 16,
+      "intervals": [
+        4,
+        4,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3
+      ],
+      "high_occlusion_risk_pairs": []
+    },
+    "run-right": {
+      "count": 48,
+      "unique_visible": 48,
+      "min_significant_changed_pixels": 6855,
+      "median_significant_changed_pixels": 8645.0,
+      "min_visible_pixels": 11996,
+      "max_visible_pixels": 13701,
+      "source_keys": 8,
+      "intervals": [
+        6,
+        6,
+        6,
+        6,
+        6,
+        6,
+        6,
+        6
+      ],
+      "high_occlusion_risk_pairs": []
+    },
+    "run-left": {
+      "count": 48,
+      "unique_visible": 48,
+      "min_significant_changed_pixels": 5487,
+      "median_significant_changed_pixels": 8485.0,
+      "min_visible_pixels": 13345,
+      "max_visible_pixels": 14857,
+      "source_keys": 8,
+      "intervals": [
+        6,
+        6,
+        6,
+        6,
+        6,
+        6,
+        6,
+        6
+      ],
+      "high_occlusion_risk_pairs": []
+    },
+    "approval-entry": {
+      "count": 32,
+      "unique_visible": 32,
+      "min_significant_changed_pixels": 1855,
+      "median_significant_changed_pixels": 2689.0,
+      "min_visible_pixels": 11429,
+      "max_visible_pixels": 11725,
+      "source_keys": 6,
+      "intervals": [
+        7,
+        6,
+        6,
+        6,
+        6
+      ],
+      "high_occlusion_risk_pairs": []
+    },
+    "approval-hold": {
+      "count": 16,
+      "unique_visible": 16,
+      "min_significant_changed_pixels": 2814,
+      "median_significant_changed_pixels": 3502.0,
+      "min_visible_pixels": 11541,
+      "max_visible_pixels": 11764,
+      "source_keys": 4,
+      "intervals": [
+        4,
+        4,
+        4,
+        4
+      ],
+      "high_occlusion_risk_pairs": []
+    },
+    "fail": {
+      "count": 48,
+      "unique_visible": 47,
+      "min_significant_changed_pixels": 2871,
+      "median_significant_changed_pixels": 5300.0,
+      "min_visible_pixels": 10714,
+      "max_visible_pixels": 11718,
+      "source_keys": 10,
+      "intervals": [
+        6,
+        6,
+        5,
+        5,
+        5,
+        5,
+        5,
+        5,
+        5
+      ],
+      "high_occlusion_risk_pairs": []
+    },
+    "rest-entry": {
+      "count": 32,
+      "unique_visible": 32,
+      "min_significant_changed_pixels": 3755,
+      "median_significant_changed_pixels": 8103.0,
+      "min_visible_pixels": 11666,
+      "max_visible_pixels": 14287,
+      "source_keys": 8,
+      "intervals": [
+        5,
+        5,
+        5,
+        4,
+        4,
+        4,
+        4
+      ],
+      "high_occlusion_risk_pairs": []
+    },
+    "rest-hold": {
+      "count": 16,
+      "unique_visible": 10,
+      "min_significant_changed_pixels": 5645,
+      "median_significant_changed_pixels": 5753.0,
+      "min_visible_pixels": 14058,
+      "max_visible_pixels": 14238,
+      "source_keys": 2,
+      "intervals": [
+        8,
+        8
+      ],
+      "high_occlusion_risk_pairs": []
+    },
+    "play": {
+      "count": 48,
+      "unique_visible": 47,
+      "min_significant_changed_pixels": 4932,
+      "median_significant_changed_pixels": 6715.0,
+      "min_visible_pixels": 11666,
+      "max_visible_pixels": 12846,
+      "source_keys": 10,
+      "intervals": [
+        6,
+        6,
+        5,
+        5,
+        5,
+        5,
+        5,
+        5,
+        5
+      ],
+      "high_occlusion_risk_pairs": []
+    },
+    "subagent": {
+      "count": 48,
+      "unique_visible": 47,
+      "min_significant_changed_pixels": 506,
+      "median_significant_changed_pixels": 2359.0,
+      "min_visible_pixels": 10769,
+      "max_visible_pixels": 11666,
+      "source_keys": 10,
+      "intervals": [
+        6,
+        6,
+        5,
+        5,
+        5,
+        5,
+        5,
+        5,
+        5
+      ],
+      "high_occlusion_risk_pairs": []
+    },
+    "celebrate": {
+      "count": 48,
+      "unique_visible": 47,
+      "min_significant_changed_pixels": 1603,
+      "median_significant_changed_pixels": 3667.0,
+      "min_visible_pixels": 10848,
+      "max_visible_pixels": 11666,
+      "source_keys": 10,
+      "intervals": [
+        6,
+        6,
+        5,
+        5,
+        5,
+        5,
+        5,
+        5,
+        5
+      ],
+      "high_occlusion_risk_pairs": []
+    }
+  },
+  "tracks": {
+    "idle": {
+      "count": 48,
+      "unique_visible": 48,
+      "min_significant_changed_pixels": 2261,
+      "median_significant_changed_pixels": 3965.0,
+      "min_visible_pixels": 11247,
+      "max_visible_pixels": 11683
+    },
+    "think": {
+      "count": 48,
+      "unique_visible": 43,
+      "min_significant_changed_pixels": 0,
+      "median_significant_changed_pixels": 4680.0,
+      "min_visible_pixels": 10352,
+      "max_visible_pixels": 11666
+    },
+    "read": {
+      "count": 48,
+      "unique_visible": 48,
+      "min_significant_changed_pixels": 583,
+      "median_significant_changed_pixels": 1577.0,
+      "min_visible_pixels": 10227,
+      "max_visible_pixels": 11666
+    },
+    "type": {
+      "count": 48,
+      "unique_visible": 48,
+      "min_significant_changed_pixels": 1558,
+      "median_significant_changed_pixels": 2733.0,
+      "min_visible_pixels": 10199,
+      "max_visible_pixels": 11666
+    },
+    "wave": {
+      "count": 48,
+      "unique_visible": 47,
+      "min_significant_changed_pixels": 1079,
+      "median_significant_changed_pixels": 4451.0,
+      "min_visible_pixels": 11659,
+      "max_visible_pixels": 12104
+    },
+    "approval": {
+      "count": 48,
+      "unique_visible": 47,
+      "min_significant_changed_pixels": 0,
+      "median_significant_changed_pixels": 2962.0,
+      "min_visible_pixels": 11429,
+      "max_visible_pixels": 11764
+    },
+    "fail": {
+      "count": 48,
+      "unique_visible": 47,
+      "min_significant_changed_pixels": 2871,
+      "median_significant_changed_pixels": 5300.0,
+      "min_visible_pixels": 10714,
+      "max_visible_pixels": 11718
+    },
+    "pat": {
+      "count": 48,
+      "unique_visible": 47,
+      "min_significant_changed_pixels": 1897,
+      "median_significant_changed_pixels": 4982.0,
+      "min_visible_pixels": 11666,
+      "max_visible_pixels": 12584
+    },
+    "rest": {
+      "count": 48,
+      "unique_visible": 41,
+      "min_significant_changed_pixels": 0,
+      "median_significant_changed_pixels": 7577.0,
+      "min_visible_pixels": 11666,
+      "max_visible_pixels": 14287
+    },
+    "play": {
+      "count": 48,
+      "unique_visible": 47,
+      "min_significant_changed_pixels": 4932,
+      "median_significant_changed_pixels": 6715.0,
+      "min_visible_pixels": 11666,
+      "max_visible_pixels": 12846
+    },
+    "subagent": {
+      "count": 48,
+      "unique_visible": 47,
+      "min_significant_changed_pixels": 506,
+      "median_significant_changed_pixels": 2359.0,
+      "min_visible_pixels": 10769,
+      "max_visible_pixels": 11666
+    },
+    "celebrate": {
+      "count": 48,
+      "unique_visible": 47,
+      "min_significant_changed_pixels": 1603,
+      "median_significant_changed_pixels": 3667.0,
+      "min_visible_pixels": 10848,
+      "max_visible_pixels": 11666
+    },
+    "jump": {
+      "count": 48,
+      "unique_visible": 47,
+      "min_significant_changed_pixels": 4516,
+      "median_significant_changed_pixels": 8762.0,
+      "min_visible_pixels": 11666,
+      "max_visible_pixels": 13499
+    },
+    "run-right": {
+      "count": 48,
+      "unique_visible": 48,
+      "min_significant_changed_pixels": 6855,
+      "median_significant_changed_pixels": 8645.0,
+      "min_visible_pixels": 11996,
+      "max_visible_pixels": 13701
+    },
+    "run-left": {
+      "count": 48,
+      "unique_visible": 48,
+      "min_significant_changed_pixels": 5487,
+      "median_significant_changed_pixels": 8485.0,
+      "min_visible_pixels": 13345,
+      "max_visible_pixels": 14857
+    }
+  },
+  "files": [
+    "/workspace/shared/firefly-v5-uniform/firefly-military-motion48-0.png",
+    "/workspace/shared/firefly-v5-uniform/firefly-military-motion48-1.png",
+    "/workspace/shared/firefly-v5-uniform/firefly-military-motion48-2.png",
+    "/workspace/shared/firefly-v5-uniform/firefly-military-motion48-3.png",
+    "/workspace/shared/firefly-v5-uniform/firefly-military-motion48-4.png"
+  ],
+  "new_key_art": {
+    "approval": 8,
+    "fail": 8,
+    "rest": 8,
+    "play": 8,
+    "subagent": 8,
+    "celebrate": 8
+  },
+  "notes": "All 48 new source keys are complete individually drawn frames; no leg/body overlays. Rest preserves body-scale and aligns seated boots to standing baseline. Existing nine action sequences reuse prior approved artwork without editing keys."
+}

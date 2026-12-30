@@ -40,8 +40,8 @@ namespace FireflyPet
         double ThinkExitMs()
         {
             Anim thoughtTrack = V3Track("think");
-            return celebrateWithIdea && thoughtTrack != null && thoughtTrack.Dur.Length == 12 ?
-                TrackRangeMs(thoughtTrack, 8, 11) : 0;
+            return celebrateWithIdea && thoughtTrack != null ?
+                IsMotion48(thoughtTrack) ? TrackRangeMs(thoughtTrack, 32, 47) : thoughtTrack.Dur.Length == 12 ? TrackRangeMs(thoughtTrack, 8, 11) : 0 : 0;
         }
         double CelebrationJumpMs()
         {
@@ -93,7 +93,7 @@ namespace FireflyPet
             if (ideaMs > 0 && age < ideaMs)
             {
                 Anim idea = V3Track("think");
-                return idea.CellAt(TrackRangeStep(idea, 8, 11, age, false));
+                return idea.CellAt(TrackRangeStep(idea, IsMotion48(idea) ? 32 : 8, IsMotion48(idea) ? 47 : 11, age, false));
             }
             age = Math.Max(0, age - ideaMs);
             double jumpMs = CelebrationJumpMs();
@@ -112,7 +112,7 @@ namespace FireflyPet
         {
             // Synchronize the existing subtle sparkle with the face/hand acting
             // at the authored apex, not with a preceding prop or idea-exit pose.
-            int peakIndex = jump.Dur.Length == 24 ? 10 : 7;
+            int peakIndex = IsMotion48(jump) ? 23 : jump.Dur.Length == 24 ? 10 : 7;
             double peak = TrackRangeMs(jump, 0, peakIndex - 1) + jump.Dur[peakIndex] * 0.5;
             double finish = jump.TotalMs + LightCelebrateHoldMs;
             jumpAge = Math.Max(0, Math.Min(finish, jumpAge));
@@ -622,7 +622,7 @@ namespace FireflyPet
             bool approval = pose == WorkPose.Approval;
             // 独立真实互动如摸头、接球、子代理出现先播放其自身画面，不能被工作道具/循环遮住。
             bool cosmeticTrack = !approval && overlay.HasValue && loadedMotionV3 &&
-                (overlay.Value.Key == "pat" || overlay.Value.Key == "play" || overlay.Value.Key == "subagent" || overlay.Value.Key == "wake") &&
+                (overlay.Value.Key == "pat" || overlay.Value.Key == "play" || overlay.Value.Key == "subagent" || overlay.Value.Key == "wake" || overlay.Value.Key == "celebrate") &&
                 HasV3Track(overlay.Value.Key);
             Anim workTrack = !custom && !overlay.HasValue ? WorkTrackForPose(pose) : null;
             bool reading = pose == WorkPose.Read && workTrack == null && !cosmeticTrack;
@@ -676,7 +676,13 @@ namespace FireflyPet
                 {
                     if (workTrack != null)
                     {
-                        if (workTrack.Dur.Length == 16 && V3Track("read") == workTrack &&
+                        if (IsMotion48(workTrack))
+                        {
+                            double entry = TrackRangeMs(workTrack, 0, 14);
+                            if (age < entry) UseActionRange(workTrack, 0, 14, age, false);
+                            else UseActionRange(workTrack, 15, 47, age - entry, true);
+                        }
+                        else if (workTrack.Dur.Length == 16 && V3Track("read") == workTrack &&
                             wardrobeV3 && classicWorkBridgeValid[0])
                         {
                             double entry = TrackRangeMs(workTrack, 0, 6);
@@ -706,7 +712,13 @@ namespace FireflyPet
                 {
                     if (workTrack != null)
                     {
-                        if (workTrack.Dur.Length == 16 && wardrobeV3 && classicWorkBridgeValid[1])
+                        if (IsMotion48(workTrack))
+                        {
+                            double entry = TrackRangeMs(workTrack, 0, 14);
+                            if (age < entry) UseActionRange(workTrack, 0, 14, age, false);
+                            else UseActionRange(workTrack, 15, 47, age - entry, true);
+                        }
+                        else if (workTrack.Dur.Length == 16 && wardrobeV3 && classicWorkBridgeValid[1])
                         {
                             double entry = TrackRangeMs(workTrack, 0, 6);
                             if (age < entry) UseActionRange(workTrack, 0, 6, age, false);
@@ -731,7 +743,13 @@ namespace FireflyPet
                 {
                     if (workTrack != null)
                     {
-                        if (workTrack.Dur.Length == 12)
+                        if (IsMotion48(workTrack))
+                        {
+                            double entry = TrackRangeMs(workTrack, 0, 11);
+                            if (age < entry) UseActionRange(workTrack, 0, 11, age, false);
+                            else UseActionRange(workTrack, 12, 31, age - entry, true);
+                        }
+                        else if (workTrack.Dur.Length == 12)
                         {
                             double entry = TrackRangeMs(workTrack, 0, 2);
                             if (age < entry) UseActionRange(workTrack, 0, 2, age, false);
@@ -765,7 +783,13 @@ namespace FireflyPet
                     // 真实待确认期间短动作+静止停留；普通权限检查不进入该状态。
                     if (!custom && waiting != null)
                     {
-                        if (waiting.Dur.Length == 16)
+                        if (IsMotion48(waiting))
+                        {
+                            double entry = TrackRangeMs(waiting, 0, 31);
+                            if (age < entry) UseActionRange(waiting, 0, 31, age, false);
+                            else UseActionRange(waiting, 32, 47, age - entry, true);
+                        }
+                        else if (waiting.Dur.Length == 16)
                         {
                             double entry = TrackRangeMs(waiting, 0, 11);
                             if (age < entry) UseActionRange(waiting, 0, 11, age, false);

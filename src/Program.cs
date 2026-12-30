@@ -313,13 +313,16 @@ namespace FireflyPet
                 if (string.Equals(name, stem + "-rig.png", StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(name, stem + "-moments.png", StringComparison.OrdinalIgnoreCase)) return 2;
                 if (string.Equals(name, stem + "-transitions.png", StringComparison.OrdinalIgnoreCase)) return 3;
+                if (string.Equals(name, stem + "-motion48-extra.png", StringComparison.OrdinalIgnoreCase)) return 18;
+                for (int i = 0; i < 5; i++)
+                    if (string.Equals(name, stem + "-motion48-" + i + ".png", StringComparison.OrdinalIgnoreCase)) return 18;
             }
             return 0;
         }
 
         internal static bool ValidMotionCompanion(FileStream file, int rows)
         {
-            if ((rows != 2 && rows != 3) || file.Length <= 0 || file.Length > SpriteByteLimit) return false;
+            if ((rows != 2 && rows != 3 && rows != 18) || file.Length <= 0 || file.Length > SpriteByteLimit) return false;
             file.Position = 0;
             byte[] data = CheckedFile.ReadBounded(file, SpriteByteLimit);
             file.Position = 0;

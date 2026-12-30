@@ -318,7 +318,7 @@ namespace FireflyPet
                 }
                 long mb = 0;
                 try { using (var me = Process.GetCurrentProcess()) mb = me.PrivateMemorySize64 >> 20; } catch { }
-                if (mb >= MemoryLimitMb && !EventRecoveryBusy())
+                if (mb >= MemoryLimitMb + Motion48MemoryAllowanceMb && !EventRecoveryBusy())
                 {
                     Program.Log("内存占用 " + mb + "MB，重启一下");
                     Program.RestartExe = System.Reflection.Assembly.GetExecutingAssembly().Location;
@@ -405,6 +405,10 @@ namespace FireflyPet
                 return false;
             // A missing jump cell does not invalidate a complete work or approval track.
             if (classicPropHandoff.Active || ClassicSuccessRecoveryActive(now)) return true;
+            if (v4Moment >= 0 && HasMotion48(Moment48Key(v4Moment))) return true;
+            if (HasMotion48(V3AnimationKey(curAnim)) && (curAnim != "idle" || !IsIdleHoldFrame(frameIdx)) &&
+                curAnim != "rest" && !perched && actionFrame == null) return true;
+            if (curAnim == "rest" && HasMotion48("rest") && frameIdx < 47) return true;
             if (lightweightJump)
             {
                 if (walking || throwing || dragging || ballOn || gameOn || V4MotionInProgress) return true;
@@ -414,9 +418,13 @@ namespace FireflyPet
             if (workPose == WorkPose.Approval)
             {
                 Anim ask = V3Track("approval");
-                return ask != null && ask.Dur.Length == 16 && now - poseSince < TrackRangeMs(ask, 0, 11);
+                return ask != null && (IsMotion48(ask) ? now - poseSince < TrackRangeMs(ask, 0, 31) : ask.Dur.Length == 16 && now - poseSince < TrackRangeMs(ask, 0, 11));
             }
-            if (wardrobeV3 && ClassicPropRow(workPose) >= 0) return true;
+            if (workPose == WorkPose.Rally && HasMotion48("fail")) return true;
+            if (workPose == WorkPose.Wave && HasMotion48("wave")) return true;
+            if (workPose == WorkPose.Think && HasMotion48("think"))
+                return now - poseSince < TrackRangeMs(V3Track("think"), 0, 11);
+            if (ClassicPropRow(workPose) >= 0 && (wardrobeV3 || HasMotion48(workPose == WorkPose.Read ? "read" : "type"))) return true;
             return lightweightJump && (workPose == WorkPose.Read || workPose == WorkPose.Type ||
                 workPose == WorkPose.Rally || workPose == WorkPose.Celebrate);
         }
@@ -434,6 +442,8 @@ namespace FireflyPet
         void UpdateDenseMotionCadence(double now, DateTime t, string state, bool wasFallbackCelebration)
         {
             if (tickTimer == null) return;
+            if (v4SeatActive && HasMotion48("seat") && tickTimer.Interval > ActiveTickSpan)
+                tickTimer.Interval = ActiveTickSpan;
             if (DenseMotionVisible(now))
             {
                 if (tickTimer.Interval != DenseMotionTickSpan) tickTimer.Interval = DenseMotionTickSpan;
@@ -447,7 +457,7 @@ namespace FireflyPet
 
         bool ShouldSlowIdle(DateTime t, string baseState)
         {
-            if (V4MotionInProgress || V4BlinkActive || classicPropHandoff.Active || ClassicFastAction ||
+            if ((v4SeatActive && HasMotion48("seat")) || V4MotionInProgress || V4BlinkActive || classicPropHandoff.Active || ClassicFastAction ||
                 FallbackCelebrationVisible) return false;
             if (curAnim != "idle" || baseState != "idle") return false;
             if (!UsesV4Frame && (!IsIdleHoldFrame(frameIdx) || idleGlanceStart >= 0)) return false;
@@ -477,12 +487,12 @@ namespace FireflyPet
             Anim approvalTrack = V3Track("approval"), thinkingTrack = V3Track("think");
             double poseAge = now - poseSince;
             double approvalEntry = approvalTrack == null ? 0 :
-                approvalTrack.Dur.Length == 16 ? TrackRangeMs(approvalTrack, 0, 11) : approvalTrack.TotalMs;
+                IsMotion48(approvalTrack) ? TrackRangeMs(approvalTrack, 0, 31) : approvalTrack.Dur.Length == 16 ? TrackRangeMs(approvalTrack, 0, 11) : approvalTrack.TotalMs;
             bool expressiveEntry = cfg.RichMotion && ((workPose == WorkPose.Approval && approvalTrack != null &&
                 poseAge < approvalEntry) || (workPose == WorkPose.Think && thinkingTrack != null &&
                 poseAge < TrackRangeMs(thinkingTrack, 0, Math.Min(2, thinkingTrack.Dur.Length - 1))));
             if (DenseMotionVisible(now)) want = DenseMotionTickSpan;
-            else if (restEntering || expressiveEntry || V4MotionInProgress || V4BlinkActive || classicPropHandoff.Active || ClassicFastAction) want = ActiveTickSpan;
+            else if (restEntering || expressiveEntry || (v4SeatActive && HasMotion48("seat")) || V4MotionInProgress || V4BlinkActive || classicPropHandoff.Active || ClassicFastAction) want = ActiveTickSpan;
             else if (idleSeconds >= AwaySeconds && (baseState == "idle" || baseState == "waiting") && !walking && !throwing && !ballOn && !gameOn)
                 want = AwayTickSpan;
             else if (ShouldSlowIdle(t, baseState))
@@ -502,6 +512,12 @@ namespace FireflyPet
 
         bool sawClaude;
         int claudeGone;
+        // The retained dense Pbgra frames have known bounded storage, not a leak.
+        // Allow twice their decoded size for WPF backing storage and a future swap.
+        long Motion48MemoryAllowanceMb
+        {
+            get { return v3Tracks.Count(p => p.Key != "wake" && IsMotion48(p.Value)) * 48L * CellW * CellH * 8 / (1024 * 1024); }
+        }
         const long MemoryLimitMb = 300; // 刚启动约 80MB；万一长时间运行涨到这里，就趁空闲换个新进程（保底，正常到不了）
 
         bool QuietNow()
@@ -665,7 +681,7 @@ namespace FireflyPet
             return next;
         }
 
-        static PreparedSkin PrepareSkin(BitmapImage bmp, string loadedName)
+        static PreparedSkin PrepareSkin(BitmapImage bmp, string loadedName, bool loadMotion48 = true)
         {
             var pixels = new byte[CellW * CellH * 4];
             var scan = new byte[CellW * 4];
@@ -675,6 +691,7 @@ namespace FireflyPet
             if (builtIn)
             {
                 LoadV4Companions(next, pixels, scan);
+                if (loadMotion48) LoadMotion48Companions(next, pixels, scan);
                 LoadClassicWorkBridges(next, pixels, scan);
             }
             return next;

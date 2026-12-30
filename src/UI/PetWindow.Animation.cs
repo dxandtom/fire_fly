@@ -386,7 +386,7 @@ namespace FireflyPet
 
         bool CosmeticBeforeApproval(string name)
         {
-            return name == "jumping" || (loadedMotionV3 && (name == "pat" || name == "play" || name == "subagent" || name == "wake"));
+            return name == "jumping" || (loadedMotionV3 && (name == "pat" || name == "play" || name == "subagent" || name == "wake" || name == "celebrate"));
         }
 
         void InterruptExpandedJumpForWait()
@@ -583,6 +583,13 @@ namespace FireflyPet
                 return;
             }
             Anim a = ActiveAnimation(curAnim);
+            // A scheduled V4 personal moment begins at an idle hold and owns its
+            // render until completion; do not silently consume the dense idle sequence.
+            if (curAnim == "idle" && IsMotion48(a) && v4Moment >= 0 && UsesV4Frame)
+            {
+                SetFrame(a.RowAt(frameIdx), a.Column(frameIdx));
+                return;
+            }
             if (curFrameDur <= 0) curFrameDur = FrameDur(curAnim, frameIdx);
             frameElapsed += dt;
             while (frameElapsed >= curFrameDur)
@@ -641,6 +648,12 @@ namespace FireflyPet
                 {
                     frameElapsed = 0;
                     WakeFrameRate();
+                    break;
+                }
+                // Dense authored tracks prefer preserving the next pose across a slow tick.
+                if (IsMotion48(a) && frameElapsed >= curFrameDur)
+                {
+                    frameElapsed = 0;
                     break;
                 }
             }

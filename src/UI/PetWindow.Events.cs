@@ -222,10 +222,10 @@ namespace FireflyPet
             if (bubbleSticky || bubbleHover || bubbleQueue.Count > 0 || DateTime.Now < bubbleUntil) return;
             if (featQueue.Count == 0)
             {
-                if (announce.Count > 0) { Overlay("jumping", 1); Fireflies(5); Say(announce.Dequeue(), 2, 6000, true); }
+                if (announce.Count > 0) { Overlay(cfg.RichMotion && HasMotion48("celebrate") ? "celebrate" : "jumping", 1); Fireflies(5); Say(announce.Dequeue(), 2, 6000, true); }
                 return;
             }
-            Overlay("jumping", 1);
+            Overlay(cfg.RichMotion && HasMotion48("celebrate") ? "celebrate" : "jumping", 1);
             Say(featQueue.Count == 1
                 ? "解锁成就「" + featQueue[0].Name + "」！" + featQueue[0].Desc + "～"
                 : "解锁成就" + string.Concat(featQueue.Select(x => "「" + x.Name + "」").ToArray()) + "！去成长手册看看吧～", 2, 5000, true);
