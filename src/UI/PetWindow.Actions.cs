@@ -49,8 +49,13 @@ namespace FireflyPet
             return jump != null ? jump.TotalMs : motionV2Jump ? MotionJumpMs : wardrobeV3 ? 0 : 650;
         }
 
+        const int LightCelebrateHoldMs = 420, LightResultMergeMs = 2700;
         double ActiveCelebrationMs()
         {
+            // New single-hop celebration already returns to the exact neutral. Do not
+            // immediately launch the old energetic post-jump gesture track.
+            if (lightweightJump && !perched)
+                return ClassicSuccessRecoveryMs + ThinkExitMs() + CelebrationJumpMs() + LightCelebrateHoldMs;
             Anim celebrate = V3Track("celebrate"), greeting = V3Track("wave");
             return ClassicSuccessRecoveryMs + V4SuccessBridgeMs - V4JumpEntryOffset + ThinkExitMs() + CelebrationJumpMs() +
                 (celebrate != null ? celebrate.TotalMs : motionV2Celebrate ? MotionCelebrateMs :
@@ -81,6 +86,7 @@ namespace FireflyPet
             if (age < jumpMs)
                 return jump != null ? FrameCellAt(jump, age) :
                     motionV2Jump ? MotionJumpRow * 8 + FrameColumnAt(MotionJumpAnim, age) : CelebrationCell(age, false);
+            if (lightweightJump && jump != null) return jump.CellAt(jump.Dur.Length - 1);
             double waveAge = age - jumpMs;
             if (celebrate != null) return FrameCellAt(celebrate, waveAge);
             if (motionV2Celebrate) return MotionCelebrateRow * 8 + FrameColumnAt(MotionCelebrateAnim, waveAge);
@@ -373,10 +379,11 @@ namespace FireflyPet
                 return;
             }
             celebrateAfterRally = false;
-            if (resultPose == outcome && now - resultSince < Math.Max(1800, fail ? ActiveRallyMs() : ActiveCelebrationMs())) return;
+            int mergeMs = !fail && lightweightJump ? LightResultMergeMs : 1800;
+            if (resultPose == outcome && now - resultSince < Math.Max(mergeMs, fail ? ActiveRallyMs() : ActiveCelebrationMs())) return;
             InterruptV3CosmeticsForResult();
             CaptureClassicSuccessRecovery(fail);
-            v4SuccessBridge = !fail && ClassicSuccessRecoveryMs == 0 && HasV4Bridge(2, 0) &&
+            v4SuccessBridge = !fail && !lightweightJump && ClassicSuccessRecoveryMs == 0 && HasV4Bridge(2, 0) &&
                 IsWorkingPose(workPose) && actionVisible && !perched && !FocusQuiet;
             celebrateWithIdea = !v4SuccessBridge && ClassicSuccessRecoveryMs == 0 && !fail &&
                 workPose == WorkPose.Think && HasV3Track("think");
@@ -596,9 +603,9 @@ namespace FireflyPet
                     double p = Math.Min(1, age / StartMs);
                     double dip = Math.Sin(Math.PI * Math.Min(1, p * 3));
                     double up = Math.Sin(Math.PI * Math.Max(0, (p - 0.26) / 0.74));
-                    // A classic work-start flash should not reveal the old row-seven sprite.
+                    // Work-start flash uses the current modern neutral instead of an interim pose.
                     Anim idle = V3Track("idle");
-                    if (loadedMotionV3 && !wardrobeV3 && !custom && !sitting && !overlay.HasValue && idle != null)
+                    if (loadedMotionV3 && (!wardrobeV3 || lightweightJump) && !custom && !sitting && !overlay.HasValue && idle != null)
                         actionFrame = frames[idle.RowAt(0), idle.Column(0)];
                     if (!loadedMotionV3)
                     {
@@ -614,7 +621,14 @@ namespace FireflyPet
                 {
                     if (workTrack != null)
                     {
-                        if (workTrack.Dur.Length == 12 && V3Track("read") == workTrack)
+                        if (workTrack.Dur.Length == 16 && V3Track("read") == workTrack &&
+                            wardrobeV3 && classicWorkBridgeValid[0])
+                        {
+                            double entry = TrackRangeMs(workTrack, 0, 6);
+                            if (age < entry) UseActionRange(workTrack, 0, 6, age, false);
+                            else UseActionRange(workTrack, 7, 15, age - entry, true);
+                        }
+                        else if (workTrack.Dur.Length == 12 && V3Track("read") == workTrack)
                         {
                             double entry = TrackRangeMs(workTrack, 0, 1);
                             if (age < entry) UseActionRange(workTrack, 0, 1, age, false);
@@ -637,7 +651,13 @@ namespace FireflyPet
                 {
                     if (workTrack != null)
                     {
-                        if (workTrack.Dur.Length == 12)
+                        if (workTrack.Dur.Length == 16 && wardrobeV3 && classicWorkBridgeValid[1])
+                        {
+                            double entry = TrackRangeMs(workTrack, 0, 6);
+                            if (age < entry) UseActionRange(workTrack, 0, 6, age, false);
+                            else UseActionRange(workTrack, 7, 15, age - entry, true);
+                        }
+                        else if (workTrack.Dur.Length == 12)
                         {
                             double entry = workTrack.Dur[0];
                             if (age < entry) UseActionRange(workTrack, 0, 0, age, false);
@@ -690,7 +710,13 @@ namespace FireflyPet
                     // 真实待确认期间短动作+静止停留；普通权限检查不进入该状态。
                     if (!custom && waiting != null)
                     {
-                        if (waiting.Dur.Length == 12)
+                        if (waiting.Dur.Length == 16 && lightweightJump)
+                        {
+                            double entry = TrackRangeMs(waiting, 0, 11);
+                            if (age < entry) UseActionRange(waiting, 0, 11, age, false);
+                            else UseActionRange(waiting, 12, 15, age - entry, true);
+                        }
+                        else if (waiting.Dur.Length == 12)
                         {
                             double entry = TrackRangeMs(waiting, 0, 9);
                             if (age < entry) UseActionRange(waiting, 0, 9, age, false);

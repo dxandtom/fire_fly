@@ -146,7 +146,7 @@ namespace FireflyPet
         {
             return v4Bridges[row, first + V4Step(V4BridgeDur, age)];
         }
-        double V4SuccessBridgeMs { get { return v4SuccessBridge && cfg.RichMotion && HasV4Bridge(2,0) ? V4BridgeMs : 0; } }
+        double V4SuccessBridgeMs { get { return v4SuccessBridge && !lightweightJump && cfg.RichMotion && HasV4Bridge(2,0) ? V4BridgeMs : 0; } }
         // The classic bridge ends in a real crouch; enter the jump at its next crouched key pose,
         // not at the already-played upright neutral pose. Other outfits keep their own jump unchanged.
         double V4JumpEntryOffset

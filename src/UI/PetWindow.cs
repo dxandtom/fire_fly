@@ -145,8 +145,9 @@ namespace FireflyPet
         string lastQueuedBubbleText;
         string lastBaseState = "idle";
 
-        // 帧率档位：活跃 30fps / waiting 呼吸 ~15fps / 静态空闲 ~8fps / 离开 4fps
-        const int ActiveTickMs = 33, WaitingTickMs = 66, IdleTickMs = 120, AwayTickMs = 250;
+        // 仅密集的新动作申请 20ms（50Hz调度目标，非实测帧率）；普通活跃、等待、待机及离开档位不变。
+        const int DenseMotionTickMs = 20, ActiveTickMs = 33, WaitingTickMs = 66, IdleTickMs = 120, AwayTickMs = 250;
+        static readonly TimeSpan DenseMotionTickSpan = TimeSpan.FromMilliseconds(DenseMotionTickMs);
         static readonly TimeSpan ActiveTickSpan = TimeSpan.FromMilliseconds(ActiveTickMs);
         static readonly TimeSpan WaitingTickSpan = TimeSpan.FromMilliseconds(WaitingTickMs);
         static readonly TimeSpan IdleTickSpan = TimeSpan.FromMilliseconds(IdleTickMs);
@@ -380,7 +381,7 @@ namespace FireflyPet
 
         void WakeFrameRate()
         {
-            if (tickTimer != null && tickTimer.Interval != ActiveTickSpan)
+            if (tickTimer != null && tickTimer.Interval > ActiveTickSpan)
                 tickTimer.Interval = ActiveTickSpan;
         }
 
@@ -396,6 +397,44 @@ namespace FireflyPet
             }
             CheckLines();
             UpdateTickInterval(now, idle, BaseState());
+        }
+
+        bool DenseMotionVisible(double now)
+        {
+            // New artwork is identified by valid low-lift, unique, endpoint-registered
+            // jump data, not just the skin name. Older and custom sheets keep their cadence.
+            if (!lightweightJump || !loadedMotionV3 || !IsVisible || away || lifeNapping || FocusQuiet)
+                return false;
+            if (walking || throwing || dragging || ballOn || gameOn) return true;
+            if (classicPropHandoff.Active || V4MotionInProgress) return true;
+            if (overlay.HasValue)
+            {
+                Anim track = V3Track(V3AnimationKey(overlay.Value.Key));
+                if (track != null && !perched) return true;
+            }
+            if (!cfg.RichMotion || !actionVisible || actionFrame == null || perched) return false;
+            if (workPose == WorkPose.Approval)
+            {
+                Anim ask = V3Track("approval");
+                return ask != null && ask.Dur.Length == 16 && now - poseSince < TrackRangeMs(ask, 0, 11);
+            }
+            return workPose == WorkPose.Read || workPose == WorkPose.Type || workPose == WorkPose.Rally ||
+                workPose == WorkPose.Celebrate;
+        }
+
+        void UpdateDenseMotionCadence(double now, DateTime t, string state)
+        {
+            if (tickTimer == null) return;
+            if (DenseMotionVisible(now))
+            {
+                if (tickTimer.Interval != DenseMotionTickSpan) tickTimer.Interval = DenseMotionTickSpan;
+            }
+            else if (tickTimer.Interval == DenseMotionTickSpan)
+            {
+                // Restore the normal policy on the first frame after the dense action.
+                // Its ordinary wake-ups are still at 33ms, not at a persistent high rate.
+                UpdateTickInterval(t, lastIdleSeconds, state, now);
+            }
         }
 
         bool ShouldSlowIdle(DateTime t, string baseState)
@@ -416,17 +455,21 @@ namespace FireflyPet
             return true;
         }
 
-        void UpdateTickInterval(DateTime t, double idleSeconds, string baseState)
+        void UpdateTickInterval(DateTime t, double idleSeconds, string baseState, double? renderNow = null)
         {
             if (tickTimer == null) return;
             TimeSpan want;
             bool restEntering = curAnim == "rest" && HasV3Track("rest") && frameIdx < RestHoldStep(ActiveAnimation("rest"));
             Anim approvalTrack = V3Track("approval"), thinkingTrack = V3Track("think");
-            double poseAge = clock.Elapsed.TotalMilliseconds - poseSince;
+            double now = renderNow ?? clock.Elapsed.TotalMilliseconds;
+            double poseAge = now - poseSince;
+            double approvalEntry = approvalTrack == null ? 0 :
+                lightweightJump && approvalTrack.Dur.Length == 16 ? TrackRangeMs(approvalTrack, 0, 11) : approvalTrack.TotalMs;
             bool expressiveEntry = cfg.RichMotion && ((workPose == WorkPose.Approval && approvalTrack != null &&
-                poseAge < approvalTrack.TotalMs) || (workPose == WorkPose.Think && thinkingTrack != null &&
+                poseAge < approvalEntry) || (workPose == WorkPose.Think && thinkingTrack != null &&
                 poseAge < TrackRangeMs(thinkingTrack, 0, Math.Min(2, thinkingTrack.Dur.Length - 1))));
-            if (restEntering || expressiveEntry || V4MotionInProgress || V4BlinkActive || classicPropHandoff.Active || ClassicFastAction) want = ActiveTickSpan;
+            if (DenseMotionVisible(now)) want = DenseMotionTickSpan;
+            else if (restEntering || expressiveEntry || V4MotionInProgress || V4BlinkActive || classicPropHandoff.Active || ClassicFastAction) want = ActiveTickSpan;
             else if (idleSeconds >= AwaySeconds && (baseState == "idle" || baseState == "waiting") && !walking && !throwing && !ballOn && !gameOn)
                 want = AwayTickSpan;
             else if (ShouldSlowIdle(t, baseState))
@@ -571,10 +614,11 @@ namespace FireflyPet
             internal string Name;
             internal BitmapSource[,] Frames, Rig, Bridges, Moments, WorkBridges;
             internal readonly Dictionary<string, Anim> Tracks = new Dictionary<string, Anim>(StringComparer.Ordinal);
-            internal bool Jump, Wave, Celebrate, SeatValid, BasicJumpMoves, HeadFollow;
+            internal bool Jump, Wave, Celebrate, SeatValid, BasicJumpMoves, HeadFollow, LightJump;
             internal readonly bool[,] BridgeValid = new bool[3, 2];
             internal readonly bool[] MomentValid = new bool[2];
             internal readonly bool[] WorkBridgeValid = new bool[2];
+            internal readonly int[] WorkBridgeAnchor = new int[2];
             internal readonly Dictionary<BitmapSource, int> WorkBridgeExit = new Dictionary<BitmapSource, int>();
             internal byte[][] Layers;
         }
@@ -1371,6 +1415,7 @@ namespace FireflyPet
                 else if ((want == "waiting" || want == "running") && tickTimer != null && tickTimer.Interval > WaitingTickSpan)
                     tickTimer.Interval = WaitingTickSpan;
             }
+            UpdateDenseMotionCadence(now, t, baseState);
         }
 
         // 渐变不用 Opacity（元素或画刷的都不用），换成"颜色里带 alpha"的冻结画刷，分 16 档：

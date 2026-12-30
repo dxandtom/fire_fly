@@ -743,6 +743,7 @@ namespace FireflyPet
                 pet.ShowInTaskbar = pet.ShowActivated = false;
                 pet.Left = pet.Top = -10000; pet.Show();
                 pet.clock.Reset();
+                pet.tickTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = IdleTickSpan };
                 pet.sessions.Clear(); pet.RemoveVisualOverlays(name => true);
                 var session = new Session { State = "idle" };
                 pet.sessions.Add("visual-work", session);
@@ -860,7 +861,7 @@ namespace FireflyPet
                     pet.TickAt(at, t.AddMilliseconds(at));
                     pet.UpdateTickInterval(t.AddMilliseconds(at), 0, "idle");
                     AssertCase(pet.sprite.Source == pet.classicWorkBridges[0,i] &&
-                        pet.tickTimer.Interval == ActiveTickSpan,
+                        pet.tickTimer.Interval == (pet.lightweightJump ? DenseMotionTickSpan : ActiveTickSpan),
                         "idle-base success retains fast ticks for prop recovery " + i);
                 }
                 pet.TickAt(at, t.AddMilliseconds(at));
@@ -1047,6 +1048,128 @@ namespace FireflyPet
             RemoveVisualOverlays(name => true);
         }
 
+        void CheckBundledLightJump(PreparedSkin prepared, string skin)
+        {
+            int expectedCount = skin == Program.DefaultSprite ? 24 : 16;
+            Anim jump = V3Track("jump");
+            AssertCase(lightweightJump && jump != null && jump.Dur.Length == expectedCount &&
+                jump.Dur.Min() > DenseMotionTickMs && jump.TotalMs < 1000,
+                "real bundled light hop has exact authored cells with dense timing: " + skin);
+            var scan = new byte[CellW * 4];
+            var p = new byte[CellW * CellH * 4];
+            var q = new byte[p.Length];
+            AssertCase(SameClassicPixels(frames[0,0], frames[jump.RowAt(0),jump.Column(0)], p, q) &&
+                SameClassicPixels(frames[0,0], frames[jump.RowAt(expectedCount-1),jump.Column(expectedCount-1)], p, q),
+                "actual jump starts and lands on registered neutral: " + skin);
+            if (skin == Program.DefaultSprite)
+            {
+                var bad = (BitmapSource[,])prepared.Frames.Clone();
+                bad[ClassicLongJumpRow,1] = bad[ClassicLongJumpRow,0];
+                var fallback = PrepareMotionRows(skin, bad, scan);
+                AssertCase(fallback.LightJump && fallback.Tracks["jump"].Dur.Length == 16 &&
+                    fallback.Tracks["jump"].Row == 39, "duplicate optional 24-cell interior falls back to valid 16 poses");
+                bad[ClassicLongJumpRow,1] = null;
+                fallback = PrepareMotionRows(skin, bad, scan);
+                AssertCase(fallback.LightJump && fallback.Tracks["jump"].Dur.Length == 16,
+                    "missing optional 24-cell interior falls back without disabling other tracks");
+                AssertCase(!PrepareMotionRows(CustomSkin, prepared.Frames, scan).LightJump,
+                    "custom filenames do not opt in to built-in dense jump art");
+            }
+
+            DateTime noon = DateTime.Today.AddHours(12);
+            ResetMotionResult(); lastTickMs = 0; curAnim = "idle"; frameIdx = 0; curFrameDur = frameElapsed = 0;
+            ActionResult(false);
+            resultSince = 0;
+            AssertCase(!v4SuccessBridge && ActiveCelebrationMs() == jump.TotalMs + LightCelebrateHoldMs,
+                "single new hop without old heavy crouch or second celebration: " + skin);
+            var visited = new HashSet<int>();
+            for (int age = 0; age < jump.TotalMs; age += DenseMotionTickMs)
+            {
+                TickAt(age, noon);
+                int i = FrameStepAt(jump, age);
+                visited.Add(i);
+                AssertCase(workPose == WorkPose.Celebrate && sprite.Source == frames[jump.RowAt(i),jump.Column(i)] &&
+                    actionBody.Matrix.IsIdentity && tickTimer.Interval == DenseMotionTickSpan &&
+                    !overlay.HasValue && !squashOn,
+                    "actual success renderer selects only authored low-hop pose " + skin + "/" + i);
+            }
+            AssertCase(visited.Count == expectedCount, "all real key poses observed at requested 20ms dispatch cadence: " + skin);
+            TickAt(jump.TotalMs, noon);
+            AssertCase(sprite.Source == frames[jump.RowAt(expectedCount-1),jump.Column(expectedCount-1)],
+                "success holds the landed pose instead of a second jump: " + skin);
+            double complete = ActiveCelebrationMs();
+            TickAt(complete, noon);
+            AssertCase(!ResultActive(complete) && tickTimer.Interval != DenseMotionTickSpan,
+                "dense cadence ends with the actual success, then ordinary idle policy returns: " + skin);
+            // A delayed Stop following the test-pass event must not create a second jump.
+            resultSince = -2200;
+            ActionResult(false);
+            AssertCase(resultSince == -2200, "shorter gentle clip preserves duplicate-result merge window: " + skin);
+            ResetMotionResult(); curAnim = "idle"; lastTickMs = 0;
+        }
+
+        void CheckWardrobePropTracks(string skin)
+        {
+            if (skin == Program.DefaultSprite) return;
+            var noon = DateTime.Today.AddHours(12);
+            foreach (int row in new[] { 0, 1 })
+            {
+                string key = row == 0 ? "read" : "type";
+                WorkPose pose = row == 0 ? WorkPose.Read : WorkPose.Type;
+                Anim track = V3Track(key);
+                if ((skin == Program.CasualSprite && row == 0) || (skin == Program.MilitarySprite && row == 1))
+                    AssertCase(track != null && track.Dur.Length == 16, "new same-outfit prop action is present: " + skin + "/" + key);
+                if (track == null || track.Dur.Length != 16) continue;
+                AssertCase(classicWorkBridgeValid[row] && workBridgeAnchor[row] == 7,
+                    "new work track has a reversible entry and held-prop anchor: " + skin + "/" + key);
+                ResetMotionResult(); lastTickMs = 0;
+                sessions.Add("prop-test", new Session { State = "running" });
+                nextWork = pose; toolUntil = 100000;
+                int step = ClassicPropHandoff.FrameMs, at = 0;
+                for (int i = 0; i <= 7; i++, at += step)
+                {
+                    TickAt(at, noon);
+                    AssertCase(sprite.Source == frames[track.RowAt(i),track.Column(i)],
+                        "actual wardrobe work renderer plays each same-skin entry cell: " + key + "/" + i);
+                }
+                TickAt(at, noon);
+                AssertCase(workPose == pose && classicPropHandoff.Steady &&
+                    sprite.Source == frames[track.RowAt(7),track.Column(7)], "work enters held loop without a duplicate entry");
+                at += TrackRangeMs(track, 7, 15) + 1;
+                TickAt(at, noon);
+                AssertCase(sprite.Source == frames[track.RowAt(7),track.Column(7)],
+                    "steady work loops through held prop instead of returning to empty hands");
+                sessions["prop-test"].State = "idle"; toolUntil = 0;
+                at += step;
+                for (int i = 7; i >= 0; i--, at += step)
+                {
+                    TickAt(at, noon);
+                    AssertCase(sprite.Source == frames[track.RowAt(i),track.Column(i)], "ordinary exit stows prop pose " + i);
+                }
+                TickAt(at, noon);
+                AssertCase(classicPropHandoff.Row == -1 && actionFrame == null,
+                    "return releases work action layer and residual prop");
+            }
+            if (skin == Program.CasualSprite)
+            {
+                ResetMotionResult(); lastTickMs = 0;
+                sessions.Add("approval-test", new Session { State = "waiting" });
+                Anim approval = V3Track("approval");
+                AssertCase(approval != null && approval.Dur.Length == 16, "casual skin has dedicated approval artwork");
+                TickAt(0, noon);
+                AssertCase(workPose == WorkPose.Approval &&
+                    sprite.Source == frames[approval.RowAt(0), approval.Column(0)], "real approval starts immediately");
+                int hold = TrackRangeMs(approval, 0, 11);
+                TickAt(hold, noon);
+                AssertCase(sprite.Source == frames[approval.RowAt(12), approval.Column(12)], "approval settles into patient hold");
+                TickAt(hold + TrackRangeMs(approval, 12, 15), noon);
+                AssertCase(sprite.Source == frames[approval.RowAt(12), approval.Column(12)] &&
+                    !DenseMotionVisible(hold) && tickTimer.Interval != DenseMotionTickSpan,
+                    "approval repeats only its quiet hold, not its request gesture");
+            }
+            ResetMotionResult(); lastTickMs = 0; curAnim = "idle"; frameIdx = 0; curFrameDur = frameElapsed = 0;
+        }
+
         static void CheckBundledPat(string temp, string assetsDir, string skin)
         {
             string bin = IOPath.GetDirectoryName(IOPath.GetFullPath(assetsDir));
@@ -1066,7 +1189,12 @@ namespace FireflyPet
                 pet.Left = pet.Top = -10000;
                 pet.Show();
                 pet.clock.Reset(); pet.lastTickMs = 0;
+                // The fixture constructor intentionally does not start production timers.
+                // Install an inert real DispatcherTimer to observe policy without scheduling.
+                pet.tickTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = IdleTickSpan };
                 pet.stats.TodayPats = 0; pet.pokes.Clear();
+                pet.CheckBundledLightJump(prepared, skin);
+                pet.CheckWardrobePropTracks(skin);
                 pet.curAnim = "look"; pet.looking = true;
                 foreach (int direction in new[] { 0, 4, 8, 12, 15, 0, 1 })
                 {
@@ -1076,8 +1204,8 @@ namespace FireflyPet
                 }
                 pet.curAnim = "idle"; pet.looking = false; pet.lookIdx = -1;
                 Anim pat = pet.V3Track("pat");
-                AssertCase(pat != null && (pat.Dur.Length == 8 || pat.Dur.Length == 12),
-                    "bundled skin has its own complete pat track: " + skin);
+                AssertCase(pat != null && pat.Dur.Length == (skin == Program.DefaultSprite ? 12 : 16),
+                    "bundled skin has its own complete pat track with extra wardrobe poses: " + skin);
                 byte[] p0 = new byte[CellW * CellH * 4], p1 = new byte[p0.Length];
                 pet.frames[pat.RowAt(0), pat.Column(0)].CopyPixels(p0, CellW * 4, 0);
                 bool anyMotion = false;
@@ -1103,9 +1231,9 @@ namespace FireflyPet
                 pet.OnClick();
                 pet.TickAt(66, DateTime.Today.AddHours(12));
                 Anim simple = pet.ActiveAnimation("jumping");
-                AssertCase(pet.curAnim == "jumping" && pet.squashOn &&
+                AssertCase(pet.curAnim == "jumping" && !pet.squashOn &&
                     pet.sprite.Source == pet.frames[simple.RowAt(0), simple.Column(0)],
-                    "rich-motion disabled click still shows simple animation: " + skin);
+                    "rich-motion disabled click still shows authored hop without extra squash: " + skin);
                 pet.frames[simple.RowAt(0), simple.Column(0)].CopyPixels(p0, CellW * 4, 0);
                 bool simpleMotion = false;
                 for (int i = 1; i < simple.Dur.Length; i++)

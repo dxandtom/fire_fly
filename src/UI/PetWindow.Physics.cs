@@ -251,7 +251,8 @@ namespace FireflyPet
             MarkStatsDirty();
             if (!OptionalOverlay("pat"))
             {
-                TriggerSquash(1.12, 0.88, 200);
+                // The newer low-hop poses already draw knee softness and rebound.
+                if (!lightweightJump) TriggerSquash(1.12, 0.88, 200);
                 Overlay("jumping", 1);
             }
             bool summary = MaybeSummary();

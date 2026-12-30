@@ -1,4 +1,4 @@
-// Classic-only work handoffs: eight authored, registered poses per prop.
+// Work handoffs: classic companion or same-outfit authored 16-frame prop tracks.
 // Logical states and result ownership are unchanged; this is bounded visual scheduling.
 using System;
 using System.Linq;
@@ -62,6 +62,7 @@ namespace FireflyPet
     {
         BitmapSource[,] classicWorkBridges;
         readonly bool[] classicWorkBridgeValid = new bool[2];
+        readonly int[] workBridgeAnchor = new int[2];
         readonly Dictionary<BitmapSource, int> classicWorkExit = new Dictionary<BitmapSource, int>();
         readonly ClassicPropHandoff classicPropHandoff = new ClassicPropHandoff();
         int classicSuccessRow = -1, classicSuccessCell;
@@ -79,28 +80,42 @@ namespace FireflyPet
         static void LoadClassicWorkBridges(PreparedSkin next, byte[] pixels, byte[] scan)
         {
             Array.Clear(next.WorkBridgeValid, 0, next.WorkBridgeValid.Length);
+            Array.Clear(next.WorkBridgeAnchor, 0, next.WorkBridgeAnchor.Length);
             next.WorkBridgeExit.Clear();
-            if (!string.Equals(next.Name, Program.DefaultSprite, StringComparison.OrdinalIgnoreCase)) return;
-            next.WorkBridges = LoadV4Companion(next.Name, "-work-transitions", 2, pixels);
+            bool classic = string.Equals(next.Name, Program.DefaultSprite, StringComparison.OrdinalIgnoreCase);
+            if (!classic && (!IsBuiltInSkin(next.Name) || !next.LightJump)) return;
+            // Alternate skins have real authored entry frames in the same 16-cell
+            // work track. Reference these immutable frames directly, not another skin.
+            next.WorkBridges = classic ? LoadV4Companion(next.Name, "-work-transitions", 2, pixels) :
+                new BitmapSource[2, ClassicPropHandoff.Last + 1];
             if (next.WorkBridges == null) return;
             var compare = new byte[CellW * CellH * 4];
             for (int row = 0; row < 2; row++)
             {
                 Anim track, idle;
-                // Stale companion + newer atlas must fail closed at independent row granularity.
                 if (!next.Tracks.TryGetValue("idle", out idle) ||
-                    !next.Tracks.TryGetValue(ClassicPropKeys[row], out track) || track.Dur.Length != 12)
+                    !next.Tracks.TryGetValue(ClassicPropKeys[row], out track) || track.Dur.Length != (classic ? 12 : 16))
                     continue;
+                int anchor = classic ? ClassicPropAnchor[row] : 7;
+                if (!classic)
+                    for (int i = 0; i <= ClassicPropHandoff.Last; i++)
+                        next.WorkBridges[row,i] = next.Frames[track.RowAt(i), track.Column(i)];
                 bool valid = true;
                 for (int i = 0; valid && i <= ClassicPropHandoff.Last; i++)
-                    valid = HasV3Ink(next.WorkBridges[row, i], scan);
-                int anchor = ClassicPropAnchor[row];
+                    valid = HasV3Ink(next.WorkBridges[row,i], scan);
+                // First neutral and actual steady anchor guarantee a prop transition
+                // cannot accidentally enable on a stale or incompatible track.
                 next.WorkBridgeValid[row] = valid &&
                     SameClassicPixels(next.WorkBridges[row, 0], next.Frames[idle.RowAt(0), idle.Column(0)], pixels, compare) &&
                     SameClassicPixels(next.WorkBridges[row, ClassicPropHandoff.Last],
                         next.Frames[track.RowAt(anchor), track.Column(anchor)], pixels, compare);
-                if (next.WorkBridgeValid[row]) MapClassicNearestExit(next, row, track, anchor, pixels);
+                if (next.WorkBridgeValid[row])
+                {
+                    next.WorkBridgeAnchor[row] = anchor;
+                    MapClassicNearestExit(next, row, track, anchor, pixels);
+                }
             }
+            if (!classic && !next.WorkBridgeValid.Any(v => v)) next.WorkBridges = null;
         }
 
         // Compare small sampled premultiplied BGRA signatures only while preparing a skin.
@@ -144,7 +159,11 @@ namespace FireflyPet
         void ApplyClassicWorkBridges(PreparedSkin next)
         {
             classicWorkBridges = next.WorkBridges;
-            for (int i = 0; i < 2; i++) classicWorkBridgeValid[i] = next.WorkBridgeValid[i];
+            for (int i = 0; i < 2; i++)
+            {
+                classicWorkBridgeValid[i] = next.WorkBridgeValid[i];
+                workBridgeAnchor[i] = next.WorkBridgeAnchor[i];
+            }
             classicWorkExit.Clear();
             foreach (var pair in next.WorkBridgeExit) classicWorkExit.Add(pair.Key, pair.Value);
             ResetClassicWorkBridges();
@@ -172,7 +191,7 @@ namespace FireflyPet
 
         bool ClassicHandoffContext()
         {
-            return loadedMotionV3 && !wardrobeV3 && classicWorkBridges != null && cfg.RichMotion &&
+            return loadedMotionV3 && (!wardrobeV3 || lightweightJump) && classicWorkBridges != null && cfg.RichMotion &&
                 !FocusQuiet && IsVisible && !away && lastIdleSeconds < AwaySeconds &&
                 !lifeNapping && !lifePeeking && !dragging && !throwing && !walking &&
                 !perched && !perchArriving && !perchReturning && !pressed && !ballOn && !gameOn && !dodging &&
@@ -206,7 +225,7 @@ namespace FireflyPet
                 if (entered >= 0)
                 {
                     Anim track = V3Track(ClassicPropKeys[entered]);
-                    entryOffset = TrackRangeMs(track, 0, ClassicPropAnchor[entered] - 1);
+                    entryOffset = TrackRangeMs(track, 0, workBridgeAnchor[entered] - 1);
                 }
                 return false;
             }

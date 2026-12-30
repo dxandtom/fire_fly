@@ -83,7 +83,7 @@ try {
     assert.equal(manifest.spritesheet, 'firefly-classic.png');
     assert.equal(manifest.spritesheet, skins.classic.filename);
     assert.equal(manifest.sha256, skins.classic.sha256);
-    assert.deepEqual(skins.classic.size, [192 * 8, 208 * 45]);
+    assert.deepEqual(skins.classic.size, [192 * 8, 208 * 48]);
     for (const name of ['classic', 'casual', 'military']) {
       const main = skins[name];
       assert.equal(main.filename, `firefly-${name}.png`);

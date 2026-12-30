@@ -6,6 +6,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -41,7 +42,8 @@ namespace FireflyPet
         static readonly string[] MotionV3Tracks = { "idle", "think", "read", "type", "wave", "approval", "fail", "pat",
             "rest", "play", "subagent", "celebrate", "jump", "run-right", "run-left" };
         Dictionary<string, Anim> v3Tracks = new Dictionary<string, Anim>(StringComparer.Ordinal);
-        bool loadedMotionV3, wardrobeV3, casualV3, modernHeadFollow;
+        bool loadedMotionV3, wardrobeV3, casualV3, modernHeadFollow, lightweightJump;
+        const int ClassicLongJumpRow = 45, MaxLightJumpLift = 32;
 
         static bool IsBuiltInSkin(string name)
         {
@@ -55,6 +57,14 @@ namespace FireflyPet
                 return new[] { 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60 };
             if (key == "jump" && count == 16)
                 return new[] { 90, 60, 60, 90, 55, 55, 60, 100, 80, 60, 60, 60, 100, 75, 90, 150 };
+            if (key == "pat" && count == 16)
+                return new[] { 65, 55, 55, 50, 55, 70, 80, 110, 130, 110, 80, 70, 60, 60, 70, 135 };
+            if ((key == "read" || key == "type") && count == 16)
+                // Seven finite approach poses; the held prop at step 7 starts the steady loop.
+                return new[] { 48, 48, 48, 48, 48, 48, 48, 130, 105, 90, 120, 150, 95, 100, 115, 140 };
+            if (key == "approval" && count == 16)
+                // Ask once, then patiently hold small expressions instead of repeating the gesture.
+                return new[] { 70, 55, 55, 65, 70, 75, 90, 90, 105, 105, 110, 120, 280, 240, 280, 450 };
             if (key == "pat" && count == 8)
                 return new[] { 140, 100, 125, 130, 150, 180, 110, 180 };
             if (count == 12)
@@ -114,6 +124,57 @@ namespace FireflyPet
                 count++;
             }
             return count == 8 || count == 12 || count == 16 ? new Anim(row, true, TrackTiming(key, count)) : null;
+        }
+
+        static int[] LightJumpTiming(int count)
+        {
+            // Authored anticipation / flight / landing. No deep crouch hold and no repeated
+            // body transform; real short poses occupy ~35–50 ms, final neutral settles.
+            return count == 24 ?
+                new[] { 44, 34, 34, 34, 34, 34, 34, 34, 36, 36, 36, 38, 38, 36, 36, 34, 34, 34, 36, 38, 38, 40, 42, 68 } :
+                new[] { 48, 38, 38, 35, 34, 34, 38, 39, 39, 34, 35, 39, 48, 42, 45, 68 };
+        }
+
+        static int VisibleBottom(byte[] pixels)
+        {
+            for (int y = CellH - 1; y >= 0; y--)
+                for (int x = 0; x < CellW; x++)
+                    if (pixels[(y * CellW + x) * 4 + 3] >= 64) return y;
+            return -1;
+        }
+
+        // The new optional 24-cell track is isolated from the old 16-cell slot. Both
+        // must start/end on the identical same-skin neutral, contain actual unique
+        // interiors, and keep the flight shallow. Do this only during skin preparation.
+        static Anim ReadLightJump(BitmapSource[,] source, int row, int count, byte[] scan)
+        {
+            if (source == null || source.GetLength(1) != 8 || source.GetLength(0) < row + count / 8 ||
+                (count != 16 && count != 24) || !HasV3Ink(source[0,0], scan)) return null;
+            var neutral = new byte[CellW * CellH * 4];
+            var pixels = new byte[neutral.Length];
+            source[0,0].CopyPixels(neutral, CellW * 4, 0);
+            int ground = VisibleBottom(neutral);
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            bool airborne = false;
+            using (var sha = SHA256.Create())
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    BitmapSource frame = source[row + i/8, i%8];
+                    if (!HasV3Ink(frame, scan)) return null;
+                    frame.CopyPixels(pixels, CellW * 4, 0);
+                    int floor = VisibleBottom(pixels);
+                    if (floor < ground - MaxLightJumpLift || floor > ground + 4) return null;
+                    airborne |= floor <= ground - 3;
+                    if (i == 0 || i == count - 1)
+                    {
+                        if (!neutral.SequenceEqual(pixels)) return null;
+                        if (i == count - 1) continue; // exact neutral intentionally repeats at end
+                    }
+                    if (!seen.Add(Convert.ToBase64String(sha.ComputeHash(pixels)))) return null;
+                }
+            }
+            return airborne ? new Anim(row, true, LightJumpTiming(count)) : null;
         }
 
         Anim V3Track(string key)
@@ -247,6 +308,15 @@ namespace FireflyPet
                     Anim track = ReadV3Track(source, key, MotionV3FirstRow + 2 * i, scan);
                     if (track != null) next.Tracks.Add(key, track);
                 }
+                Anim light = string.Equals(loadedName, Program.DefaultSprite, StringComparison.OrdinalIgnoreCase) ?
+                    ReadLightJump(source, ClassicLongJumpRow, 24, scan) : null;
+                if (light == null)
+                    light = ReadLightJump(source, MotionV3FirstRow + 2 * Array.IndexOf(MotionV3Tracks, "jump"), 16, scan);
+                if (light != null)
+                {
+                    next.Tracks["jump"] = light;
+                    next.LightJump = true;
+                }
                 Anim rest;
                 if (string.Equals(loadedName, Program.CasualSprite, StringComparison.OrdinalIgnoreCase) &&
                     next.Tracks.TryGetValue("rest", out rest) && rest.Dur.Length == 12)
@@ -279,6 +349,7 @@ namespace FireflyPet
             motionV2Celebrate = next.Celebrate;
             basicJumpMoves = next.BasicJumpMoves;
             modernHeadFollow = next.HeadFollow;
+            lightweightJump = next.LightJump;
             // 皮肤热切换时动画可能恰在第8帧；回退五帧皮肤不得保留越界索引。
             frameIdx = 0;
             frameElapsed = curFrameDur = 0;
@@ -696,10 +767,10 @@ namespace FireflyPet
             }
             Point c = CursorDip();
             if ((c - lastCursor).Length > 2) { lastCursor = c; lastCursorMove = t; }
-            // Sampling continues while a classic authored action owns the sprite, but do
+            // Sampling continues while a modern authored action owns the sprite, but do
             // not turn its invisible head. Otherwise pat/recovery ending could cut straight
             // to an extreme 90-degree pose; the next visible look starts from the neutral.
-            bool hiddenClassicLook = loadedMotionV3 && !wardrobeV3 && modernHeadFollow &&
+            bool hiddenClassicLook = loadedMotionV3 && (!wardrobeV3 || lightweightJump) && modernHeadFollow &&
                 (overlay.HasValue || classicPropHandoff.Active ||
                  (actionVisible && !perched && workPose != WorkPose.Rest));
             // 午睡只暂停转头，醒来时仍按光标实际静止时长判断。
