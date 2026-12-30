@@ -389,7 +389,7 @@ function checkWakeAndHierarchy(root) {
     fs.writeFileSync(exe, petVersionFixture(1));
     fs.copyFileSync(path.join(__dirname, '..', 'plugins', 'firefly-pet', 'bin', 'assets', path.basename(sprite)), sprite);
     wake();
-    assert.equal(starts, 4, '1.12.1 wakes with the bundled 45-row firefly-classic.png');
+    assert.equal(starts, 4, '1.12.1 wakes with the bundled 48-row firefly-classic.png');
     fs.writeFileSync(sprite, valid);
     fs.renameSync(sprite, retired);
     for (const plus of [false, true]) {

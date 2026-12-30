@@ -82,8 +82,8 @@ namespace FireflyPet
             Array.Clear(next.WorkBridgeValid, 0, next.WorkBridgeValid.Length);
             Array.Clear(next.WorkBridgeAnchor, 0, next.WorkBridgeAnchor.Length);
             next.WorkBridgeExit.Clear();
+            if (!IsBuiltInSkin(next.Name)) return;
             bool classic = string.Equals(next.Name, Program.DefaultSprite, StringComparison.OrdinalIgnoreCase);
-            if (!classic && (!IsBuiltInSkin(next.Name) || !next.LightJump)) return;
             // Alternate skins have real authored entry frames in the same 16-cell
             // work track. Reference these immutable frames directly, not another skin.
             next.WorkBridges = classic ? LoadV4Companion(next.Name, "-work-transitions", 2, pixels) :
@@ -191,7 +191,7 @@ namespace FireflyPet
 
         bool ClassicHandoffContext()
         {
-            return loadedMotionV3 && (!wardrobeV3 || lightweightJump) && classicWorkBridges != null && cfg.RichMotion &&
+            return loadedMotionV3 && classicWorkBridges != null && cfg.RichMotion &&
                 !FocusQuiet && IsVisible && !away && lastIdleSeconds < AwaySeconds &&
                 !lifeNapping && !lifePeeking && !dragging && !throwing && !walking &&
                 !perched && !perchArriving && !perchReturning && !pressed && !ballOn && !gameOn && !dodging &&
@@ -256,6 +256,13 @@ namespace FireflyPet
                 return classicSuccessRow >= 0 && cfg.RichMotion && classicWorkBridges != null ?
                     (classicSuccessCell + 1) * ClassicPropHandoff.FrameMs : 0;
             }
+        }
+
+        bool ClassicSuccessRecoveryActive(double now)
+        {
+            // 捕获的行号在回位后仍用于计算跳跃偏移，不能只看行号。
+            double age = now - resultSince;
+            return resultPose == WorkPose.Celebrate && !perched && age >= 0 && age < ClassicSuccessRecoveryMs;
         }
 
         BitmapSource ClassicSuccessRecoveryFrame(double age)

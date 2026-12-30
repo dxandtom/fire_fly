@@ -18,14 +18,16 @@ $pw = $asm.GetType('FireflyPet.PetWindow')
 $w = [Activator]::CreateInstance($pw, $I, $null, @($false), $null)
 $fr = $pw.GetField('frames', $I).GetValue($w)
 $cfg = $pw.GetField('cfg', $I).GetValue($w)
-if ($cfg.Spritesheet -cne 'firefly-classic.png' -or $fr.GetLength(0) -ne 45 -or $fr.GetLength(1) -ne 8) {
-  throw '默认皮肤应为 45 行 × 8 列的经典动作'
+$expectedRows = 48
+$expectedCols = 8
+if ($cfg.Spritesheet -cne 'firefly-classic.png' -or $fr.GetLength(0) -ne $expectedRows -or $fr.GetLength(1) -ne $expectedCols) {
+  throw "默认皮肤应为 $expectedRows 行 × $expectedCols 列的经典动作"
 }
 $sheet = [IO.Path]::Combine([IO.Path]::GetDirectoryName($Exe), 'assets', $cfg.Spritesheet)
 $bmp = New-Object System.Windows.Media.Imaging.BitmapImage
 $bmp.BeginInit(); $bmp.CacheOption = 'OnLoad'; $bmp.UriSource = New-Object Uri($sheet); $bmp.EndInit(); $bmp.Freeze()
 $cw = 192; $ch = 208; $stride = $cw * 4
-if ($bmp.PixelWidth -ne 8 * $cw -or $bmp.PixelHeight -ne 45 * $ch) { throw '经典主图尺寸不符' }
+if ($bmp.PixelWidth -ne ($expectedCols * $cw) -or $bmp.PixelHeight -ne ($expectedRows * $ch)) { throw '经典主图尺寸不符' }
 $reference = New-Object System.Windows.Media.Imaging.FormatConvertedBitmap($bmp, [System.Windows.Media.PixelFormats]::Pbgra32, $null, 0)
 $reference.Freeze()
 $a = New-Object byte[] ($stride * $ch); $b = New-Object byte[] ($stride * $ch)
@@ -68,4 +70,4 @@ while ($q.Count) { $e = $q.Dequeue()
 if ($alpha -le 0 -or $alpha -ge 1) { "  （没测到淡入中途）" }
 if ($half) { $bad++ }
 $w.Close(); Remove-Item -Recurse -Force $Dir -EA SilentlyContinue
-if ($crop -or $bad -or $n -ne 360 -or $reused -lt 1) { "失败"; exit 1 } else { "全部通过" }
+if ($crop -or $bad -or $n -ne ($expectedRows * $expectedCols) -or $reused -lt 1) { "失败"; exit 1 } else { "全部通过" }

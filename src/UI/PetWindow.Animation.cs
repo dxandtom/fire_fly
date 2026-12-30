@@ -772,11 +772,12 @@ namespace FireflyPet
             // Sampling continues while a modern authored action owns the sprite, but do
             // not turn its invisible head. Otherwise pat/recovery ending could cut straight
             // to an extreme 90-degree pose; the next visible look starts from the neutral.
+            // TickAt 先更新视线，再由 UpdateActions 把持物稳态切到收起第一帧。
+            bool hiddenByProp = classicPropHandoff.Row >= 0 || ClassicSuccessRecoveryActive(lastTickMs);
             bool hiddenClassicLook = loadedMotionV3 && (!wardrobeV3 || lightweightJump) && modernHeadFollow &&
-                (overlay.HasValue || classicPropHandoff.Active ||
-                 (actionVisible && !perched && workPose != WorkPose.Rest));
+                (overlay.HasValue || (actionVisible && !perched && workPose != WorkPose.Rest));
             // 午睡只暂停转头，醒来时仍按光标实际静止时长判断。
-            if (lifeNapping || hiddenClassicLook)
+            if (lifeNapping || hiddenByProp || hiddenClassicLook)
             {
                 ResetCursorLook();
                 return;

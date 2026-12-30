@@ -401,16 +401,14 @@ namespace FireflyPet
 
         bool DenseMotionVisible(double now)
         {
-            // New artwork is identified by valid low-lift, unique, endpoint-registered
-            // jump data, not just the skin name. Older and custom sheets keep their cadence.
-            if (!lightweightJump || !loadedMotionV3 || !IsVisible || away || lifeNapping || FocusQuiet)
+            if (!loadedMotionV3 || !IsVisible || away || lifeNapping || FocusQuiet)
                 return false;
-            if (walking || throwing || dragging || ballOn || gameOn) return true;
-            if (classicPropHandoff.Active || V4MotionInProgress) return true;
-            if (overlay.HasValue)
+            // A missing jump cell does not invalidate a complete work or approval track.
+            if (classicPropHandoff.Active || ClassicSuccessRecoveryActive(now)) return true;
+            if (lightweightJump)
             {
-                Anim track = V3Track(V3AnimationKey(overlay.Value.Key));
-                if (track != null && !perched) return true;
+                if (walking || throwing || dragging || ballOn || gameOn || V4MotionInProgress) return true;
+                if (overlay.HasValue && !perched && HasV3Track(V3AnimationKey(overlay.Value.Key))) return true;
             }
             if (!cfg.RichMotion || !actionVisible || actionFrame == null || perched) return false;
             if (workPose == WorkPose.Approval)
@@ -418,28 +416,39 @@ namespace FireflyPet
                 Anim ask = V3Track("approval");
                 return ask != null && ask.Dur.Length == 16 && now - poseSince < TrackRangeMs(ask, 0, 11);
             }
-            return workPose == WorkPose.Read || workPose == WorkPose.Type || workPose == WorkPose.Rally ||
-                workPose == WorkPose.Celebrate;
+            if (wardrobeV3 && ClassicPropRow(workPose) >= 0) return true;
+            return lightweightJump && (workPose == WorkPose.Read || workPose == WorkPose.Type ||
+                workPose == WorkPose.Rally || workPose == WorkPose.Celebrate);
         }
 
-        void UpdateDenseMotionCadence(double now, DateTime t, string state)
+        // 只看实际绘制的降级庆祝帧，过期后保留的去重记录不占用快帧。
+        bool FallbackCelebrationVisible
+        {
+            get
+            {
+                return wardrobeV3 && !lightweightJump && cfg.RichMotion && !perched && !away &&
+                    actionVisible && workPose == WorkPose.Celebrate && actionFrame != null;
+            }
+        }
+
+        void UpdateDenseMotionCadence(double now, DateTime t, string state, bool wasFallbackCelebration)
         {
             if (tickTimer == null) return;
             if (DenseMotionVisible(now))
             {
                 if (tickTimer.Interval != DenseMotionTickSpan) tickTimer.Interval = DenseMotionTickSpan;
             }
-            else if (tickTimer.Interval == DenseMotionTickSpan)
+            else if (tickTimer.Interval == DenseMotionTickSpan || (wasFallbackCelebration && !FallbackCelebrationVisible))
             {
-                // Restore the normal policy on the first frame after the dense action.
-                // Its ordinary wake-ups are still at 33ms, not at a persistent high rate.
-                UpdateTickInterval(t, lastIdleSeconds, state, now);
+                // 回位结束和降级庆祝结束时都立即重新选择节奏，不等下一次空闲轮询。
+                UpdateTickIntervalAt(t, lastIdleSeconds, state, now);
             }
         }
 
         bool ShouldSlowIdle(DateTime t, string baseState)
         {
-            if (V4MotionInProgress || V4BlinkActive || classicPropHandoff.Active || ClassicFastAction) return false;
+            if (V4MotionInProgress || V4BlinkActive || classicPropHandoff.Active || ClassicFastAction ||
+                FallbackCelebrationVisible) return false;
             if (curAnim != "idle" || baseState != "idle") return false;
             if (!UsesV4Frame && (!IsIdleHoldFrame(frameIdx) || idleGlanceStart >= 0)) return false;
             if (overlay.HasValue || overlays.Count > 0) return false;
@@ -455,16 +464,20 @@ namespace FireflyPet
             return true;
         }
 
-        void UpdateTickInterval(DateTime t, double idleSeconds, string baseState, double? renderNow = null)
+        void UpdateTickInterval(DateTime t, double idleSeconds, string baseState)
+        {
+            UpdateTickIntervalAt(t, idleSeconds, baseState, clock.Elapsed.TotalMilliseconds);
+        }
+
+        void UpdateTickIntervalAt(DateTime t, double idleSeconds, string baseState, double now)
         {
             if (tickTimer == null) return;
             TimeSpan want;
             bool restEntering = curAnim == "rest" && HasV3Track("rest") && frameIdx < RestHoldStep(ActiveAnimation("rest"));
             Anim approvalTrack = V3Track("approval"), thinkingTrack = V3Track("think");
-            double now = renderNow ?? clock.Elapsed.TotalMilliseconds;
             double poseAge = now - poseSince;
             double approvalEntry = approvalTrack == null ? 0 :
-                lightweightJump && approvalTrack.Dur.Length == 16 ? TrackRangeMs(approvalTrack, 0, 11) : approvalTrack.TotalMs;
+                approvalTrack.Dur.Length == 16 ? TrackRangeMs(approvalTrack, 0, 11) : approvalTrack.TotalMs;
             bool expressiveEntry = cfg.RichMotion && ((workPose == WorkPose.Approval && approvalTrack != null &&
                 poseAge < approvalEntry) || (workPose == WorkPose.Think && thinkingTrack != null &&
                 poseAge < TrackRangeMs(thinkingTrack, 0, Math.Min(2, thinkingTrack.Dur.Length - 1))));
@@ -670,10 +683,14 @@ namespace FireflyPet
         void ApplyPreparedSkin(PreparedSkin next)
         {
             Dispatcher.VerifyAccess();
+            // 先按旧截止时间判定，已结束的结果只保留用于去重。
+            bool continuing = resultPose == WorkPose.Celebrate && ResultActive(clock.Elapsed.TotalMilliseconds);
             frames = next.Frames;
             ApplyMotionRows(next);
             ApplyV4Companions(next);
             ApplyClassicWorkBridges(next);
+            // 旧道具和过渡已清空，按新轨道重算总长，沿用原来的 resultSince。
+            if (continuing) SetCelebrationTiming();
         }
 
         void ApplyLoadedSpriteSheet(BitmapImage bmp, string loadedName)
@@ -1368,6 +1385,7 @@ namespace FireflyPet
             UpdateAmbient(baseState);
             UpdateSquash();
             UpdateLife(now, dt, baseState);
+            bool wasFallbackCelebration = FallbackCelebrationVisible;
             UpdateActions(now, dt, baseState);
             if (gamePoolReleaseAt > 0 && !gameOn && now >= gamePoolReleaseAt) ReleaseGamePools();
 
@@ -1415,7 +1433,7 @@ namespace FireflyPet
                 else if ((want == "waiting" || want == "running") && tickTimer != null && tickTimer.Interval > WaitingTickSpan)
                     tickTimer.Interval = WaitingTickSpan;
             }
-            UpdateDenseMotionCadence(now, t, baseState);
+            UpdateDenseMotionCadence(now, t, baseState, wasFallbackCelebration);
         }
 
         // 渐变不用 Opacity（元素或画刷的都不用），换成"颜色里带 alpha"的冻结画刷，分 16 档：

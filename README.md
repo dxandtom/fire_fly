@@ -31,7 +31,7 @@ Windows 上安装并启动一次流萤后，在本仓库根目录运行 `python 
 
 会话开始、发送消息、全量工具调用（全 5 个事件均显式携带 `--event <EventName>`；`PreToolUse` 默认仅挂载 `ask_question|invoke_subagent` 以实时招手唤人，可选 `--with-mcp-pretool` 额外挂载 `call_mcp_tool`，仅对 `agy-model-router_agy-model-router` 的纯只读工具 `router_health`、`codex_router_models` 返回 `allow`，其余 MCP 工具含 `codex_router_exec`/`resume`/`review`、`vl_read_image` 上报状态提示但返回 `ask`，仍尊重用户 Always Allow 缓存；MCP 摘要仅提取低敏元信息 `title`/`summary`/`description`/`task` 或 `title`/`name`/`action`，`vl_read_image` 仅记录文件名，不落盘原始 `prompt`/`query`；`PostToolUse` 含测试/编译命令识别、文件修改与命令计数、子代理绕飞萤火、出错反馈）和任务完成/失败事件直写事件流（单次 <5ms），共用现有桌宠与成长数据。多会话和会话一览以 `[AGY·项目]` 标识项目，支持 Antigravity 前台工作时长统计与点击桌宠/会话一览精准切回 Antigravity 窗口。
 
-## v1.12.3 默认皮肤与自然动作
+## v1.12.4 默认皮肤与自然动作
 
 右键流萤，打开「外观与显示 → 外观 / 皮肤」。三套内置皮肤按下表顺序置顶，放在程序 `assets/` 目录里的自定义 PNG 按文件名排序，列在内置皮肤之后。
 
@@ -217,7 +217,7 @@ node build.js        # 编译 src/**/*.cs → plugins/firefly-pet/bin/FireflyPet
 - `t_fun.ps1`：节日日期（含闰月的年份）、打节拍、测试结果反应、离开打盹与回来迎接、节日祝福与特效、生日、光点清理。
 - `t_safety.ps1`：统计文件的原子保存、备份恢复，桌面端进程检测的结果和耗时。
 - `t_time.ps1`：和 Claude 一起的时长：计时、间隔过滤、每日经验上限、只聊天的每日总结、换日。
-- `t_frames.ps1` 逐格检查经典主图的 360 格像素、尺寸和 DPI，验证冻结位图与透明空帧复用，并检查气泡淡入和飞出萤火时界面上是否出现半透明元素。
+- `t_frames.ps1` 逐格检查经典主图的 384 格（48 行 × 8 列）像素、尺寸和 DPI，验证冻结位图与透明空帧复用，并检查气泡淡入和飞出萤火时界面上是否出现半透明元素。
 - `t_report.ps1`：陪伴报告四个时段、窗口复用、悬停不消耗每日总结、会话一览关闭。
 - `t_core.ps1`：上下文解析（含三端格式与 `\\?\` 路径归一化）、`MiniJson`、事件刷盘防抖、空闲降帧、Watcher 自愈、长任务阈值与多端宿主检测。
 - `t_ux.ps1`：重要气泡短队列与悬停暂停、`waiting` 琥珀脉冲画刷冻结、`PlayCue` 白名单/路径穿越/2MB 上限、`StatusLine` 上下文百分比、`Config.Sanitize` 与 `TryReloadConfig` 热重载、Win11 置顶自愈、右键菜单分层与 `ByApp` 按端统计。

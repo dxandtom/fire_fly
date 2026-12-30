@@ -493,7 +493,8 @@ namespace FireflyPet
                     (optionalPng && (file.Length <= 0 || file.Length > SpriteByteLimit)))
                     throw new IOException("精灵表无效");
                 string name = System.IO.Path.GetFileName(source);
-                bool builtIn = RetiredSprites.Values.Contains(name, StringComparer.OrdinalIgnoreCase);
+                // 新增伴生图也可能与用户文件同名，即使没有对应的退役旧名。
+                bool builtIn = BuiltInSprites.Contains(name, StringComparer.OrdinalIgnoreCase) || MotionCompanionRows(name) > 0;
                 string record = builtIn ? SpriteRecord(name, file) : null;
                 if (optionalPng && !sameVersion) ValidateOptionalSprite(file, name);
                 if ((sameVersion || builtIn) && CheckedFile.ExistingRegular(target))

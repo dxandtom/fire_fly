@@ -1058,10 +1058,14 @@ namespace FireflyPet
             File.SetLastWriteTimeUtc(installed, DateTime.UtcNow.AddDays(-10));
             string classic = IOPath.Combine(assets, Program.DefaultSprite);
             string backup = IOPath.Combine(assets, "firefly-classic-custom-backup.png");
+            const string workName = "firefly-classic-work-transitions.png";
+            string workTarget = IOPath.Combine(assets, workName);
+            string workBackup = IOPath.Combine(assets, "firefly-classic-work-transitions-custom-backup.png");
             byte[] custom = MakeSprite(8 * CellW, 12 * CellH);
             File.WriteAllBytes(classic, custom);
             File.WriteAllBytes(backup, testSprite);
             File.WriteAllBytes(IOPath.Combine(assets, "firefly-casual-rig.png"), custom);
+            File.WriteAllBytes(workTarget, custom);
             string casual = IOPath.Combine(art, Program.CasualSprite);
             string military = IOPath.Combine(art, Program.MilitarySprite);
             string moments = IOPath.Combine(art, "firefly-classic-moments.png");
@@ -1069,6 +1073,7 @@ namespace FireflyPet
             File.WriteAllBytes(casual, testSprite);
             File.WriteAllBytes(military, testSprite);
             File.WriteAllBytes(moments, rig);
+            File.WriteAllBytes(IOPath.Combine(art, workName), rig);
             File.WriteAllBytes(IOPath.Combine(art, "firefly-classic-transitions.png"), MakeSprite(8 * CellW, 3 * CellH));
             foreach (string name in new[] { "firefly-classic-rig.png", "firefly-casual-rig.png", "firefly-military-rig.png" })
                 File.WriteAllBytes(IOPath.Combine(art, name), rig);
@@ -1083,14 +1088,22 @@ namespace FireflyPet
                     File.ReadAllBytes(backup).SequenceEqual(testSprite) &&
                     File.ReadAllBytes(IOPath.Combine(assets, "firefly-casual-rig-custom-backup.png")).SequenceEqual(custom),
                     "an old watcher keeps its sheets, and colliding custom main and companion names survive installation");
+                AssertCase(File.ReadAllBytes(workTarget).SequenceEqual(rig) && File.ReadAllBytes(workBackup).SequenceEqual(custom),
+                    "a new companion without a retired alias backs up a same-name user sheet on upgrade");
                 using (new Mutex(false, pet))
                 using (Program.MarkClassicOwner(watch))
                 {
                     Program.FinishSpriteHandoff(pet, watch);
                     AssertCase(retired.All(File.Exists), "watcher takeover waits for the old pet's SafeInstallation check");
+                    var pixels = new byte[(CellW + 1) * 2 * CellH];
+                    pixels[1] = 1;
+                    byte[] otherRig = SpriteFixture(SpritePayload(pixels), 8 * CellW, 2 * CellH);
+                    File.WriteAllBytes(IOPath.Combine(art, workName), otherRig);
                     Program.SyncInstallFrom(exe, art, pet, watch);
-                    AssertCase(retired.All(File.Exists) && Directory.GetFiles(assets, "*-custom-backup*.png").Length == 3 &&
-                        File.ReadAllBytes(saved).SequenceEqual(custom), "repeat sync while the pet is old creates no further backups");
+                    AssertCase(retired.All(File.Exists) && Directory.GetFiles(assets, "*-custom-backup*.png").Length == 4 &&
+                        File.ReadAllBytes(saved).SequenceEqual(custom) && File.ReadAllBytes(workBackup).SequenceEqual(custom) &&
+                        File.ReadAllBytes(workTarget).SequenceEqual(otherRig),
+                        "repeat sync recognizes the recorded companion and updates it without another backup");
                     // 前一次成功且目标仍有效。本次锁定、缺失或损坏的源不能沿用旧清单授权删除。
                     File.Delete(military);
                     File.WriteAllBytes(moments, new byte[] { 1, 2, 3 });
@@ -1098,9 +1111,7 @@ namespace FireflyPet
                         Program.SyncInstallFrom(exe, art, pet, watch);
                     AssertCase(retired.All(File.Exists), "partial sync still defers while the old pet is live");
                     string rigPath = IOPath.Combine(assets, "firefly-classic-rig.png");
-                    byte[] otherRig = new byte[(CellW + 1) * 2 * CellH];
-                    otherRig[1] = 1; // 尺寸与校验和都有效，但内容已不再是刚安装的图。
-                    File.WriteAllBytes(rigPath, SpriteFixture(SpritePayload(otherRig), 8 * CellW, 2 * CellH));
+                    File.WriteAllBytes(rigPath, otherRig); // 尺寸与校验和都有效，但内容已不再是刚安装的图。
                     string alias = IOPath.Combine(assets, "linked-rig.png");
                     AssertCase(CreateHardLinkW(alias, IOPath.Combine(assets, "firefly-military-rig.png"), IntPtr.Zero),
                         "link an installed replacement before handoff");
@@ -1118,7 +1129,7 @@ namespace FireflyPet
             File.WriteAllBytes(military, testSprite);
             File.WriteAllBytes(moments, rig);
             Program.SyncInstallFrom(exe, art, pet, watch);
-            AssertCase(!retired.Any(File.Exists) && Directory.GetFiles(assets, "*-custom-backup*.png").Length == 3,
+            AssertCase(!retired.Any(File.Exists) && Directory.GetFiles(assets, "*-custom-backup*.png").Length == 4,
                 "all replacements arrive on retry, retiring all nine names without extra backups");
 
             // 反向交接，桌宠先启动。即使所有素材均已到位，也要等旧守护进程通过升级检查。
@@ -1132,7 +1143,7 @@ namespace FireflyPet
                 Program.FinishSpriteHandoff(pet, watch);
                 AssertCase(retired.All(File.Exists), "pet takeover waits for the old watcher");
                 using (Program.MarkClassicOwner(watch)) Program.FinishSpriteHandoff(pet, watch);
-                AssertCase(!retired.Any(File.Exists) && Directory.GetFiles(assets, "*-custom-backup*.png").Length == 3,
+                AssertCase(!retired.Any(File.Exists) && Directory.GetFiles(assets, "*-custom-backup*.png").Length == 4,
                     "the last owner retires all nine sheets and a registered official update creates no custom backup");
             }
         }

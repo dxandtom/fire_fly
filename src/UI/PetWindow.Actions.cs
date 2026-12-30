@@ -54,6 +54,18 @@ namespace FireflyPet
         const int LightCelebrateHoldMs = 80, LightResultMergeMs = 2700;
         double ActiveCelebrationMs()
         {
+            if (resultPose != WorkPose.Celebrate) return MeasureCelebrationMs();
+            // 离座只收紧一次，重新停靠也不能恢复已结束的坐姿尾段。
+            if (celebrationSeated && !perched)
+            {
+                celebrationDurationMs = Math.Min(celebrationDurationMs, MeasureCelebrationMs());
+                celebrationSeated = false;
+            }
+            return celebrationDurationMs;
+        }
+
+        double MeasureCelebrationMs()
+        {
             // New single-hop celebration already returns to the exact neutral. Do not
             // immediately launch the old energetic post-jump gesture track.
             if (lightweightJump && !perched)
@@ -133,7 +145,8 @@ namespace FireflyPet
         }
         const double FullTurn = Math.PI * 2;
         WorkPose workPose, nextWork, resultPose;
-        double poseSince, readyUntil, toolUntil, resultSince, seatAge;
+        double poseSince, readyUntil, toolUntil, resultSince, celebrationDurationMs, rallyDurationMs, resultMergeMs, seatAge;
+        bool celebrationSeated;
         bool workRunning, actionVisible, seatCut, celebrateAfterRally, celebrateWithIdea;
         BitmapSource actionFrame, actionSheetKey;
         int sitColumns = -1;
@@ -344,10 +357,35 @@ namespace FireflyPet
             WakeFrameRate();
         }
 
+        void SetCelebrationTiming()
+        {
+            celebrationSeated = perched;
+            celebrationDurationMs = MeasureCelebrationMs();
+            // 活跃换肤可以延长播放和去重窗口，但不能缩短原有的去重窗口。
+            int mergeFloor = lightweightJump ? LightResultMergeMs : 1800;
+            resultMergeMs = Math.Max(resultMergeMs, Math.Max(mergeFloor, celebrationDurationMs));
+        }
+
+        void BeginResult(WorkPose outcome, double now)
+        {
+            if (outcome == WorkPose.Celebrate)
+            {
+                resultMergeMs = 0;
+                SetCelebrationTiming();
+            }
+            else
+            {
+                rallyDurationMs = ActiveRallyMs();
+                resultMergeMs = Math.Max(1800, rallyDurationMs);
+            }
+            resultPose = outcome;
+            resultSince = now;
+        }
+
         bool ResultActive(double now)
         {
             return resultPose != WorkPose.Rest &&
-                now - resultSince < (resultPose == WorkPose.Rally ? ActiveRallyMs() : ActiveCelebrationMs());
+                now - resultSince < (resultPose == WorkPose.Rally ? rallyDurationMs : ActiveCelebrationMs());
         }
 
         bool HasFailureOverlay()
@@ -393,16 +431,14 @@ namespace FireflyPet
                 return;
             }
             celebrateAfterRally = false;
-            int mergeMs = !fail && lightweightJump ? LightResultMergeMs : 1800;
-            if (resultPose == outcome && now - resultSince < Math.Max(mergeMs, fail ? ActiveRallyMs() : ActiveCelebrationMs())) return;
+            if (resultPose == outcome && now - resultSince < resultMergeMs) return;
             InterruptV3CosmeticsForResult();
             CaptureClassicSuccessRecovery(fail);
             v4SuccessBridge = !fail && !lightweightJump && ClassicSuccessRecoveryMs == 0 && HasV4Bridge(2, 0) &&
                 IsWorkingPose(workPose) && actionVisible && !perched && !FocusQuiet;
             celebrateWithIdea = !v4SuccessBridge && ClassicSuccessRecoveryMs == 0 && !fail &&
                 workPose == WorkPose.Think && HasV3Track("think");
-            resultPose = outcome;
-            resultSince = now;
+            BeginResult(outcome, now);
             readyUntil = toolUntil = 0;
             WakeFrameRate();
         }
@@ -430,10 +466,9 @@ namespace FireflyPet
             {
                 celebrateAfterRally = false;
                 InterruptV3CosmeticsForResult();
-                resultPose = WorkPose.Celebrate;
                 v4SuccessBridge = false;
                 classicSuccessRow = -1;
-                resultSince = now; // 从实际切入起跳的这一帧计时，不能沿用已取消的成功时间。
+                BeginResult(WorkPose.Celebrate, now);
             }
             if (ResultActive(now)) return resultPose;
             if (!active) return WorkPose.Rest;
@@ -492,6 +527,12 @@ namespace FireflyPet
 
         void ResetActionLayer()
         {
+            // ApplyMotionRows 已替换轨道并清空图集键。先用旧时长判定，过期的失败不再延长。
+            if (actionSheetKey == null && resultPose == WorkPose.Rally && ResultActive(clock.Elapsed.TotalMilliseconds))
+            {
+                rallyDurationMs = ActiveRallyMs();
+                resultMergeMs = Math.Max(resultMergeMs, rallyDurationMs);
+            }
             if (!actionVisible) return;
             actionVisible = false;
             workPose = WorkPose.Rest;
@@ -619,7 +660,7 @@ namespace FireflyPet
                     double up = Math.Sin(Math.PI * Math.Max(0, (p - 0.26) / 0.74));
                     // Work-start flash uses the current modern neutral instead of an interim pose.
                     Anim idle = V3Track("idle");
-                    if (loadedMotionV3 && (!wardrobeV3 || lightweightJump) && !custom && !sitting && !overlay.HasValue && idle != null)
+                    if (loadedMotionV3 && idle != null && !custom && !sitting && !overlay.HasValue)
                         actionFrame = frames[idle.RowAt(0), idle.Column(0)];
                     if (!loadedMotionV3)
                     {
@@ -724,7 +765,7 @@ namespace FireflyPet
                     // 真实待确认期间短动作+静止停留；普通权限检查不进入该状态。
                     if (!custom && waiting != null)
                     {
-                        if (waiting.Dur.Length == 16 && lightweightJump)
+                        if (waiting.Dur.Length == 16)
                         {
                             double entry = TrackRangeMs(waiting, 0, 11);
                             if (age < entry) UseActionRange(waiting, 0, 11, age, false);

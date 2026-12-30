@@ -310,7 +310,12 @@ namespace FireflyPet
                 sprite.Source != frames[MotionV3FirstRow, 1] && tickTimer.Interval == IdleTickSpan &&
                 ShouldSlowIdle(noon, "idle"), "covered legacy blink neither wakes nor blocks slow idle");
             WakeFrameRate();
-            UpdateTickInterval(noon, 0, "idle");
+            // Match t_core.ps1 and t_ux.ps1: name-only lookup, exactly three arguments.
+            var interval = typeof(PetWindow).GetMethod("UpdateTickInterval",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Static |
+                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+            AssertCase(interval != null && interval.GetParameters().Length == 3, "unique three-argument tick policy");
+            interval.Invoke(this, new object[] { noon, 0.0, "idle" });
             AssertCase(tickTimer.Interval == IdleTickSpan, "idle polling follows the visible rig");
             v4NextBlink = 3960;
             UpdateV4Visual(3960, "idle", "idle");
@@ -861,7 +866,7 @@ namespace FireflyPet
                     pet.TickAt(at, t.AddMilliseconds(at));
                     pet.UpdateTickInterval(t.AddMilliseconds(at), 0, "idle");
                     AssertCase(pet.sprite.Source == pet.classicWorkBridges[0,i] &&
-                        pet.tickTimer.Interval == (pet.lightweightJump ? DenseMotionTickSpan : ActiveTickSpan),
+                        pet.tickTimer.Interval == DenseMotionTickSpan,
                         "idle-base success retains fast ticks for prop recovery " + i);
                 }
                 pet.TickAt(at, t.AddMilliseconds(at));
@@ -1112,10 +1117,45 @@ namespace FireflyPet
             TickAt(complete, noon);
             AssertCase(!ResultActive(complete) && tickTimer.Interval != DenseMotionTickSpan,
                 "dense cadence ends with the actual success, then ordinary idle policy returns: " + skin);
+            perched = true;
+            AssertCase(!ResultActive(complete + 1) && ChooseAction(complete + 1, "idle") == WorkPose.Rest,
+                "perching after a standing celebration cannot revive the expired result: " + skin);
+            perched = false;
             // A delayed Stop following the test-pass event must not create a second jump.
             resultSince = -2200;
             ActionResult(false);
             AssertCase(resultSince == -2200, "shorter gentle clip preserves duplicate-result merge window: " + skin);
+
+            ResetMotionResult();
+            ActionResult(true);
+            ActionResult(false);
+            double start = ActiveRallyMs();
+            perched = true;
+            AssertCase(ChooseAction(start, "idle") == WorkPose.Celebrate && ActiveCelebrationMs() > complete,
+                "deferred success takes the seated duration when it actually starts: " + skin);
+            double leave = start + Math.Max(1000, complete + 1);
+            UpdateActions(leave, 0, "idle");
+            AssertCase(ResultActive(leave) && workPose == WorkPose.Celebrate && resultMergeMs == LightResultMergeMs,
+                "seated celebration still owns the sprite before departure: " + skin);
+            // 物理回跳先落地，jumping 叠层仍需继续播放自己的后半段。
+            perchRetX1 = Left; perchRetY1 = Top;
+            perchWidth = Width; perchHeight = Height;
+            Left -= 40;
+            StartPerchReturn();
+            AssertCase(perchReturning && overlay.HasValue && overlay.Value.Key == "jumping" &&
+                !ResultActive(leave) && ActiveCelebrationMs() == complete && resultMergeMs == LightResultMergeMs,
+                "leaving the perch clips playback without shortening the merge window: " + skin);
+            TickAt(leave, noon);
+            TickAt(leave + 200, noon);
+            FinishPerchReturn(false);
+            TickAt(leave + perchRetDur, noon);
+            int returnCell = FrameCellAt(jump, perchRetDur);
+            AssertCase(actionFrame == null && curAnim == "jumping" && sprite.Source == frames[returnCell / 8, returnCell % 8],
+                "the return jump stays visible after physical landing: " + skin);
+            perched = true;
+            AssertCase(!ResultActive(leave + perchRetDur + 1), "sitting again cannot revive the clipped tail: " + skin);
+            perched = false;
+
             ResetMotionResult(); curAnim = "idle"; lastTickMs = 0;
             frameIdx = 0; curFrameDur = frameElapsed = 0;
             // Hover is a real entry point too, not the work-result code path.
@@ -1141,6 +1181,267 @@ namespace FireflyPet
             ResetMotionResult(); curAnim = "idle"; lastTickMs = 0;
         }
 
+        void CheckCelebrationSkinSwitch(PreparedSkin casual)
+        {
+            var bitmap = TryLoadValidSheet(ResolveAssetPath(Program.DefaultSprite, Program.AppDir));
+            var classic = PrepareSkin(bitmap, Program.DefaultSprite);
+            foreach (bool expired in new[] { false, true })
+            {
+                ResetMotionResult();
+                UpdateActions(0, 0, "running");
+                ActionResult(false);
+                double oldEnd = ActiveCelebrationMs();
+                AssertCase(celebrateWithIdea && ThinkExitMs() == 0 && oldEnd == 857,
+                    "casual thinking success starts with the short hop");
+                // 事件时钟停在零，分别在起跳后 200ms 和恰好到期时提交换肤。
+                const double elapsed = 200;
+                resultSince = expired ? -oldEnd : -elapsed;
+                UpdateActions(0, 0, "idle");
+                AssertCase(ResultActive(0) == !expired, "old celebration deadline before skin commit");
+                ApplyPreparedSkin(classic);
+                if (expired)
+                {
+                    AssertCase(!ResultActive(0), "longer classic track cannot revive an expired casual success");
+                    perched = true;
+                    AssertCase(!ResultActive(1) && ChooseAction(1, "idle") == WorkPose.Rest,
+                        "perching after the skin change cannot revive success");
+                    perched = false;
+                }
+                else
+                {
+                    Anim jump = V3Track("jump");
+                    double duration = ThinkExitMs() + jump.TotalMs + LightCelebrateHoldMs;
+                    double end = duration - elapsed;
+                    AssertCase(resultSince == -elapsed && ThinkExitMs() == 610 && ActiveCelebrationMs() == duration &&
+                        duration == 1676 && resultMergeMs == LightResultMergeMs &&
+                        ClassicSuccessRecoveryMs == 0 && classicPropHandoff.Row == -1 && !v4SuccessBridge,
+                        "skin commit keeps the result clock and uses only the new tracks");
+                    UpdateActions(oldEnd - elapsed, 0, "idle");
+                    int cell = FrameCellAt(jump, oldEnd - ThinkExitMs());
+                    AssertCase(workPose == WorkPose.Celebrate && actionFrame == frames[cell / 8, cell % 8] &&
+                        ResultActive(end - 1) && !ResultActive(end),
+                        "classic jump crosses the old deadline and finishes after its own landing hold");
+                }
+                ApplyPreparedSkin(casual);
+            }
+
+            // 构造只有跳跃和招手扩展行的 V2 皮肤，复用已冻结的中性帧。
+            var v2 = new BitmapSource[MotionCelebrateRow + 1, 8];
+            for (int row = 0; row <= MotionWaveRow; row++)
+                for (int col = 0; col < 8; col++) v2[row, col] = casual.Frames[0, 0];
+            ResetMotionResult();
+            ActionResult(false);
+            resultSince = -857;
+            AssertCase(!ResultActive(0), "casual hop expires before switching to V2");
+            var shortV2 = PrepareMotionRows(MotionV2Skin, v2, sitScan);
+            ApplyPreparedSkin(shortV2);
+            AssertCase(!lightweightJump && MeasureCelebrationMs() == MotionJumpMs + MotionWaveMs &&
+                !ResultActive(0) && resultMergeMs == 2700, "expired skin swap keeps the original light-hop merge window");
+            resultSince = -1900;
+            SendCase("Stop", "late-skin-stop", "");
+            AssertCase(sessions["late-skin-stop"].State == "review" && resultSince == -1900 &&
+                !ResultActive(0) && !overlay.HasValue, "Stop at 1900ms merges even on the shorter-window V2 skin");
+            resultSince = -2700;
+            ActionResult(false);
+            AssertCase(resultSince == 0 && ResultActive(0) && resultMergeMs == MotionJumpMs + MotionWaveMs,
+                "a new V2 success at the boundary gets its own playback-length merge window");
+            var longer = (BitmapSource[,])v2.Clone();
+            for (int col = 0; col < 8; col++) longer[MotionCelebrateRow, col] = casual.Frames[0, 0];
+            resultSince = -200;
+            ApplyPreparedSkin(PrepareMotionRows(MotionV2Skin, longer, sitScan));
+            AssertCase(resultMergeMs == MotionJumpMs + MotionCelebrateMs && resultMergeMs == ActiveCelebrationMs(),
+                "a longer active track extends the merge window to cover playback");
+            ApplyPreparedSkin(shortV2);
+            AssertCase(resultMergeMs == MotionJumpMs + MotionCelebrateMs && ActiveCelebrationMs() == MotionJumpMs + MotionWaveMs,
+                "switching back shortens only the visual track");
+
+            foreach (bool expired in new[] { false, true })
+            {
+                ResetMotionResult();
+                ApplyPreparedSkin(shortV2);
+                ActionResult(false);
+                AssertCase(resultMergeMs == 1895 && ActiveCelebrationMs() == 1895, "V2 starts with its own merge window");
+                resultSince = expired ? -1895 : -200;
+                ApplyPreparedSkin(casual);
+                if (expired)
+                {
+                    AssertCase(!ResultActive(0) && resultMergeMs == 1895,
+                        "an expired V2 success neither restarts nor adopts the light-hop merge floor");
+                    continue;
+                }
+                AssertCase(resultSince == -200 && ResultActive(0) && ActiveCelebrationMs() == 857 && resultMergeMs == 2700,
+                    "an active V2 success adopts the casual merge floor despite shorter playback");
+                resultSince = -2200;
+                SendCase("Stop", "late-casual-stop", "");
+                AssertCase(sessions["late-casual-stop"].State == "review" && resultSince == -2200 &&
+                    !ResultActive(0) && !overlay.HasValue && overlays.Count == 0,
+                    "Stop at 2200ms merges without replaying the casual hop");
+            }
+            var failFrames = (BitmapSource[,])casual.Frames.Clone();
+            int failRow = MotionV3FirstRow + 2 * Array.IndexOf(MotionV3Tracks, "fail");
+            for (int i = 0; i < 16; i++) failFrames[failRow + i / 8, i % 8] = casual.Frames[0, 0];
+            var longFail = PrepareMotionRows(casual.Name, failFrames, sitScan);
+            foreach (bool expired in new[] { false, true })
+            {
+                ResetMotionResult();
+                ApplyPreparedSkin(shortV2);
+                ActionResult(true);
+                AssertCase(ActiveRallyMs() == RallyMs && resultMergeMs == 1800, "fallback failure uses the default merge floor");
+                resultSince = expired ? -RallyMs : -200;
+                UpdateActions(0, 0, "idle");
+                ApplyPreparedSkin(longFail);
+                AssertCase(ActiveRallyMs() == 2130 && ResultActive(0) == !expired &&
+                    resultMergeMs == (expired ? 1800 : 2130), "only a live failure adopts the longer 16-frame track");
+                if (expired) continue;
+                resultSince = -1900;
+                ActionResult(true);
+                AssertCase(resultSince == -1900 && ResultActive(229) && !ResultActive(230),
+                    "a duplicate failure at 1900ms preserves the original 2130ms deadline");
+            }
+            ResetMotionResult();
+            ApplyPreparedSkin(casual);
+        }
+
+        void CheckWardrobeTrackFallback(PreparedSkin prepared)
+        {
+            if (prepared.Name == Program.DefaultSprite) return;
+            var pixels = new byte[CellW * CellH * 4];
+            var scan = new byte[CellW * 4];
+            foreach (string missing in new[] { "jump", "read", "type", "approval" })
+            {
+                Anim track;
+                if (!prepared.Tracks.TryGetValue(missing, out track)) continue;
+                var damaged = (BitmapSource[,])prepared.Frames.Clone();
+                damaged[track.RowAt(4), track.Column(4)] = null;
+                var fallback = PrepareMotionRows(prepared.Name, damaged, scan);
+                LoadClassicWorkBridges(fallback, pixels, scan);
+                AssertCase(!fallback.Tracks.ContainsKey(missing) && fallback.LightJump == (missing != "jump") &&
+                    fallback.Tracks.ContainsKey("approval") == (missing != "approval" && prepared.Tracks.ContainsKey("approval")),
+                    "only the damaged track falls back: " + prepared.Name + "/" + missing);
+                for (int row = 0; row < ClassicPropKeys.Length; row++)
+                    AssertCase(fallback.WorkBridgeValid[row] == (prepared.WorkBridgeValid[row] && missing != ClassicPropKeys[row]),
+                        "independent " + ClassicPropKeys[row] + " handoff with missing " + missing + " on " + prepared.Name);
+                if (missing == "jump")
+                {
+                    ApplyPreparedSkin(fallback);
+                    CheckWardrobePropTracks(prepared.Name);
+                    CheckDegradedPropExit(prepared.Name);
+                    ApplyPreparedSkin(prepared);
+                }
+            }
+        }
+
+        void CheckDegradedPropExit(string skin)
+        {
+            int row = skin == Program.CasualSprite ? 0 : 1;
+            AssertCase(!lightweightJump && classicWorkBridgeValid[row] && modernHeadFollow,
+                "missing jump leaves work and cursor art intact on " + skin);
+            DateTime noon = DateTime.Today.AddHours(12);
+            int step = ClassicPropHandoff.FrameMs, duration = 8 * step;
+            string bubbles = cfg.Bubbles;
+            double oldX = cachedDipScaleX, oldY = cachedDipScaleY;
+            double left = Left, top = Top;
+            cfg.Bubbles = "off";
+            SyncBubbleMode();
+            // 与午睡测试相同，固定采样点并模拟右侧指针移动，不移动系统光标。
+            cachedDipScaleX = cachedDipScaleY = 1e-12;
+            Left = -Width / 2 - 300;
+            Top = -BubbleArea - spriteH * 0.32;
+            foreach (bool success in new[] { false, true })
+            {
+                ResetMotionResult(); lastTickMs = 0;
+                const string sid = "degraded-work";
+                sessions.Add(sid, new Session { State = "running" });
+                nextWork = row == 0 ? WorkPose.Read : WorkPose.Type;
+                toolUntil = 100000;
+                for (int ms = 0; ms <= duration; ms += step) TickAt(ms, noon);
+                AssertCase(classicPropHandoff.Steady && workPose == nextWork, "degraded work holds its prop");
+                int start = duration + step;
+                if (success)
+                {
+                    SendCase("Stop", sid, "");
+                    SendCase("SessionEnd", sid, "");
+                    resultSince = start;
+                    AssertCase(endedSessions.ContainsKey(sid) && BaseState() == "idle" &&
+                        classicPropHandoff.Row == -1 && ClassicSuccessRecoveryMs == duration &&
+                        !overlay.HasValue && overlays.Count == 0 && sparks.Count == 0 && orbiters.Count == 0 && !squashOn,
+                        "Stop and SessionEnd leave only the captured recovery on idle");
+                }
+                else { sessions[sid].State = "idle"; toolUntil = 0; }
+
+                int previousLevel = curLevel;
+                DateTime previousWander = nextWander;
+                cfg.Wander = true;
+                curLevel = Growth.WanderLevel;
+                nextWander = noon;
+                cfg.LookAtCursor = true;
+                lastCursor = new Point(-600, 0);
+                lastCursorMove = noon;
+                DateTime moved = noon.AddMilliseconds(start);
+                for (int age = 0; age < duration; age += DenseMotionTickMs)
+                {
+                    int now = start + age;
+                    DateTime t = noon.AddMilliseconds(now);
+                    if (age == 100) { lastCursor = new Point(-50, 0); moved = t; }
+                    TickAt(now, t);
+                    UpdateTickIntervalAt(t, 0, BaseState(), now);
+                    AssertCase(tickTimer.Interval == DenseMotionTickSpan &&
+                        sprite.Source == classicWorkBridges[row, 7 - age / step],
+                        "missing jump preserves 20ms ticks and all prop frames at " + age);
+                    AssertCase(!looking && lookIdx == -1 && lastCursorMove == moved,
+                        "prop exit samples movement without advancing hidden gaze at " + age);
+                    AssertCase(!walking && nextWander == noon, "overdue wander waits for prop exit at " + age);
+                }
+                int end = start + duration;
+                if (success)
+                {
+                    cfg.LookAtCursor = false;
+                    UpdateTickIntervalAt(noon.AddMilliseconds(end - 1), 0, "idle", end - 1);
+                    AssertCase(tickTimer.Interval == DenseMotionTickSpan, "last millisecond of recovery stays dense");
+                }
+                TickAt(end, noon.AddMilliseconds(end));
+                if (success)
+                {
+                    AssertCase(ResultActive(end) && tickTimer.Interval == ActiveTickSpan && !ShouldSlowIdle(noon, "idle"),
+                        "the first fallback gesture frame switches from 20ms to 33ms");
+                    double finish = resultSince + ActiveCelebrationMs();
+                    // 固定底层待机保持帧，避免随机眨眼恰好落在结果结束时。
+                    curFrameDur = frameElapsed + finish - end + 1;
+                    for (double now = end; now < finish; now += ActiveTickMs)
+                    {
+                        DateTime t = noon.AddMilliseconds(now);
+                        if (now > end) TickAt(now, t);
+                        UpdateTickIntervalAt(t, 0, "idle", now);
+                        AssertCase(!walking && nextWander == noon && ResultActive(now) && workPose == WorkPose.Celebrate && actionFrame != null &&
+                            tickTimer.Interval == ActiveTickSpan, "idle polling preserves 33ms throughout the fallback gesture");
+                    }
+                    cfg.Wander = false; // 单独验证静止待机降帧。
+                    TickAt(finish, noon.AddMilliseconds(finish));
+                    AssertCase(!ResultActive(finish) && actionFrame == null && tickTimer.Interval == IdleTickSpan,
+                        "the first quiet frame after the fallback gesture restores 120ms");
+                }
+                else
+                {
+                    AssertCase(classicPropHandoff.Row == -1 && !looking && lookIdx == -1,
+                        "ordinary stow releases at neutral");
+                    for (int i = 1; i <= 3; i++)
+                    {
+                        int now = end + i * DenseMotionTickMs;
+                        TickAt(now, noon.AddMilliseconds(now));
+                        AssertCase(looking && lookIdx == i + 1 && sprite.Source == frames[9, i + 1],
+                            "visible right turn resumes through sectors 2, 3 and 4");
+                    }
+                }
+                cfg.Wander = false;
+                curLevel = previousLevel;
+                nextWander = previousWander;
+            }
+            cfg.Bubbles = bubbles;
+            Left = left; Top = top;
+            cachedDipScaleX = oldX; cachedDipScaleY = oldY;
+            ResetMotionResult(); lastTickMs = 0;
+        }
+
         void CheckWardrobePropTracks(string skin)
         {
             if (skin == Program.DefaultSprite) return;
@@ -1162,11 +1463,11 @@ namespace FireflyPet
                 for (int i = 0; i <= 7; i++, at += step)
                 {
                     TickAt(at, noon);
-                    AssertCase(sprite.Source == frames[track.RowAt(i),track.Column(i)],
+                    AssertCase(sprite.Source == frames[track.RowAt(i),track.Column(i)] && tickTimer.Interval == DenseMotionTickSpan,
                         "actual wardrobe work renderer plays each same-skin entry cell: " + key + "/" + i);
                 }
                 TickAt(at, noon);
-                AssertCase(workPose == pose && classicPropHandoff.Steady &&
+                AssertCase(workPose == pose && classicPropHandoff.Steady && tickTimer.Interval == DenseMotionTickSpan &&
                     sprite.Source == frames[track.RowAt(7),track.Column(7)], "work enters held loop without a duplicate entry");
                 at += TrackRangeMs(track, 7, 15) + 1;
                 TickAt(at, noon);
@@ -1190,7 +1491,7 @@ namespace FireflyPet
                 Anim approval = V3Track("approval");
                 AssertCase(approval != null && approval.Dur.Length == 16, "casual skin has dedicated approval artwork");
                 TickAt(0, noon);
-                AssertCase(workPose == WorkPose.Approval &&
+                AssertCase(workPose == WorkPose.Approval && tickTimer.Interval == DenseMotionTickSpan &&
                     sprite.Source == frames[approval.RowAt(0), approval.Column(0)], "real approval starts immediately");
                 int hold = TrackRangeMs(approval, 0, 11);
                 TickAt(hold, noon);
@@ -1227,8 +1528,13 @@ namespace FireflyPet
                 pet.tickTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = IdleTickSpan };
                 pet.stats.TodayPats = 0; pet.pokes.Clear();
                 pet.CheckBundledLightJump(prepared, skin);
+                if (skin == Program.CasualSprite) pet.CheckCelebrationSkinSwitch(prepared);
+                pet.CheckWardrobeTrackFallback(prepared);
                 pet.CheckWardrobePropTracks(skin);
                 pet.curAnim = "look"; pet.looking = true;
+                // Direct Advance bypasses TickAt's idle-to-look arbitration.
+                pet.UpdateV4Visual(pet.lastTickMs, pet.BaseState(), pet.curAnim);
+                AssertCase(!pet.v4IdleEligible && !pet.UsesV4Frame, "layered idle yields to cursor look on " + skin);
                 foreach (int direction in new[] { 0, 4, 8, 12, 15, 0, 1 })
                 {
                     pet.lookIdx = direction; pet.Advance(0);
