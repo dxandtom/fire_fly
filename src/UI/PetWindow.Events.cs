@@ -218,15 +218,14 @@ namespace FireflyPet
 
         void AnnounceFeats()
         {
-            // Visible results have priority. Hidden overlays cannot advance until the window returns.
-            if (FocusQuiet || (IsVisible && ResultOwnsSprite())) return;
+            if (FocusQuiet) return;
             if (bubbleSticky || bubbleHover || bubbleQueue.Count > 0 || DateTime.Now < bubbleUntil) return;
             if (featQueue.Count == 0)
             {
-                if (announce.Count > 0) { Overlay(cfg.RichMotion && HasMotion48("celebrate") ? "celebrate" : "jumping", 1); Fireflies(5); Say(announce.Dequeue(), 2, 6000, true); }
+                if (announce.Count > 0) { Overlay("jumping", 1); Fireflies(5); Say(announce.Dequeue(), 2, 6000, true); }
                 return;
             }
-            Overlay(cfg.RichMotion && HasMotion48("celebrate") ? "celebrate" : "jumping", 1);
+            Overlay("jumping", 1);
             Say(featQueue.Count == 1
                 ? "解锁成就「" + featQueue[0].Name + "」！" + featQueue[0].Desc + "～"
                 : "解锁成就" + string.Concat(featQueue.Select(x => "「" + x.Name + "」").ToArray()) + "！去成长手册看看吧～", 2, 5000, true);
@@ -386,7 +385,6 @@ namespace FireflyPet
             PruneEndedSessions(t);
             RollDay();
             TrackClaudeTime(t);
-            if (!IsVisible) AdvanceBubbleQueue(t); // The render timer is paused while hidden.
             AnnounceFeats();
             CheckCare(t);
             UpdateChip();
@@ -874,11 +872,7 @@ namespace FireflyPet
             try
             {
                 IntPtr hwnd = new WindowInteropHelper(this).Handle;
-                if (hwnd != IntPtr.Zero)
-                {
-                    Desk.EnsureTopmostNoActivate(hwnd);
-                    PositionAtmosphere();
-                }
+                if (hwnd != IntPtr.Zero) Desk.EnsureTopmostNoActivate(hwnd);
             }
             catch (Exception e) { Program.Log("置顶自愈失败: " + e.Message); }
         }
@@ -1624,8 +1618,7 @@ namespace FireflyPet
                     try { tray.Text = TruncateTrayText(cfg.PetName + " · 桌宠"); } catch { }
                 }
                 // next.Sanitize() 已迁移新值，旧别名与同一张主图之间无需重新解码。
-                if (!string.Equals(Config.NormalizeSpritesheet(prev.Spritesheet), cfg.Spritesheet, StringComparison.OrdinalIgnoreCase) ||
-                    (!skinLoading && !ConfiguredSkinApplied()))
+                if (!string.Equals(Config.NormalizeSpritesheet(prev.Spritesheet), cfg.Spritesheet, StringComparison.OrdinalIgnoreCase))
                     ReloadSpritesAndTrayIcon();
                 if (prev.Festive != cfg.Festive || !string.Equals(prev.Birthday, cfg.Birthday, StringComparison.Ordinal))
                     festDay = null;

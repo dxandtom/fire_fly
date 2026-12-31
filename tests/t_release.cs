@@ -81,17 +81,7 @@ namespace FireflyPet
                 Program.MotionCompanionRows("firefly-classic-work-transitions.png") == 2 &&
                 Program.ResolveSkinName("firefly-classic-work-transitions.png") == null &&
                 Program.MotionCompanionRows("firefly-custom-work-transitions.png") == 0 &&
-                Program.MotionCompanionRows("firefly-custom-rig.png") == 0 &&
-                Program.MotionCompanionRows("firefly-military-motion48-4.png") == 18 &&
-                Program.MotionCompanionRows("firefly-casual-motion48-extra.png") == 18 &&
-                Program.ResolveSkinName("firefly-casual-motion48-extra.png") == null &&
-                Program.MotionCompanionRows("firefly-classic-life48-0.png") == 6 &&
-                Program.MotionCompanionRows("firefly-military-life48-1.png") == 12 &&
-                Program.ResolveSkinName("firefly-casual-life48-1.png") == null &&
-                Program.MotionCompanionRows("firefly-custom-life48-0.png") == 0 &&
-                Program.ResolveSkinName("firefly-classic-motion48-0.png") == null &&
-                Program.MotionCompanionRows("firefly-classic-motion48-5.png") == 0 &&
-                Program.MotionCompanionRows("firefly-custom-motion48-0.png") == 0,
+                Program.MotionCompanionRows("firefly-custom-rig.png") == 0,
                 "V4 only fixed local companion names");
             CheckClassicHandoffRouting();
             AssertCase(V4BridgeRequest(true, 1, 0) == 0 && V4BridgeRequest(true, -1, 0) == 1 &&
@@ -178,46 +168,14 @@ namespace FireflyPet
         void CheckWardrobeReload(string legacy, string current, int marker)
         {
             var config = new Config { Spritesheet = legacy, SystemNotify = false, Festive = false };
-            string raw = Json.S.Serialize(config);
-            File.WriteAllText(configFile, raw);
-            var previous = frames;
-            AssertCase(TryReloadConfig() && cfg.Spritesheet == current && skinLoading && frames == previous,
-                "reload accepts settings without preparing a sheet on the dispatcher");
-            WaitForSkinLoad();
-            AssertCase(frames != previous && File.ReadAllText(configFile) == raw && wardrobeV3 &&
+            File.WriteAllText(configFile, Json.S.Serialize(config));
+            AssertCase(TryReloadConfig() && cfg.Spritesheet == current && wardrobeV3 &&
                 casualV3 == (current == Program.CasualSprite) && MotionMarker(frames[0, 0]) == marker &&
                 v4Rig != null && v4Rig[0, 0].IsFrozen && MotionMarker(v4Rig[0, 0]) == marker + 1 &&
                 v4Bridges == null && v4Moments == null && classicWorkBridges == null &&
                 !classicWorkBridgeValid.Any(v => v) &&
                 (skinMenu.Items.Cast<MenuItem>().Single(i => i.IsChecked).Tag as string) == current,
                 "legacy config reload selects the matching main sheet, rig and menu entry for " + current);
-        }
-
-        void CheckFailedMenuDuringReload()
-        {
-            var classic = frames;
-            string raw = Json.S.Serialize(new Config { Spritesheet = Program.CasualSprite, SystemNotify = false, Festive = false });
-            File.WriteAllText(configFile, raw);
-            AssertCase(TryReloadConfig() && skinLoading && cfg.Spritesheet == Program.CasualSprite &&
-                frames == classic && MotionMarker(classic[0, 0]) == 10, "config adopts casual while classic is displayed");
-
-            // Hold the dispatcher until the menu has superseded the config request.
-            var broken = skinMenu.Items.Cast<MenuItem>().Single(i => (string)i.Tag == "broken.png");
-            broken.IsChecked = true;
-            broken.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-            bool superseded = pendingSkin == "broken.png" && frames == classic;
-            var checkedDuringLoad = skinMenu.Items.Cast<MenuItem>().Where(i => i.IsChecked).Select(i => (string)i.Tag).ToArray();
-            WaitForSkinLoad();
-            var casual = frames;
-            AssertCase(casual != classic && MotionMarker(casual[0, 0]) == 30 && sprite.Source == casual[0, 0] &&
-                cfg.Spritesheet == Program.CasualSprite && File.ReadAllText(configFile) == raw &&
-                (string)skinMenu.Items.Cast<MenuItem>().Single(i => i.IsChecked).Tag == Program.CasualSprite,
-                "failed menu decode resumes the external skin and leaves the config file untouched");
-            AssertCase(superseded && checkedDuringLoad.SequenceEqual(new[] { Program.DefaultSprite }),
-                "pending menu selection keeps only the displayed skin checked");
-            AssertCase(TryReloadConfig() && !skinLoading && frames == casual && sprite.Source == casual[0, 0] &&
-                (string)skinMenu.Items.Cast<MenuItem>().Single(i => i.IsChecked).Tag == Program.CasualSprite,
-                "reloading the same config keeps the applied casual frames and menu in sync");
         }
 
         void CheckSkinPreparation()
@@ -237,34 +195,7 @@ namespace FireflyPet
                 "built-ins lead alphabetized custom sheets, excluding retired names and companions");
 
             CheckWardrobeReload("FIREFLY-V3-CASUAL.PNG", "firefly-casual.png", 30);
-            AssertCase(SwitchSkin(CustomSkin), "menu request in flight before file change");
             CheckWardrobeReload("firefly-v3-military.png", "firefly-military.png", 60);
-            File.WriteAllText(configFile, Json.S.Serialize(new Config { Spritesheet = "broken.png", SystemNotify = false, Festive = false }));
-            AssertCase(TryReloadConfig() && skinLoading && wardrobeV3, "malformed config skin loads asynchronously");
-            WaitForSkinLoad();
-            AssertCase(MotionMarker(frames[0,0]) == 10 && Json.Load<Config>(configFile).Spritesheet == "broken.png",
-                "external fallback uses the default without rewriting the requested path");
-            // The fallback is complete. A repaired config file must not be picked
-            // up as a side effect of rejecting a different broken menu selection.
-            var fallback = frames;
-            var displayed = sprite.Source;
-            string configured = IOPath.Combine(Program.AppDir, "assets", "broken.png");
-            byte[] damaged = File.ReadAllBytes(configured);
-            long generation = skinGeneration;
-            try
-            {
-                File.Copy(IOPath.Combine(Program.AppDir, "assets", CustomSkin), configured, true);
-                AssertCase(SwitchSkin("Z-last.png"), "select a broken menu item after config fallback");
-                WaitForSkinLoad();
-                AssertCase(skinGeneration == generation + 1 && frames == fallback && sprite.Source == displayed &&
-                    cfg.Spritesheet == "broken.png" && Json.Load<Config>(configFile).Spritesheet == "broken.png" &&
-                    (string)skinMenu.Items.Cast<MenuItem>().Single(i => i.IsChecked).Tag == Program.DefaultSprite,
-                    "a failed menu choice never restarts an already completed fallback");
-            }
-            finally { File.WriteAllBytes(configured, damaged); }
-            CheckFailedMenuDuringReload();
-            File.WriteAllText(configFile, Json.S.Serialize(new Config { Spritesheet = Program.MilitarySprite, SystemNotify = false, Festive = false }));
-            AssertCase(TryReloadConfig() && skinLoading, "external request in flight before menu selection");
             AssertCase(SwitchSkin(CustomSkin), "select an 11-row custom sheet");
             WaitForSkinLoad();
             var original = frames;
@@ -769,7 +700,7 @@ namespace FireflyPet
                 Program.AppDir = IOPath.GetDirectoryName(IOPath.GetFullPath(assetsDir));
                 var bitmap = TryLoadValidSheet(ResolveAssetPath(Program.DefaultSprite, Program.AppDir));
                 AssertCase(bitmap != null, "bundled classic atlas decodes through real loader");
-                PreparedSkin bundled = PrepareSkin(bitmap, Program.DefaultSprite, false);
+                PreparedSkin bundled = PrepareSkin(bitmap, Program.DefaultSprite);
                 Anim idle;
                 AssertCase(bundled.Tracks.TryGetValue("idle", out idle) && idle.Dur.Length == 8 &&
                     idle.RowAt(0) == MotionV3FirstRow,
@@ -795,7 +726,7 @@ namespace FireflyPet
             {
                 Program.AppDir = IOPath.GetDirectoryName(IOPath.GetFullPath(assetsDir));
                 var bitmap = TryLoadValidSheet(ResolveAssetPath(Program.DefaultSprite, Program.AppDir));
-                var prepared = PrepareSkin(bitmap, Program.DefaultSprite, false);
+                var prepared = PrepareSkin(bitmap, Program.DefaultSprite);
                 AssertCase(prepared.WorkBridgeValid.All(v => v), "both bundled handoff rows match exact neutral and loop anchors");
                 // A stale row must not activate merely because all its cells contain ink.
                 var oneTrack = prepared.Tracks["read"];
@@ -1253,7 +1184,7 @@ namespace FireflyPet
         void CheckCelebrationSkinSwitch(PreparedSkin casual)
         {
             var bitmap = TryLoadValidSheet(ResolveAssetPath(Program.DefaultSprite, Program.AppDir));
-            var classic = PrepareSkin(bitmap, Program.DefaultSprite, false);
+            var classic = PrepareSkin(bitmap, Program.DefaultSprite);
             foreach (bool expired in new[] { false, true })
             {
                 ResetMotionResult();
@@ -1573,439 +1504,6 @@ namespace FireflyPet
             ResetMotionResult(); lastTickMs = 0; curAnim = "idle"; frameIdx = 0; curFrameDur = frameElapsed = 0;
         }
 
-        static void CheckBundledMotion48(string temp, string assetsDir, string skin)
-        {
-            string savedApp = Program.AppDir;
-            var pet = new PetWindow(temp);
-            try
-            {
-                Program.AppDir = IOPath.GetDirectoryName(IOPath.GetFullPath(assetsDir));
-                var bitmap = TryLoadValidSheet(ResolveAssetPath(skin, Program.AppDir));
-                var prepared = PrepareSkin(bitmap, skin);
-                var pixels = new byte[CellW * CellH * 4];
-                var scan = new byte[CellW * 4];
-                foreach (string key in MotionV3Tracks)
-                {
-                    AssertCase(prepared.Tracks.ContainsKey(key) && IsMotion48(prepared.Tracks[key]),
-                        "all 48 authored frames pass real per-track validation: " + skin + "/" + key);
-                    var track = prepared.Tracks[key];
-                    AssertCase(track.Dur.Min() >= DenseMotionTickMs,
-                        "no requested display step shorter than dispatcher target: " + key);
-                    for (int i = 0; i < Motion48Count; i++)
-                        AssertCase(prepared.Frames[track.RowAt(i), track.Column(i)].IsFrozen,
-                            "selected skin independent immutable frame " + key + "/" + i);
-                }
-                AssertCase(prepared.WorkBridgeValid.All(x => x) &&
-                    prepared.WorkBridgeAnchor.All(x => x == 15), "both 16-cell prop handoffs match steady anchor");
-                var read = prepared.Tracks["read"]; var jump = prepared.Tracks["jump"];
-                AssertCase(prepared.WorkBridgeExit[prepared.Frames[read.RowAt(15),read.Column(15)]] == 15,
-                    "exact work anchor maps to late entry pose");
-                var group = LoadV4Companion(skin, "-motion48-0", Motion48GroupRows, pixels);
-                var idle = prepared.Tracks["idle"];
-                var neutral = prepared.Frames[idle.RowAt(0),idle.Column(0)];
-                group[0, 1] = null;
-                AssertCase(!ReadMotion48Track(group, 0, "idle", neutral, pixels, scan) &&
-                    ReadMotion48Track(group, 6, "think", neutral, pixels, scan),
-                    "missing frame rejects only malformed track, sibling remains valid");
-                // Check the renderer's actual range selection and approved single-hop timing.
-                pet.ApplyPreparedSkin(prepared);
-                pet.cfg.RichMotion = true;
-                pet.cfg.LifeEnabled = true; pet.v4IdleEligible = true;
-                pet.actionFrame = null;
-                AssertCase(!pet.UsesV4Frame, "layered V4 idle yields to visible dense idle");
-                var seat = prepared.Tracks["seat"];
-                AssertCase(IsMotion48(seat) && seat.TotalMs == 2030 && pet.CanV4Seat("idle"),
-                    "dense same-skin seat loop is selected and retains its original duration");
-                for (int i = 0, age = 0; i < Motion48Count; age += seat.Dur[i++])
-                    AssertCase(pet.V4SeatFrame(age) == pet.frames[seat.RowAt(i),seat.Column(i)],
-                        "actual V4 seat renderer selects dense frame " + i);
-                pet.v4SeatActive = false;
-                if (skin == Program.DefaultSprite)
-                {
-                    for (int m = 0; m < 2; m++)
-                    {
-                        string key = pet.Moment48Key(m);
-                        Anim moment = prepared.Tracks[key];
-                        AssertCase(IsMotion48(moment) && pet.HasV4Moment(m) &&
-                            pet.V4MomentMs(m) == (m == 0 ? 2020 : 1960),
-                            "classic rare moment has validated dense frames and original timing");
-                        pet.v4Moment = m; pet.v4MomentSince = 0;
-                        for (int i = 0, age = 0; i < Motion48Count; age += moment.Dur[i++])
-                        {
-                            pet.v4Now = age;
-                            AssertCase(pet.V4Frame(neutral) == pet.frames[moment.RowAt(i),moment.Column(i)],
-                                "actual V4 moment renderer selects dense frame " + i);
-                        }
-                    }
-                    pet.v4Moment = -1;
-                }
-                AssertCase(pet.RestHoldStep(pet.ActiveAnimation("rest")) == 47 &&
-                    pet.ActiveAnimation("wake").Dur.Length == 48 && pet.modernHeadFollow,
-                    "rest reaches held pose, reverse wake and original gaze remain available");
-                pet.actionSheetKey = pet.frames[0,0];
-                for (int i = 15, age = 0; i < Motion48Count; age += read.Dur[i++])
-                {
-                    pet.UseActionRange(read, 15, 47, age, true);
-                    AssertCase(pet.actionFrame == pet.frames[read.RowAt(i),read.Column(i)],
-                        "actual work loop selects every authored held-prop frame: " + i);
-                }
-                foreach (string name in new[] { "idle", "jumping", "waving", "pat", "play", "subagent", "running-right", "running-left" })
-                    AssertCase(IsMotion48(pet.ActiveAnimation(name)), "base/overlay resolves dense track: " + name);
-                AssertCase(pet.lightweightJump && pet.MeasureCelebrationMs() == jump.TotalMs + LightCelebrateHoldMs &&
-                    pet.ActiveCelebrationCell(jump.TotalMs, false) == jump.CellAt(47),
-                    "same-skin success uses exactly one 48-frame hop with landed hold; no extra celebration");
-                var handoff = new ClassicPropHandoff();
-                int entered;
-                for (int i = 0; i <= 15; i++)
-                    AssertCase(handoff.Select(0, i*30, out entered, 15, 15, 30) && handoff.Cell == i,
-                        "new prop approach advances every cell: " + i);
-                AssertCase(!handoff.Select(0, 480, out entered, 15, 15, 30) && entered == 0,
-                    "prop steady entry starts once at authored held anchor");
-                AssertCase(handoff.Select(1, 490, out entered, 14, 15, 30) && handoff.Cell == 14,
-                    "new tool reverses current prop at nearest authored exit");
-                // Exercise the real physics before Show creates an HWND. For example,
-                // 170 DIP is 212.5 device pixels at 125%, so a live Left can round.
-                AssertCase(new System.Windows.Interop.WindowInteropHelper(pet).Handle == IntPtr.Zero && pet.scale == .7,
-                    "wander fixture has an exact DIP origin and the approved scale");
-                pet.cfg.Spritesheet = skin;
-                pet.cfg.Wander = true;
-                pet.curLevel = Growth.WanderLevel;
-                DateTime noon = DateTime.Today.AddHours(12);
-                pet.walking = true; pet.Left = 100; pet.walkTarget = 600;
-                pet.UpdateWander(noon, 1000, "idle");
-                AssertCase(pet.walking && Math.Abs(pet.Left - 170) < .001,
-                    "all outfits match the approved casual ordinary wander speed: " + skin + " at " + pet.Left);
-                pet.Left = 100;
-                for (int i = 0; i < 50; i++) pet.UpdateWander(noon, DenseMotionTickMs, "idle");
-                AssertCase(Math.Abs(pet.Left - 170) < .001, "50 dense ticks also cover 70 DIP: " + skin);
-                pet.Left = 100; pet.walkTarget = 600; pet.ballOn = true;
-                pet.UpdateWander(noon, 1000, "idle");
-                AssertCase(Math.Abs(pet.Left - 324) < .001, "free ball chase speed remains 70 × 3.2");
-                pet.Left = 100; pet.walkTarget = 600; pet.ballOn = false; pet.dodging = true;
-                pet.UpdateWander(noon, 1000, "idle");
-                AssertCase(Math.Abs(pet.Left - 324) < .001, "physical dodge keeps original speed");
-                pet.dodging = false;
-                pet.focusUntilUtc = DateTime.UtcNow.AddMinutes(1);
-                pet.Left = 100; pet.walkTarget = 600;
-                pet.UpdateWander(noon, 1000, "idle");
-                AssertCase(Math.Abs(pet.Left - 170) < .001, "focus quiet keeps existing ordinary walk speed");
-                pet.focusUntilUtc = DateTime.MinValue;
-                var legacy = PrepareSkin(bitmap, skin, false);
-                pet.ApplyPreparedSkin(legacy);
-                AssertCase(!IsMotion48(pet.ActiveAnimation("jumping")) && pet.modernHeadFollow &&
-                    !IsMotion48(pet.ActiveAnimation("idle")), "legacy motion and discrete gaze survive opt-out");
-                pet.Left = 100; pet.walkTarget = 600;
-                pet.UpdateWander(noon, 1000, "idle");
-                AssertCase(Math.Abs(pet.Left - 170) < .001, "legacy fallback keeps ordinary walk speed");
-                pet.walking = false;
-                pet.ApplyPreparedSkin(prepared);
-                pet.CheckBundledLife48(skin);
-                pet.CheckNativeWander(noon);
-                pet.CheckDenseAwayAndWake();
-                pet.CheckFeatPriority();
-                pet.CheckUnsupportedCelebration(prepared);
-            }
-            finally { pet.CloseFloats(); pet.Close(); Program.AppDir = savedApp; }
-        }
-
-        void CheckBundledLife48(string skin)
-        {
-            ShowInTaskbar = ShowActivated = false;
-            Left = Top = -10000;
-            Show();
-            cfg.Spritesheet = skin; cfg.RichMotion = cfg.LifeEnabled = true;
-            cfg.Wander = cfg.LookAtCursor = cfg.Perch = false;
-            actionFrame = null; actionVisible = false; v4IdleEligible = false; v4Moment = -1;
-            curAnim = "idle"; frameIdx = 0; curFrameDur = frameElapsed = 0;
-            int draws = 0;
-            Func<int, int> zero = n => { draws++; AssertCase(n == 12, "SAM is one-in-twelve"); return 0; };
-            AssertCase(!RollSam(false, 0, 0, zero) && !RollSam(true, 89000, 90000, zero) && draws == 0,
-                "ineligible/cooldown requests consume no random draw");
-            AssertCase(RollSam(true, 90000, 90000, zero) && draws == 1, "cooldown release allows one deterministic draw");
-            foreach (string key in new[] { "sam", "snack", "rehearse" })
-            {
-                Anim a = ActiveAnimation(key);
-                AssertCase(IsMotion48(a) && HasMotion48(key) && a.Dur.Min() >= DenseMotionTickMs,
-                    "authored optional life clip selected: " + skin + "/" + key);
-                AssertCase(a.TotalMs >= 2400 && a.TotalMs <= 3000, "finite life clip duration: " + key);
-                Overlay(key, 1); curAnim = key; frameIdx = 0; frameElapsed = curFrameDur = 0;
-                Advance(0);
-                for (int j = 0; j < 48; j++)
-                {
-                    AssertCase(sprite.Source == frames[a.RowAt(j),a.Column(j)],
-                        "actual animation renderer displays life clip frame " + key + "/" + j);
-                    Advance(a.Dur[j]);
-                }
-                AssertCase(!overlay.HasValue && overlays.Count == 0 && curAnim == "idle",
-                    "life clip returns exactly once to idle with no pending cosmetic gesture");
-            }
-            long xp = stats.Xp;
-            long pats = stats.Pats;
-            PreviewSam();
-            AssertCase(overlay.HasValue && overlay.Value.Key == "sam" && stats.Xp == xp && stats.Pats == pats &&
-                nextSamAt > clock.Elapsed.TotalMilliseconds + 89000, "preview starts actual SAM without granting rewards");
-            UpdateLife48(clock.Elapsed.TotalMilliseconds, "waiting");
-            AssertCase(!overlay.HasValue, "genuine approval immediately cancels SAM");
-            AssertCase(!TryIdleClickMotion(0, "running", true), "real work cannot roll or start SAM");
-            // Cooldown ensures the ordinary click takes the newly approved 48-frame hop.
-            curAnim = "idle"; frameIdx = 0; nextSamAt = double.MaxValue;
-            stats.TodayPats = 0; pokes.Clear();
-            PrepareInteractionJump("pat");
-            OnClick();
-            AssertCase(stats.Pats == pats + 1 && stats.Xp == xp + Growth.XpPat &&
-                overlay.HasValue && overlay.Value.Key == "jumping" && overlay.Value.Value == 1 &&
-                overlays.Count == 0 && jumpPreparation == null,
-                "ordinary standing click keeps exact pat rewards and adopts one gentle hop, not a queued second pat");
-            RemoveVisualOverlays(name => true);
-            curAnim = "idle"; frameIdx = 0; curFrameDur = frameElapsed = 0;
-            ClearBubbleQueue(); ExpireBubble(); ClearPatHearts(); squashOn = false; bubbleAlpha = 0;
-            Advance(0); // restore the exact same-skin neutral in the real renderer
-            nextIdleEggAt = -1;
-            UpdateLife48(1, "idle");
-            AssertCase(nextIdleEggAt >= 30001 && nextIdleEggAt <= 65001 && !overlay.HasValue,
-                "idle performance is scheduled after randomized quiet interval");
-            nextIdleEggAt = 50000;
-            UpdateLife48(50000, "idle");
-            AssertCase(overlay.HasValue && IsIdleLifeEgg(overlay.Value.Key) && overlays.Count == 0,
-                "automatic egg starts only from exact neutral hold without queue");
-            UpdateLife48(50020, "running");
-            AssertCase(!overlay.HasValue && nextIdleEggAt < 0,
-                "new actual work cancels autonomous performance and clears its schedule");
-            // Turning rich/life off or showing a real action continues original behavior.
-            cfg.LifeEnabled = false;
-            AssertCase(!CanStartSam(100000, "idle"), "life toggle suppresses rare SAM only");
-            UpdateLife48(100000, "idle");
-            AssertCase(!overlay.HasValue, "life toggle disables autonomous eggs");
-            cfg.LifeEnabled = true;
-            AssertCase(!CanStartSam(100000, "waiting"), "manual preview never interrupts genuine approval");
-            foreach (string key in new[] { "sam", "snack", "rehearse" })
-            {
-                Overlay(key, 1);
-                curAnim = key;
-                frameIdx = 0;
-                frameElapsed = curFrameDur = 0;
-                Advance(0);
-                Advance(ActiveAnimation(key).Dur[0]);
-                AssertCase(frameIdx == 1 && overlay.Value.Key == key, "hide interrupts a moving " + key);
-                Hide();
-                AssertCase(!overlay.HasValue && curAnim == "idle" && nextIdleEggAt < 0 &&
-                    sprite.Source == frames[ActiveAnimation("idle").Row,0], "hide clears the displayed " + key);
-                Show();
-            }
-            nextIdleEggAt = 2000;
-            Hide();
-            AssertCase(nextIdleEggAt < 0 && nextSamAt == double.MaxValue,
-                "hiding between clips discards only the standing deadline");
-            Show();
-            UpdateLife48(120000, "idle");
-            AssertCase(!overlay.HasValue && nextIdleEggAt >= 150000 && nextIdleEggAt <= 185000,
-                "hidden time cannot satisfy the next visible quiet interval");
-        }
-
-        void CheckNativeWander(DateTime noon)
-        {
-            double pixel = PresentationSource.FromVisual(this).CompositionTarget.TransformFromDevice.M11;
-            cfg.Wander = true;
-            curLevel = Growth.WanderLevel;
-            foreach (string mode in new[] { "wander", "chase", "dodge" })
-            {
-                ballOn = mode == "chase";
-                dodging = mode == "dodge";
-                walking = true; Left = 100; walkTarget = 600;
-                double start = Left;
-                for (int i = 0; i < 50; i++) UpdateWander(noon, DenseMotionTickMs, "idle");
-                double distance = mode == "wander" ? 70 : 224;
-                AssertCase(walking && Math.Abs(walkDipLeft - start - distance) < .001 &&
-                    Math.Abs(Left - start - distance) <= pixel / 2 + .001,
-                    mode + " accumulates subpixel steps with at most one final rounding error");
-            }
-            walking = ballOn = dodging = cfg.Wander = false;
-            Left = -10000;
-        }
-
-        void CheckPausedAwayGreeting(BitmapSource[,] sheet)
-        {
-            // Reuse synthetic cells with the real 48-frame timing. No wall-clock waits.
-            frames = sheet;
-            v3Tracks["wave"] = new Anim(0, true, Motion48Timing("wave"));
-            cfg.LookAtCursor = cfg.Wander = cfg.Perch = false;
-            ShowInTaskbar = ShowActivated = false;
-            Left = Top = -10000;
-            clock.Reset();
-            tickTimer = new DispatcherTimer { Interval = AwayTickSpan };
-            try
-            {
-                Show();
-                DateTime noon = DateTime.Today.AddHours(12);
-                away = true;
-                lastIdleSeconds = AwaySeconds;
-                SessionWave(2);
-                TickAt(0, noon);
-                TickAt(250, noon);
-                AssertCase(ThrottledOverlay && frameIdx == 7 && frameElapsed == 12, "away greeting advances a full 250 ms");
-                Hide();
-                AssertCase(!tickTimer.IsEnabled, "hidden greeting has no render ticks");
-                lastTickMs = clock.Elapsed.TotalMilliseconds - 60000;
-                Show();
-                AssertCase(tickTimer.IsEnabled && lastTickMs == clock.Elapsed.TotalMilliseconds,
-                    "show rebases the render clock after a hidden minute");
-                TickAt(20, noon.AddMinutes(1));
-                AssertCase(ThrottledOverlay && overlay.Value.Value == 2 && frameIdx == 7 && frameElapsed == 32,
-                    "the first visible tick charges only 20 ms to the paused greeting");
-                TickAt(270, noon.AddMinutes(1));
-                AssertCase(frameIdx == 15 && frameElapsed == 10, "subsequent away ticks still catch up fully");
-            }
-            finally { tickTimer.Stop(); CloseFloats(); Close(); }
-        }
-
-        void CheckDenseAwayAndWake()
-        {
-            clock.Reset();
-            cfg.Bubbles = "off"; SyncBubbleMode();
-            tickTimer = new DispatcherTimer { Interval = ActiveTickSpan };
-            DateTime noon = DateTime.Today.AddHours(12);
-            SessionWave(2);
-            TickAt(0, noon);
-            TickAt(180, noon);
-            AssertCase(frameIdx == 1 && tickTimer.Interval == DenseMotionTickSpan,
-                "a late active render retains the next dense pose");
-            RemoveVisualOverlays(name => true);
-            curAnim = "idle";
-            UpdateAway(AwaySeconds);
-            lastIdleSeconds = AwaySeconds;
-            SessionWave(2);
-            TickAt(200, noon);
-            UpdateTickInterval(noon, lastIdleSeconds, "idle");
-            AssertCase(tickTimer.Interval == AwayTickSpan && !DenseMotionVisible(200),
-                "away greeting uses the throttled dispatcher");
-            for (int age = 250; age <= 3250; age += 250)
-            {
-                TickAt(200 + age, noon);
-                AssertCase(curAnim == "waving" && frameIdx == age / 34 % 48 && frameElapsed == age % 34,
-                    "away greeting retains elapsed time at " + age);
-            }
-            TickAt(3464, noon);
-            AssertCase(!overlay.HasValue && curAnim == "rest" && frameIdx == 0 && tickTimer.Interval == ActiveTickSpan,
-                "two 1632 ms loops release the sprite to rest on time");
-
-            Anim rest = ActiveAnimation("rest");
-            foreach (int pose in new[] { 0, 19, 47 })
-            {
-                UpdateAway(AwaySeconds);
-                lastIdleSeconds = AwaySeconds;
-                TickAt(lastTickMs + 20, noon);
-                for (int i = frameIdx; i < pose; i++) Advance(rest.Dur[i]);
-                AssertCase(curAnim == "rest" && frameIdx == pose, "reached rest pose " + pose);
-                var visible = sprite.Source;
-                lastIdleSeconds = 0;
-                UpdateAway(0);
-                TickAt(lastTickMs + 20, noon);
-                AssertCase(curAnim == "wake" && frameIdx == 47 - pose && sprite.Source == visible,
-                    "wake starts on the exact visible rest bitmap " + pose);
-                for (int i = pose; i >= 0; i--)
-                {
-                    AssertCase(sprite.Source == frames[rest.RowAt(i),rest.Column(i)], "reverse rest pose " + i);
-                    Advance(32);
-                }
-                AssertCase(curAnim == "waving" && overlay.Value.Value == 2,
-                    "wake releases directly to the return greeting");
-                RemoveVisualOverlays(name => true);
-            }
-        }
-
-        void CheckHiddenFailureAnnouncements()
-        {
-            retryStatsAt = DateTime.MaxValue; // Keep the fixture's maintenance polls off disk.
-            cfg.Bubbles = "all";
-            SendCase("PostToolUseFailure", "hidden", "");
-            AssertCase(!IsVisible && HasFailureOverlay() && BaseState() == "running",
-                "a live hidden failure leaves a paused overlay");
-            SendCase("SessionEnd", "hidden", "");
-            Unlock("first_task", true);
-            announce.Enqueue("collection");
-            AssertCase(BaseState() == "idle" && HasFailureOverlay() && featQueue.Count > 0 && !QuietNow(),
-                "idle hidden window still has a paused failure and pending announcements");
-
-            // Only the maintenance poll runs while hidden. Expire speech without advancing animation.
-            bubbleUntil = DateTime.MinValue;
-            CheckStale(DateTime.Now);
-            AssertCase(featQueue.Count == 0 && announce.Count == 1, "paused failure allows the achievement to drain");
-            Say("queued notice", 2, 3000);
-            AssertCase(bubbleQueue.Count == 1, "important speech queues behind the achievement");
-            bubbleUntil = DateTime.MinValue;
-            CheckStale(DateTime.Now);
-            AssertCase(bubbleQueue.Count == 0 && bubbleText.Text == "queued notice", "hidden poll advances queued speech");
-            bubbleUntil = DateTime.MinValue;
-            CheckStale(DateTime.Now);
-            AssertCase(announce.Count == 0 && bubbleText.Text == "collection", "collection drains on the next free poll");
-            bubbleUntil = DateTime.MinValue;
-            AssertCase(QuietNow(), "idle hidden window permits upgrades and recovery without an animation tick");
-        }
-
-        void CheckFeatPriority()
-        {
-            clock.Reset();
-            cfg.Bubbles = "off"; SyncBubbleMode();
-            ResetMotionResult();
-            featQueue.Clear();
-            announce.Clear();
-            SendCase("UserPromptSubmit", "first", "one");
-            SendCase("Stop", "first", "one");
-            resultSince = -1000;
-            AnnounceFeats();
-            UpdateActions(0, 0, BaseState());
-            AssertCase(featQueue.Any(f => f.Id == "first_task") && !overlay.HasValue &&
-                workPose == WorkPose.Celebrate && actionFrame != null,
-                "with bubbles off the first completion retains its result at the one-second poll");
-            resultSince = -ActiveCelebrationMs();
-            AnnounceFeats();
-            AssertCase(featQueue.Count == 0 && overlay.Value.Key == "celebrate" && overlays.Count == 0,
-                "the achievement flushes after the result");
-            FinishOverlay();
-            ExpireBubble(); // The forced achievement bubble outlasts the gesture even in "off" mode.
-            AnnounceFeats();
-            AssertCase(!overlay.HasValue, "no repeated achievement gesture");
-
-            announce.Enqueue("collection");
-            ActionResult(true);
-            AnnounceFeats();
-            AssertCase(announce.Count == 1 && !overlay.HasValue, "failure rally keeps pending announcements");
-            ActionResult(false);
-            resultSince = -ActiveRallyMs();
-            AnnounceFeats();
-            AssertCase(celebrateAfterRally && announce.Count == 1 && !overlay.HasValue,
-                "deferred success still owns the gap after a rally");
-            ResetMotionResult();
-            Overlay("waving", 1);
-            Overlay("failed", 1);
-            AnnounceFeats();
-            FinishOverlay();
-            AnnounceFeats();
-            AssertCase(announce.Count == 1 && overlay.Value.Key == "failed" && overlays.Count == 0,
-                "both queued and visible failure gestures defer announcements");
-            FinishOverlay();
-            AnnounceFeats();
-            AssertCase(announce.Count == 0 && overlay.Value.Key == "celebrate",
-                "collection gesture flushes once the failure clears");
-        }
-
-        void CheckUnsupportedCelebration(PreparedSkin prepared)
-        {
-            RemoveVisualOverlays(name => true);
-            Overlay("celebrate", 1);
-            curAnim = "celebrate";
-            Overlay("waving", 1);
-            Overlay("celebrate", 1);
-            Overlay("failed", 1);
-            ApplyPreparedSkin(prepared);
-            AssertCase(overlay.Value.Key == "celebrate" && overlays.Count == 3,
-                "a supported track survives the swap");
-            ApplyPreparedSkin(new PreparedSkin { Name = CustomSkin, Frames = prepared.Frames });
-            AssertCase(curAnim == "waving" && overlay.Value.Key == "waving" &&
-                overlays.Count == 1 && overlays.Peek().Key == "failed" && lastOverlayKey == "failed",
-                "skin without celebrate drops active and queued gestures, keeping other overlays in order");
-        }
-
         static void CheckBundledPat(string temp, string assetsDir, string skin)
         {
             string bin = IOPath.GetDirectoryName(IOPath.GetFullPath(assetsDir));
@@ -2015,7 +1513,7 @@ namespace FireflyPet
                 Program.AppDir = bin;
                 var bitmap = TryLoadValidSheet(ResolveAssetPath(skin, Program.AppDir));
                 AssertCase(bitmap != null, "bundled skin opens: " + skin);
-                PreparedSkin prepared = PrepareSkin(bitmap, skin, false);
+                PreparedSkin prepared = PrepareSkin(bitmap, skin);
                 if (skin != Program.DefaultSprite) CheckBundledLookArtwork(prepared, 130);
                 pet.ApplyPreparedSkin(prepared);
                 pet.cfg.Spritesheet = skin;
@@ -2110,7 +1608,6 @@ namespace FireflyPet
                 try
                 {
                     pet.CheckSkinPreparation();
-                    new PetWindow(dir).CheckPausedAwayGreeting(pet.frames);
                     pet.ShowInTaskbar = pet.ShowActivated = false;
                     pet.Left = pet.Top = -10000;
                     pet.Show();
@@ -3148,174 +2645,6 @@ namespace FireflyPet
             AssertCase(acknowledgments == 1, "retry success acknowledges once");
         }
 
-        static RenderTargetBitmap RenderHitSurface(Grid surface)
-        {
-            var bitmap = new RenderTargetBitmap((int)Math.Ceiling(surface.ActualWidth),
-                (int)Math.Ceiling(surface.ActualHeight), 96, 96, PixelFormats.Pbgra32);
-            bitmap.Render(surface);
-            bitmap.Freeze();
-            return bitmap;
-        }
-
-        static bool PaintedAt(BitmapSource surface, Point p)
-        {
-            var pixel = new byte[4];
-            surface.CopyPixels(new Int32Rect((int)p.X, (int)p.Y, 1, 1), pixel, 4, 0);
-            return pixel[3] != 0;
-        }
-
-        void CheckSceneryMargin(Point margin)
-        {
-            // The level-gated night glow belongs to the front window. The rear
-            // palette depends on the action, so exercise both washes at every hour.
-            int savedHour = Program.TestHour;
-            try
-            {
-                for (int hour = 0; hour < 24; hour++)
-                {
-                    Program.TestHour = hour;
-                    UpdateGlow(new DateTime(2026, 1, 1, hour, 0, 0), 250);
-                    AssertCase(nightGlow.Visibility == Visibility.Collapsed && !PaintedAt(RenderHitSurface(root), margin),
-                        "level-one sprite margin stays transparent at hour " + hour + ", scale " + scale);
-                    foreach (var kind in new[] { AtmosphereKind.Focus, AtmosphereKind.Dream })
-                    {
-                        RenderAtmosphere(kind, 0, 1);
-                        RenderAtmosphere(kind, 2700, 1); // minimum of the 3600 ms pulse
-                        atmosphereRoot.UpdateLayout();
-                        AssertCase(PaintedAt(RenderHitSurface(atmosphereRoot), margin),
-                            "rear wash must paint the sprite margin at hour " + hour + ", " + kind + ", scale " + scale);
-                    }
-                }
-            }
-            finally { Program.TestHour = savedHour; }
-        }
-
-        void CheckSceneryClicks()
-        {
-            // A central opaque sprite with a wide transparent margin inside the wash.
-            var pixels = new byte[CellW * CellH * 4];
-            for (int y = 64; y < 144; y++)
-                for (int x = 64; x < 128; x++) pixels[(y * CellW + x) * 4 + 3] = 255;
-            var image = BitmapSource.Create(CellW, CellH, 96, 96, PixelFormats.Pbgra32, null, pixels, CellW * 4);
-            image.Freeze();
-            sprite.Source = image;
-            bubbleText.Text = "Approve";
-            SetBubbleAlpha(1);
-            chipText.Text = "2";
-            chip.Background = ChipNormalBg;
-            chip.Visibility = Visibility.Visible;
-            foreach (double size in new[] { .7, 1.25 })
-            {
-                ApplyScale(size, false);
-                UpdateLayout();
-                RenderAtmosphere(AtmosphereKind.Focus, 0, 1);
-                // Drain pending native resize and WPF layout work for both HWNDs
-                // before comparing pixels at the same client coordinates.
-                Dispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(() =>
-                {
-                    UpdateLayout();
-                    atmosphereWindow.UpdateLayout();
-                }));
-                AssertCase(atmosphereWindow.IsVisible &&
-                    Math.Abs(root.ActualWidth - atmosphereRoot.ActualWidth) <= 1 &&
-                    Math.Abs(root.ActualHeight - atmosphereRoot.ActualHeight) <= 1,
-                    "scene and pet have matching client sizes at scale " + size);
-                const int transparent = 0x20, layered = 0x80000;
-                int sceneStyle = GetWindowLong(new System.Windows.Interop.WindowInteropHelper(atmosphereWindow).Handle, GWL_EXSTYLE);
-                int petStyle = GetWindowLong(new System.Windows.Interop.WindowInteropHelper(this).Handle, GWL_EXSTYLE);
-                AssertCase((sceneStyle & (layered | transparent)) == (layered | transparent) &&
-                    (petStyle & (layered | transparent)) == layered,
-                    "only the separate native scenery surface passes clicks through to other applications");
-                var front = RenderHitSurface(root);
-                Point margin = sprite.TranslatePoint(new Point(spriteW * .2, spriteH * .5), root);
-                Point center = sprite.TranslatePoint(new Point(spriteW * .5, spriteH * .5), root);
-                AssertCase(PaintedAt(RenderHitSurface(atmosphereRoot), margin), "initial focus wash paints the margin at scale " + size);
-                AssertCase(!PaintedAt(front, margin), "interactive HWND must stay transparent at the sprite margin at scale " + size);
-                CheckSceneryMargin(margin);
-                AssertCase(PaintedAt(front, center) && root.InputHitTest(center) == sprite && sprite.ContextMenu != null,
-                    "painted sprite pixels retain mouse, capture and context-menu routing");
-                foreach (FrameworkElement item in new FrameworkElement[] { bubble, badge, chip })
-                {
-                    Point point = item.TranslatePoint(new Point(item.ActualWidth / 2, item.ActualHeight / 2), root);
-                    var hit = root.InputHitTest(point) as DependencyObject;
-                    AssertCase(PaintedAt(front, point) && hit != null && (hit == item || item.IsAncestorOf(hit)),
-                        "speech and session controls stay interactive on the front HWND");
-                }
-            }
-            Hide();
-            AssertCase(!atmosphereWindow.IsVisible, "hiding the pet hides its scenery immediately");
-            Show();
-            SetBubbleAlpha(0);
-        }
-
-        void CheckAtmosphere()
-        {
-            WindowStyle = WindowStyle.None;
-            AllowsTransparency = true;
-            Background = Brushes.Transparent;
-            ResizeMode = ResizeMode.NoResize;
-            Topmost = true;
-            ShowInTaskbar = ShowActivated = false;
-            Left = Top = -10000;
-            Show();
-            try
-            {
-                AssertCase(new Config().AtmosphereEffects, "old/default config has subtle atmosphere enabled");
-                AssertCase(!root.IsAncestorOf(atmosphereLayer) && atmosphereRoot.IsAncestorOf(atmosphereLayer) &&
-                    !atmosphereLayer.IsHitTestVisible && atmosphereLayer.Background == null &&
-                    atmosphereLayer.Children.Count == 18 && atmosphereLayer.Opacity == 1,
-                    "transparent noninteractive scenery behind character, eighteen pooled shapes");
-                cfg.RichMotion = cfg.AtmosphereEffects = true;
-                CheckSceneryClicks();
-                double strength;
-                AssertCase(ChooseAtmosphere(0, "running", out strength) == AtmosphereKind.Off,
-                    "passive running permission check does not display approval");
-                AssertCase(ChooseAtmosphere(0, "waiting", out strength) == AtmosphereKind.Approval,
-                    "real waiting shows explicit subtle approval cue");
-                actionVisible = true;
-                workPose = WorkPose.Think;
-                AssertCase(ChooseAtmosphere(0, "running", out strength) == AtmosphereKind.Focus,
-                    "actual thinking shows focus cue");
-                workPose = resultPose = WorkPose.Celebrate;
-                resultSince = 0; celebrationDurationMs = 1400;
-                AssertCase(ChooseAtmosphere(325, "idle", out strength) == AtmosphereKind.Success && strength > .99,
-                    "success scenery peaks at authored jump midpoint");
-                AssertCase(ChooseAtmosphere(651, "idle", out strength) == AtmosphereKind.Off,
-                    "no lingering second gesture or background after standing hop");
-                AssertCase(ChooseAtmosphere(325, "waiting", out strength) == AtmosphereKind.Approval,
-                    "genuine approval takes priority over stale success scenery");
-                resultPose = WorkPose.Rest; actionVisible = false;
-                curAnim = "rest"; lifeNapping = true;
-                AssertCase(ChooseAtmosphere(1000, "idle", out strength) == AtmosphereKind.Dream,
-                    "quiet sleeping pose selected separately");
-                lifeNapping = false;
-                curAnim = "idle"; dragging = true;
-                AssertCase(ChooseAtmosphere(1000, "waiting", out strength) == AtmosphereKind.Off,
-                    "no scenery during physical drag");
-                dragging = false;
-                cfg.AtmosphereEffects = false;
-                UpdateAtmosphere(2000, "waiting");
-                AssertCase(atmosphereLayer.Visibility == Visibility.Hidden, "toggle suppresses background only");
-                cfg.AtmosphereEffects = true;
-                focusUntilUtc = DateTime.UtcNow.AddMinutes(1);
-                AssertCase(ChooseAtmosphere(2000, "waiting", out strength) == AtmosphereKind.Off,
-                    "focus mode suppresses purely decorative approval ambience");
-                focusUntilUtc = DateTime.MinValue;
-                var original = atmosphereLayer.Children.Cast<UIElement>().ToArray();
-                for (int i = 0; i < 240; i++)
-                    RenderAtmosphere((AtmosphereKind)(1+i%8), i*20, .85);
-                AssertCase(atmosphereLayer.Children.Cast<UIElement>().SequenceEqual(original) &&
-                    atmosphereLayer.Children.Cast<System.Windows.Shapes.Shape>().All(e => e.Opacity == 1 &&
-                        (e.Fill == null || e.Fill.IsFrozen) && (e.Stroke == null || e.Stroke.IsFrozen)),
-                    "repeated updates allocate no new shapes or mutable brushes and never alpha-blend element opacity");
-                ApplyScale(1.25, false);
-                AssertCase(Math.Abs(atmosphereUnits.Matrix.M11 - spriteW/CellW) < .0001 &&
-                    Math.Abs(atmosphereUnits.Matrix.OffsetY + spriteH/2) < .0001,
-                    "atmosphere remains native-space registered on size change");
-            }
-            finally { Close(); }
-        }
-
         [STAThread]
         public static int Main(string[] args)
         {
@@ -3327,17 +2656,11 @@ namespace FireflyPet
                 {
                     new PetWindow(temp).CheckBundledClassicIdle(args[0]);
                     CheckBundledClassicWork(temp, args[0]);
-                    foreach (string skin in Program.BuiltInSprites)
-                    {
-                        CheckBundledPat(temp, args[0], skin);
-                        CheckBundledMotion48(temp, args[0], skin);
-                    }
+                    foreach (string skin in Program.BuiltInSprites) CheckBundledPat(temp, args[0], skin);
                 }
                 CheckMotionRelease(temp);
-                new PetWindow(temp).CheckAtmosphere();
                 var w = new PetWindow(temp);
                 w.CheckRelease();
-                new PetWindow(temp).CheckHiddenFailureAnnouncements();
                 new PetWindow(temp).CheckLateEvents();
                 new PetWindow(temp).CheckApprovalSignals();
                 new PetWindow(temp).CheckPatLimit();

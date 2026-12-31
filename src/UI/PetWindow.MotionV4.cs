@@ -28,12 +28,7 @@ namespace FireflyPet
             new[] { 200,180,180,260,400,220,230,350 },
             new[] { 170,160,210,250,310,190,320,350 }
         };
-        string Moment48Key(int row) { return row == 0 ? "moment-0" : "moment-1"; }
-        int V4MomentMs(int row)
-        {
-            Anim track = V3Track(Moment48Key(row));
-            return IsMotion48(track) ? track.TotalMs : row == 0 ? 2020 : 1960;
-        }
+        static int V4MomentMs(int row) { return row == 0 ? 2020 : 1960; }
         static readonly int[] V4SeatDur = { 700,430,400,500 };
         static readonly int[] V4SeatOrder = { 0,1,0,2 };
         bool V4MotionInProgress { get { return v4BridgeRow >= 0 || v4Moment >= 0; } }
@@ -42,7 +37,7 @@ namespace FireflyPet
             get
             {
                 return actionFrame == null && cfg.RichMotion && !FocusQuiet &&
-                    (V4MotionInProgress || (v4IdleEligible && cfg.LifeEnabled && v4LayerPixels != null && !HasMotion48("idle")));
+                    (V4MotionInProgress || (v4IdleEligible && cfg.LifeEnabled && v4LayerPixels != null));
             }
         }
 
@@ -166,21 +161,15 @@ namespace FireflyPet
         bool CanV4Seat(string state)
         {
             return (v4SeatActive = cfg.RichMotion && cfg.LifeEnabled && !FocusQuiet && !away && !overlay.HasValue &&
-                state == "idle" && (v4SeatValid || HasMotion48("seat")));
+                state == "idle" && v4SeatValid);
         }
         BitmapSource V4SeatFrame(double age)
         {
-            Anim track = V3Track("seat");
-            if (IsMotion48(track))
-            {
-                int step = FrameStepAt(track, age % track.TotalMs);
-                return frames[track.RowAt(step), track.Column(step)];
-            }
             return v4Rig[1, V4SeatOrder[V4Step(V4SeatDur, age % 2030)]];
         }
         bool HasV4Moment(int row)
         {
-            return v4MomentValid[row] || HasMotion48(Moment48Key(row));
+            return v4MomentValid[row];
         }
         // Visual-only dispatch, no queued old transitions. Ineligible state resets the direction.
         internal static int V4BridgeRequest(bool eligible, int previousDir, int nextDir)
@@ -216,14 +205,14 @@ namespace FireflyPet
             if (v4BridgeRow >= 0 && now - v4BridgeSince >= V4BridgeMs) v4BridgeRow = -1;
             if (!v4IdleEligible || v4BridgeRow >= 0) { ResetV4IdleFace(); CancelV4Moment(now); return; }
             if (v4Moment >= 0 && now - v4MomentSince >= V4MomentMs(v4Moment)) CancelV4Moment(now);
-            if (v4Moment < 0 && now >= v4NextMoment && (!HasMotion48("idle") || IsIdleHoldFrame(frameIdx)))
+            if (v4Moment < 0 && now >= v4NextMoment)
             {
                 int pick = rnd.Next(2);
                 if (!HasV4Moment(pick)) pick = 1-pick;
                 if (HasV4Moment(pick)) { v4Moment = pick; v4MomentSince = now; v4NextMoment = now + V4MomentMs(pick) + 23000 + rnd.Next(18000); WakeFrameRate(); }
                 else v4NextMoment = now + 30000;
             }
-            if (v4Moment >= 0 || v4LayerPixels == null || HasMotion48("idle")) ResetV4IdleFace();
+            if (v4Moment >= 0 || v4LayerPixels == null) ResetV4IdleFace();
             else UpdateV4IdleFace(now);
         }
         void ResetV4IdleFace()
@@ -274,17 +263,7 @@ namespace FireflyPet
         {
             if (!UsesV4Frame) return fallback;
             if (v4BridgeRow >= 0) return V4BridgeFrame(v4BridgeRow, v4BridgeColumn, v4Now-v4BridgeSince);
-            if (v4Moment >= 0)
-            {
-                Anim track = V3Track(Moment48Key(v4Moment));
-                double age = v4Now - v4MomentSince;
-                if (IsMotion48(track))
-                {
-                    int step = FrameStepAt(track, age);
-                    return frames[track.RowAt(step), track.Column(step)];
-                }
-                return v4Moments[v4Moment, V4Step(V4MomentDur[v4Moment], age)];
-            }
+            if (v4Moment >= 0) return v4Moments[v4Moment, V4Step(V4MomentDur[v4Moment], v4Now-v4MomentSince)];
             int face = v4IdleFace;
             if (v4LayerPixels[face] == null) face = 1;
             int hair = (int)Math.Round(Math.Sin(v4Now * 2 * Math.PI / 1780));

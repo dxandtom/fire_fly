@@ -70,8 +70,8 @@ namespace FireflyPet
         bool displaySettingsHooked;
         BitmapSource[,] frames;
         long skinGeneration;
-        bool skinLoading, pendingSkinFromConfig, resumeConfigAfterMenu;
-        string pendingSkin, appliedSkin;
+        bool skinLoading;
+        string pendingSkin;
         MenuItem skinMenu;
 
         // 视图
@@ -275,6 +275,12 @@ namespace FireflyPet
             tickTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = ActiveTickSpan };
             tickTimer.Tick += (s, e) => Tick();
             tickTimer.Start();
+            IsVisibleChanged += (s, e) =>
+            {
+                tickTimer.IsEnabled = IsVisible;
+                if (IsVisible) WakeFrameRate();
+                else { bubbleHover = false; bubbleRemainMs = 0; EndBall(); EndGame(false); ReleaseGamePools(); }
+            };
             Closed += (s, e) => CloseFloats();
             // 换日、计时、会话超时这些不看画面，每秒一次，藏起来也照常
             var stale = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -312,7 +318,7 @@ namespace FireflyPet
                 }
                 long mb = 0;
                 try { using (var me = Process.GetCurrentProcess()) mb = me.PrivateMemorySize64 >> 20; } catch { }
-                if (mb >= MemoryLimitMb + Motion48MemoryAllowanceMb && !EventRecoveryBusy())
+                if (mb >= MemoryLimitMb && !EventRecoveryBusy())
                 {
                     Program.Log("内存占用 " + mb + "MB，重启一下");
                     Program.RestartExe = System.Reflection.Assembly.GetExecutingAssembly().Location;
@@ -333,7 +339,6 @@ namespace FireflyPet
             {
                 Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
                 if (tickTimer != null) tickTimer.Stop();
-                if (atmosphereWindow != null) { atmosphereWindow.Close(); atmosphereWindow = null; }
                 DisposeEventWatcher();
                 DisposeConfigWatcher();
                 DisposeCuePlayer();
@@ -362,7 +367,6 @@ namespace FireflyPet
                     Interlocked.Exchange(ref cachedDipScaleY, 0);
                     RefreshDipScale();
                     EnsureOnScreen();
-                    PositionAtmosphere();
                 }));
             }
             catch { }
@@ -373,25 +377,6 @@ namespace FireflyPet
             foreach (var s in sessions.Values)
                 if (s.State == "running" || s.State == "waiting") return true;
             return false;
-        }
-
-        void OnPetVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e)
-        {
-            if (tickTimer != null) tickTimer.IsEnabled = IsVisible;
-            if (IsVisible)
-            {
-                // Only visible ticks contribute elapsed time to throttled overlays.
-                lastTickMs = clock.Elapsed.TotalMilliseconds;
-                WakeFrameRate();
-                return;
-            }
-            RenderAtmosphere(AtmosphereKind.Off, lastTickMs, 0);
-            ResetHiddenLife48();
-            bubbleHover = false;
-            bubbleRemainMs = 0;
-            EndBall();
-            EndGame(false);
-            ReleaseGamePools();
         }
 
         void WakeFrameRate()
@@ -420,10 +405,6 @@ namespace FireflyPet
                 return false;
             // A missing jump cell does not invalidate a complete work or approval track.
             if (classicPropHandoff.Active || ClassicSuccessRecoveryActive(now)) return true;
-            if (v4Moment >= 0 && HasMotion48(Moment48Key(v4Moment))) return true;
-            if (HasMotion48(V3AnimationKey(curAnim)) && (curAnim != "idle" || !IsIdleHoldFrame(frameIdx)) &&
-                curAnim != "rest" && !perched && actionFrame == null) return true;
-            if (curAnim == "rest" && HasMotion48("rest") && frameIdx < 47) return true;
             if (lightweightJump)
             {
                 if (walking || throwing || dragging || ballOn || gameOn || V4MotionInProgress) return true;
@@ -433,13 +414,9 @@ namespace FireflyPet
             if (workPose == WorkPose.Approval)
             {
                 Anim ask = V3Track("approval");
-                return ask != null && (IsMotion48(ask) ? now - poseSince < TrackRangeMs(ask, 0, 31) : ask.Dur.Length == 16 && now - poseSince < TrackRangeMs(ask, 0, 11));
+                return ask != null && ask.Dur.Length == 16 && now - poseSince < TrackRangeMs(ask, 0, 11);
             }
-            if (workPose == WorkPose.Rally && HasMotion48("fail")) return true;
-            if (workPose == WorkPose.Wave && HasMotion48("wave")) return true;
-            if (workPose == WorkPose.Think && HasMotion48("think"))
-                return now - poseSince < TrackRangeMs(V3Track("think"), 0, 11);
-            if (ClassicPropRow(workPose) >= 0 && (wardrobeV3 || HasMotion48(workPose == WorkPose.Read ? "read" : "type"))) return true;
+            if (wardrobeV3 && ClassicPropRow(workPose) >= 0) return true;
             return lightweightJump && (workPose == WorkPose.Read || workPose == WorkPose.Type ||
                 workPose == WorkPose.Rally || workPose == WorkPose.Celebrate);
         }
@@ -457,8 +434,6 @@ namespace FireflyPet
         void UpdateDenseMotionCadence(double now, DateTime t, string state, bool wasFallbackCelebration)
         {
             if (tickTimer == null) return;
-            if (v4SeatActive && HasMotion48("seat") && tickTimer.Interval > ActiveTickSpan)
-                tickTimer.Interval = ActiveTickSpan;
             if (DenseMotionVisible(now))
             {
                 if (tickTimer.Interval != DenseMotionTickSpan) tickTimer.Interval = DenseMotionTickSpan;
@@ -472,7 +447,7 @@ namespace FireflyPet
 
         bool ShouldSlowIdle(DateTime t, string baseState)
         {
-            if ((v4SeatActive && HasMotion48("seat")) || V4MotionInProgress || V4BlinkActive || classicPropHandoff.Active || ClassicFastAction ||
+            if (V4MotionInProgress || V4BlinkActive || classicPropHandoff.Active || ClassicFastAction ||
                 FallbackCelebrationVisible) return false;
             if (curAnim != "idle" || baseState != "idle") return false;
             if (!UsesV4Frame && (!IsIdleHoldFrame(frameIdx) || idleGlanceStart >= 0)) return false;
@@ -502,12 +477,12 @@ namespace FireflyPet
             Anim approvalTrack = V3Track("approval"), thinkingTrack = V3Track("think");
             double poseAge = now - poseSince;
             double approvalEntry = approvalTrack == null ? 0 :
-                IsMotion48(approvalTrack) ? TrackRangeMs(approvalTrack, 0, 31) : approvalTrack.Dur.Length == 16 ? TrackRangeMs(approvalTrack, 0, 11) : approvalTrack.TotalMs;
+                approvalTrack.Dur.Length == 16 ? TrackRangeMs(approvalTrack, 0, 11) : approvalTrack.TotalMs;
             bool expressiveEntry = cfg.RichMotion && ((workPose == WorkPose.Approval && approvalTrack != null &&
                 poseAge < approvalEntry) || (workPose == WorkPose.Think && thinkingTrack != null &&
                 poseAge < TrackRangeMs(thinkingTrack, 0, Math.Min(2, thinkingTrack.Dur.Length - 1))));
             if (DenseMotionVisible(now)) want = DenseMotionTickSpan;
-            else if (restEntering || expressiveEntry || (v4SeatActive && HasMotion48("seat")) || V4MotionInProgress || V4BlinkActive || classicPropHandoff.Active || ClassicFastAction) want = ActiveTickSpan;
+            else if (restEntering || expressiveEntry || V4MotionInProgress || V4BlinkActive || classicPropHandoff.Active || ClassicFastAction) want = ActiveTickSpan;
             else if (idleSeconds >= AwaySeconds && (baseState == "idle" || baseState == "waiting") && !walking && !throwing && !ballOn && !gameOn)
                 want = AwayTickSpan;
             else if (ShouldSlowIdle(t, baseState))
@@ -527,12 +502,6 @@ namespace FireflyPet
 
         bool sawClaude;
         int claudeGone;
-        // The retained dense Pbgra frames have known bounded storage, not a leak.
-        // Allow twice their decoded size for WPF backing storage and a future swap.
-        long Motion48MemoryAllowanceMb
-        {
-            get { return v3Tracks.Count(p => p.Key != "wake" && IsMotion48(p.Value)) * 48L * CellW * CellH * 8 / (1024 * 1024); }
-        }
         const long MemoryLimitMb = 300; // 刚启动约 80MB；万一长时间运行涨到这里，就趁空闲换个新进程（保底，正常到不了）
 
         bool QuietNow()
@@ -696,7 +665,7 @@ namespace FireflyPet
             return next;
         }
 
-        static PreparedSkin PrepareSkin(BitmapImage bmp, string loadedName, bool loadMotion48 = true)
+        static PreparedSkin PrepareSkin(BitmapImage bmp, string loadedName)
         {
             var pixels = new byte[CellW * CellH * 4];
             var scan = new byte[CellW * 4];
@@ -706,11 +675,6 @@ namespace FireflyPet
             if (builtIn)
             {
                 LoadV4Companions(next, pixels, scan);
-                if (loadMotion48)
-                {
-                    LoadMotion48Companions(next, pixels, scan);
-                    LoadLife48Companions(next, pixels, scan);
-                }
                 LoadClassicWorkBridges(next, pixels, scan);
             }
             return next;
@@ -721,31 +685,25 @@ namespace FireflyPet
             Dispatcher.VerifyAccess();
             // 先按旧截止时间判定，已结束的结果只保留用于去重。
             bool continuing = resultPose == WorkPose.Celebrate && ResultActive(clock.Elapsed.TotalMilliseconds);
-            CancelLife48Eggs();
-            if (!next.Tracks.ContainsKey("celebrate"))
-            {
-                RemoveVisualOverlays(name => name == "celebrate");
-                if (curAnim == "celebrate") curAnim = overlay.HasValue ? overlay.Value.Key : BaseState();
-            }
             frames = next.Frames;
             ApplyMotionRows(next);
             ApplyV4Companions(next);
             ApplyClassicWorkBridges(next);
-            appliedSkin = next.Name;
             // 旧道具和过渡已清空，按新轨道重算总长，沿用原来的 resultSince。
             if (continuing) SetCelebrationTiming();
         }
 
-        void LoadSprites()
+        void ApplyLoadedSpriteSheet(BitmapImage bmp, string loadedName)
         {
-            // Only startup needs a sheet synchronously, before the first window is shown.
-            skinGeneration++;
-            pendingSkin = null;
-            ApplyPreparedSkin(PrepareConfiguredSkin(Config.NormalizeSpritesheet(cfg.Spritesheet)));
+            ApplyPreparedSkin(PrepareSkin(bmp, loadedName));
         }
 
-        static PreparedSkin PrepareConfiguredSkin(string sheetName)
+        void LoadSprites()
         {
+            // 启动或外部配置重载时，之前菜单发起的请求不再有效。
+            skinGeneration++;
+            pendingSkin = null;
+            string sheetName = Config.NormalizeSpritesheet(cfg.Spritesheet);
             string sheet = ResolveAssetPath(sheetName, Program.AppDir);
             BitmapImage bmp = TryLoadValidSheet(sheet);
             if (bmp == null)
@@ -759,12 +717,11 @@ namespace FireflyPet
                 }
             }
             if (bmp == null) throw new InvalidDataException("精灵表缺失或尺寸不足（需要至少 " + (CellW * 8) + "×" + (CellH * 11) + "）：" + sheet);
-            return PrepareSkin(bmp, sheetName);
+            ApplyLoadedSpriteSheet(bmp, sheetName);
         }
 
         void BuildView()
         {
-            IsVisibleChanged += OnPetVisibilityChanged;
             root = new Grid();
             root.RowDefinitions.Add(new RowDefinition());
             root.RowDefinitions.Add(new RowDefinition());
@@ -820,7 +777,6 @@ namespace FireflyPet
             fx = new Canvas { IsHitTestVisible = false };
             nightGlow = new Ellipse { IsHitTestVisible = false, Visibility = Visibility.Collapsed, Fill = NightSteps[0] };
             spriteHost.Children.Add(nightGlow);
-            BuildAtmosphereLayer();
             spriteHost.Children.Add(sprite);
             spriteHost.Children.Add(fx);
             BuildActionLayer(spriteHost);
@@ -925,7 +881,6 @@ namespace FireflyPet
             sprite.Width = spriteW; sprite.Height = spriteH;
             fx.Width = spriteW; fx.Height = spriteH;
             nightGlow.Width = spriteW * 1.05; nightGlow.Height = spriteH * 0.85;
-            UpdateAtmosphereScale();
             bubbleWrap.Margin = new Thickness(0, 0, 0, -spriteH * 0.06);
             Width = w; Height = h;
             if (keepFeet && !double.IsNaN(oldW))
@@ -1079,14 +1034,18 @@ namespace FireflyPet
             }
         }
 
-        bool ConfiguredSkinApplied()
-        {
-            return string.Equals(appliedSkin, Config.NormalizeSpritesheet(cfg.Spritesheet), StringComparison.OrdinalIgnoreCase);
-        }
-
         void ReloadSpritesAndTrayIcon()
         {
-            QueueSkinLoad(Config.NormalizeSpritesheet(cfg.Spritesheet), true);
+            try
+            {
+                LoadSprites();
+            }
+            catch (Exception e)
+            {
+                Program.Log("重载精灵表失败，保留当前贴图: " + e.Message);
+                return;
+            }
+            RefreshSpriteViewAndTray();
         }
 
         bool SwitchSkin(string file)
@@ -1098,28 +1057,15 @@ namespace FireflyPet
                 Say("皮肤文件名无效（仅支持 assets 目录下的 .png 文件）～", 1, 4000, true);
                 return false;
             }
-            return QueueSkinLoad(file, false);
-        }
-
-        bool QueueSkinLoad(string file, bool fromConfig)
-        {
-            if (isClosed || Dispatcher.HasShutdownStarted) return false;
-            // One decoder, one latest request across menu selections and file changes.
+            // true 表示已受理。只允许一张大图正在解码，连点时仅保留最后一次选择。
             skinGeneration++;
-            // The latest request may be active or queued. Carry a displaced config
-            // request across rapid menu choices, never across a completed fallback.
-            resumeConfigAfterMenu = !fromConfig && skinLoading && (pendingSkinFromConfig || resumeConfigAfterMenu);
             pendingSkin = file;
-            pendingSkinFromConfig = fromConfig;
-            // WPF toggles the clicked item before the new sheet has decoded.
-            RefreshSkinChecks();
             return skinLoading || StartSkinLoad();
         }
 
         bool StartSkinLoad()
         {
             string file = pendingSkin;
-            bool fromConfig = pendingSkinFromConfig;
             pendingSkin = null;
             long generation = skinGeneration;
             Dispatcher ui = Dispatcher;
@@ -1128,21 +1074,17 @@ namespace FireflyPet
                 PreparedSkin next = null;
                 try
                 {
-                    if (fromConfig) next = PrepareConfiguredSkin(file);
-                    else
-                    {
-                        var bmp = TryLoadValidSheet(ResolveAssetPath(file, Program.AppDir));
-                        if (bmp != null) next = PrepareSkin(bmp, file);
-                    }
+                    var bmp = TryLoadValidSheet(ResolveAssetPath(file, Program.AppDir));
+                    if (bmp != null) next = PrepareSkin(bmp, file);
                 }
                 catch (Exception e) { Program.Log("切换皮肤失败，保留当前贴图: " + e.Message); }
-                try { ui.BeginInvoke(new Action(() => CompleteSkinLoad(generation, next, fromConfig))); }
+                try { ui.BeginInvoke(new Action(() => CompleteSkinLoad(generation, next))); }
                 catch (InvalidOperationException) { } // Dispatcher 已退出。
             });
             return skinLoading;
         }
 
-        void CompleteSkinLoad(long generation, PreparedSkin next, bool fromConfig)
+        void CompleteSkinLoad(long generation, PreparedSkin next)
         {
             Dispatcher.VerifyAccess();
             skinLoading = false;
@@ -1152,33 +1094,25 @@ namespace FireflyPet
                 if (pendingSkin != null) StartSkinLoad();
                 return;
             }
-            bool resumeConfig = resumeConfigAfterMenu;
-            resumeConfigAfterMenu = false;
             if (next == null)
             {
                 Say("这张皮肤图无法加载，继续用原来的皮肤～", 1, 4000, true);
-                if (resumeConfig && !ConfiguredSkinApplied()) ReloadSpritesAndTrayIcon();
             }
             else
             {
                 ApplyPreparedSkin(next);
-                // Config reload has already adopted the external settings. Do not
-                // write them back or persist a temporary fallback over the user's choice.
-                if (!fromConfig) cfg.Spritesheet = next.Name;
+                cfg.Spritesheet = next.Name;
                 RefreshSpriteViewAndTray();
                 WakeFrameRate();
-                if (!fromConfig) SaveConfig();
+                SaveConfig();
             }
-            RefreshSkinChecks();
-        }
-
-        void RefreshSkinChecks()
-        {
             // 加载途中可能再次打开菜单，只更新当前菜单的勾选项。
-            if (skinMenu == null) return;
-            string selected = appliedSkin ?? Config.NormalizeSpritesheet(cfg.Spritesheet);
-            foreach (MenuItem item in skinMenu.Items)
-                if (item.IsCheckable) item.IsChecked = string.Equals(item.Tag as string, selected, StringComparison.OrdinalIgnoreCase);
+            if (skinMenu != null)
+            {
+                string selected = Config.NormalizeSpritesheet(cfg.Spritesheet);
+                foreach (MenuItem item in skinMenu.Items)
+                    if (item.IsCheckable) item.IsChecked = string.Equals(item.Tag as string, selected, StringComparison.OrdinalIgnoreCase);
+            }
         }
 
         static string TruncateTrayText(string text)
@@ -1284,26 +1218,11 @@ namespace FireflyPet
             var motion = new MenuItem { Header = "丰富动作（工作道具、坐姿与庆祝）", IsCheckable = true, IsChecked = cfg.RichMotion };
             motion.Click += (s, e) => { cfg.RichMotion = motion.IsChecked; WakeFrameRate(); SaveConfig(); };
             appearance.Items.Add(motion);
-            var atmosphere = new MenuItem { Header = "动作氛围（角色背后微光）", IsCheckable = true, IsChecked = cfg.AtmosphereEffects };
-            atmosphere.Click += (s, e) =>
-            {
-                cfg.AtmosphereEffects = atmosphere.IsChecked;
-                UpdateAtmosphere(clock.Elapsed.TotalMilliseconds, BaseState());
-                SaveConfig();
-            };
-            appearance.Items.Add(atmosphere);
             appearance.Items.Add(BuildLifeMenu());
-            if (HasMotion48("sam"))
-            {
-                var previewSam = new MenuItem { Header = "预览萨姆彩蛋（空闲时）",
-                    IsEnabled = CanStartSam(clock.Elapsed.TotalMilliseconds, BaseState()) };
-                previewSam.Click += (s, e) => PreviewSam();
-                appearance.Items.Add(previewSam);
-            }
 
             skinMenu = new MenuItem { Header = "外观 / 皮肤" };
             var skins = ScanSkins();
-            string curSkin = appliedSkin ?? Config.NormalizeSpritesheet(cfg.Spritesheet);
+            string curSkin = Config.NormalizeSpritesheet(cfg.Spritesheet);
             if (skins.Count == 0)
             {
                 skinMenu.Items.Add(new MenuItem { Header = "（assets 目录下暂无皮肤）", IsEnabled = false });
@@ -1443,8 +1362,7 @@ namespace FireflyPet
 
         void TickAt(double now, DateTime t)
         {
-            double elapsed = now - lastTickMs;
-            double dt = Math.Min(elapsed, 200);
+            double dt = Math.Min(now - lastTickMs, 200);
             lastTickMs = now;
 
             string baseState = BaseState();
@@ -1467,7 +1385,6 @@ namespace FireflyPet
             UpdateAmbient(baseState);
             UpdateSquash();
             UpdateLife(now, dt, baseState);
-            UpdateLife48(now, baseState);
             bool wasFallbackCelebration = FallbackCelebrationVisible;
             UpdateActions(now, dt, baseState);
             if (gamePoolReleaseAt > 0 && !gameOn && now >= gamePoolReleaseAt) ReleaseGamePools();
@@ -1487,16 +1404,15 @@ namespace FireflyPet
 
             if (want != curAnim)
             {
-                frameIdx = EntryFrame(want);
                 curAnim = want;
+                frameIdx = 0;
                 frameElapsed = 0;
-                curFrameDur = curAnim == "look" ? 0 : FrameDur(curAnim, frameIdx);
+                curFrameDur = curAnim == "look" ? 0 : FrameDur(curAnim, 0);
                 if (curAnim == "rest") WakeFrameRate();
                 // 前一个动作所消耗的 Tick 不计入新动作，否则第一个关键姿势可能直接被跳过。
                 Advance(0);
             }
-            else Advance(ThrottledOverlay ? elapsed : dt);
-            UpdateAtmosphere(now, baseState);
+            else Advance(dt);
 
             // 气泡（悬停暂停倒计时，到期自动推进重要气泡短队列）
             if (IsVisible && bubbleHover && (!bubbleWrap.IsVisible || !bubble.IsMouseOver))
@@ -1832,7 +1748,6 @@ namespace FireflyPet
             {
                 if (++n > 30) { timer.Stop(); return; }
                 var rtb = new RenderTargetBitmap((int)Math.Ceiling(ActualWidth), (int)Math.Ceiling(ActualHeight), 96, 96, PixelFormats.Pbgra32);
-                if (atmosphereWindow != null && atmosphereWindow.IsVisible) rtb.Render(atmosphereRoot);
                 rtb.Render(root);
                 var enc = new PngBitmapEncoder();
                 enc.Frames.Add(BitmapFrame.Create(rtb));

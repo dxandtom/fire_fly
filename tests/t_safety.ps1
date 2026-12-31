@@ -64,27 +64,5 @@ $sync.Invoke($null, $null)
 Check '更旧的版本被替换' ((Get-Item $dst).Length -eq (Get-Item $Exe).Length)
 Check '同步安装清理两代旧文件' (@($oldFiles | Where-Object { Test-Path $_ }).Count -eq 0)
 
-"8) V7 大素材清单可重复同步，同版本缺少伴随图时能够修复"
-$recordPath = "$Dir\app\FireflyPet.sprites"
-$sourceAssets = Join-Path (Split-Path $Exe) 'assets'
-$lifeFile = 'firefly-classic-life48-0.png'
-$sourceLife = Join-Path $sourceAssets $lifeFile
-$installedLife = Join-Path "$Dir\app\assets" $lifeFile
-$firstRecords = @()
-if (Test-Path $recordPath) {
-  $firstRecords = @([IO.File]::ReadAllLines($recordPath, [Text.Encoding]::ASCII) | Sort-Object)
-}
-Check '首次完整同步写入超过旧 2048 字节上限的合法清单' ((Test-Path $recordPath) -and (Get-Item $recordPath).Length -gt 2048 -and $firstRecords.Count -ge 33)
-Check '首次同步包含萨姆伴随图' ((Test-Path $sourceLife) -and (Test-Path $installedLife))
-if (Test-Path $installedLife) { Remove-Item -LiteralPath $installedLife }
-$sync.Invoke($null, $null)
-Check '第二次同版本同步修复缺失伴随图' ((Test-Path $sourceLife) -and (Test-Path $installedLife) -and
-  ((Get-FileHash -LiteralPath $sourceLife -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $installedLife -Algorithm SHA256).Hash))
-$secondRecords = @()
-if (Test-Path $recordPath) {
-  $secondRecords = @([IO.File]::ReadAllLines($recordPath, [Text.Encoding]::ASCII) | Sort-Object)
-}
-Check '第二次同步保留全部内置素材摘要' ($firstRecords.Count -ge 33 -and ($firstRecords -join "`n") -ceq ($secondRecords -join "`n"))
-
 Remove-Item -Recurse -Force $Dir
 if ($fail) { "失败 $fail 项"; exit 1 } else { "全部通过" }

@@ -76,13 +76,8 @@ namespace FireflyPet
                 !lifeNapping && !lifePeeking && HasV3Track("rest");
         }
 
-        // A live HWND rounds Left to device pixels. Continue from the requested
-        // DIP position only while the window is still where this walk put it.
-        double walkDipLeft, walkRenderedLeft = double.NaN;
-
         void UpdateWander(DateTime t, double dt, string baseState)
         {
-            if (!walking || perched || perchReturning) walkRenderedLeft = double.NaN;
             if (perched || perchReturning) return; // 跳跃和停靠期间不能散步或保存途中坐标
             bool free = dodging || ballOn;
             bool allowed = free ? !dragging && !throwing
@@ -92,28 +87,13 @@ namespace FireflyPet
                     classicPropHandoff.Row < 0 && !ResultActive(lastTickMs);
             if (walking)
             {
-                if (!allowed) { walkRenderedLeft = double.NaN; walking = false; dodging = false; SavePos(); return; }
-                // All outfits use the approved casual gait's ordinary displacement;
-                // active chase or dodge keeps its existing multiplier.
+                if (!allowed) { walking = false; dodging = false; SavePos(); return; }
                 double step = 70 * dt / 1000 * Math.Max(scale, 0.6) / 0.7 * (free ? 3.2 : 1);
-                double x = Left == walkRenderedLeft ? walkDipLeft : Left;
-                double d = walkTarget - x;
+                double d = walkTarget - Left;
                 if (!free && HasV4Bridge(0, d > 0 ? 0 : 4) && cfg.RichMotion && !FocusQuiet)
                     step *= Math.Max(0.40, Math.Min(1, Math.Abs(d) / (18 * Math.Max(scale, 0.6))));
-                if (Math.Abs(d) <= step || Left == walkTarget)
-                {
-                    Left = walkTarget;
-                    walkRenderedLeft = double.NaN;
-                    walking = dodging = false;
-                    if (!ballOn) SavePos();
-                    nextWander = t.AddSeconds(25 + rnd.Next(40));
-                }
-                else
-                {
-                    walkDipLeft = x + Math.Sign(d) * step;
-                    Left = walkDipLeft;
-                    walkRenderedLeft = Left;
-                }
+                if (Math.Abs(d) <= step) { Left = walkTarget; walking = false; dodging = false; if (!ballOn) SavePos(); nextWander = t.AddSeconds(25 + rnd.Next(40)); }
+                else Left += Math.Sign(d) * step;
                 return;
             }
             if (!allowed || looking || t < nextWander) return;
@@ -130,7 +110,6 @@ namespace FireflyPet
 
         void OnDown(object sender, MouseButtonEventArgs e)
         {
-            CancelIdleLifeEgg();
             WakeFrameRate();
             pressed = true; dragging = false;
             dragTrail.Clear(); throwing = false; throwGrounded = false;
@@ -196,7 +175,6 @@ namespace FireflyPet
 
         void OnEnter(object sender, MouseEventArgs e)
         {
-            CancelIdleLifeEgg();
             WakeFrameRate();
             if (pressed || DateTime.Now < hoverCooldown) return;
             hoverCooldown = DateTime.Now.AddSeconds(6);
@@ -257,7 +235,6 @@ namespace FireflyPet
             string b = BaseState();
             if (b == "review" || b == "waiting")
             {
-                CancelLife48Eggs();
                 FocusPendingSession(b);
                 return;
             }
@@ -269,15 +246,12 @@ namespace FireflyPet
                 return;
             }
             if (RewardsPaused() || CheckPoke()) return;
-            CancelIdleLifeEgg();
-            double now = clock.Elapsed.TotalMilliseconds;
-            bool eligibleIdleHop = CanIdleClickPerformance(now, b);
             stats.Pats++;
             OnBondPat();
             bool lastReward = stats.TodayPats == Growth.PatsPerDay - 1;
             if (stats.TodayPats < Growth.PatsPerDay) { stats.TodayPats++; GainXp(Growth.XpPat, true); }
             MarkStatsDirty();
-            if (!TryIdleClickMotion(now, b, eligibleIdleHop) && !OptionalOverlay("pat"))
+            if (!OptionalOverlay("pat"))
             {
                 // The newer low-hop poses already draw knee softness and rebound.
                 if (!lightweightJump) TriggerSquash(1.12, 0.88, 200);

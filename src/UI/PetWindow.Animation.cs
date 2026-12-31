@@ -216,9 +216,10 @@ namespace FireflyPet
 
         bool CanGreetSubagent()
         {
-            if (FocusQuiet || ResultOwnsSprite()) return false;
+            if (FocusQuiet || ResultActive(clock.Elapsed.TotalMilliseconds) || celebrateAfterRally) return false;
             string state = BaseState();
-            return state != "waiting" && state != "failed";
+            return state != "waiting" && state != "failed" && (!overlay.HasValue || overlay.Value.Key != "failed") &&
+                !overlays.Any(item => item.Key == "failed");
         }
 
         bool OptionalOverlay(string name)
@@ -385,7 +386,7 @@ namespace FireflyPet
 
         bool CosmeticBeforeApproval(string name)
         {
-            return name == "jumping" || IsLife48Egg(name) || (loadedMotionV3 && (name == "pat" || name == "play" || name == "subagent" || name == "wake" || name == "celebrate"));
+            return name == "jumping" || (loadedMotionV3 && (name == "pat" || name == "play" || name == "subagent" || name == "wake"));
         }
 
         void InterruptExpandedJumpForWait()
@@ -562,18 +563,6 @@ namespace FireflyPet
             return casualV3 && anim.Dur.Length == 12 ? 7 : anim.Dur.Length - 1;
         }
 
-        // Only finite overlays can spend a full away tick. Keep the normal time
-        // limit for physics, looping base animations and the idle-to-blink transition.
-        bool ThrottledOverlay
-        {
-            get
-            {
-                return overlay.HasValue && overlay.Value.Key == curAnim && !walking && !dragging &&
-                    (away || lastIdleSeconds >= AwaySeconds || (tickTimer != null && tickTimer.Interval == AwayTickSpan)) &&
-                    HasMotion48(V3AnimationKey(curAnim));
-            }
-        }
-
         void Advance(double dt)
         {
             // TickAt 先更新视线再更新生活姿势。入睡当帧也要直接回到待机，跳过转头过渡帧。
@@ -594,13 +583,6 @@ namespace FireflyPet
                 return;
             }
             Anim a = ActiveAnimation(curAnim);
-            // A scheduled V4 personal moment begins at an idle hold and owns its
-            // render until completion; do not silently consume the dense idle sequence.
-            if (curAnim == "idle" && IsMotion48(a) && v4Moment >= 0 && UsesV4Frame)
-            {
-                SetFrame(a.RowAt(frameIdx), a.Column(frameIdx));
-                return;
-            }
             if (curFrameDur <= 0) curFrameDur = FrameDur(curAnim, frameIdx);
             frameElapsed += dt;
             while (frameElapsed >= curFrameDur)
@@ -633,7 +615,6 @@ namespace FireflyPet
                             else
                             {
                                 string next = BaseState();
-                                if (ShouldRestAway(next)) { next = "rest"; WakeFrameRate(); }
                                 if (next == "idle" && looking)
                                 {
                                     curAnim = "look";
@@ -662,12 +643,6 @@ namespace FireflyPet
                     WakeFrameRate();
                     break;
                 }
-                // Dense authored tracks prefer preserving the next pose across a slow tick.
-                if (IsMotion48(a) && frameElapsed >= curFrameDur && !ThrottledOverlay)
-                {
-                    frameElapsed = 0;
-                    break;
-                }
             }
             // When a valid V4 rig owns autonomous idle expressions, don't advance an invisible
             // legacy glance state. Cursor-directed Look still uses the original look atlas.
@@ -690,8 +665,6 @@ namespace FireflyPet
         void Overlay(string name, int loops)
         {
             if (!CanUseAnimation(name) || loops <= 0) return;
-            // A real interaction never queues behind a spontaneous idle performance.
-            if (!IsLife48Egg(name) && overlay.HasValue && IsIdleLifeEgg(overlay.Value.Key)) CancelIdleLifeEgg();
             WakeFrameRate();
             if (!overlay.HasValue)
             {
