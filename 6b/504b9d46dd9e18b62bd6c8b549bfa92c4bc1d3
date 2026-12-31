@@ -1,0 +1,40 @@
+README.md
+  h_f7f0ea5d4240cc 34,48,54-58,220
+docs/animation-v4/v4-asset-validation.json
+  h_f7f0ea5d4240cc 323-324,330-331,333,335,341-344,346,352-354,357,374-377,379,385-388,390,396-398,401,418-421,423,429-432,434,440-442,445,451-454,456,463-464,467,473-475,478,484-486,489,495-498,500
+plugins/firefly-pet/.claude-plugin/plugin.json
+  h_f7f0ea5d4240cc 3
+src/Model/Storage.cs
+  h_f7f0ea5d4240cc 841
+src/Program.cs
+  h_f7f0ea5d4240cc 322,381,384,389,392-397,413,422,434,439,486,491-493,500,506,519-520,532,540
+src/UI/PetWindow.Actions.cs
+  h_f7f0ea5d4240cc 43-44,96,115,402-403,625,679,709,734,768
+src/UI/PetWindow.Animation.cs
+  h_f7f0ea5d4240cc 219,221-222,389
+src/UI/PetWindow.Events.cs
+  h_f7f0ea5d4240cc 221,225,228,875,1621
+src/UI/PetWindow.MotionClassic.cs
+  h_f7f0ea5d4240cc 24,30,38-39,43,52,56,68,89-90,97,99-102,104,106-107,110,115,124,130,149,223,257,270
+src/UI/PetWindow.MotionV4.cs
+  h_f7f0ea5d4240cc 31,40,164,172,208,215,266
+src/UI/PetWindow.Physics.cs
+  h_f7f0ea5d4240cc 90,92,95-96,254
+src/UI/PetWindow.cs
+  h_f7f0ea5d4240cc 73-74,278-283,321,417,419,450,480,485,668,696,698,701,703-706,720,1039-1048,1060,1077-1078,1081,1087,1104,1107,1110-1115,1225,1365,1408,1410,1415
+tests/t_frames.ps1
+  h_f7f0ea5d4240cc 21,30,37
+tests/t_release.cs
+  h_f7f0ea5d4240cc 84,171-172,703,729,1187,1516,2659
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "6b504b9d46dd9e18b62bd6c8b549bfa92c4bc1d3",
+  "prompts": {},
+  "humans": {
+    "h_f7f0ea5d4240cc": {
+      "author": "dxandtom <x7730716@gmail.com>"
+    }
+  }
+}
